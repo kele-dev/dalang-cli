@@ -2,7 +2,8 @@
 //! folder. Next to it, `<name>.fake.json` says what to do:
 //!
 //! ```json
-//! { "fixture": "/path/to/output.jsonl", "exit_code": 0, "hang": false, "write_file": null }
+//! { "fixture": "/path/to/output.jsonl", "exit_code": 0, "hang": false, "write_file": null,
+//!   "stdin_mode": "all" }
 //! ```
 //!
 //! It writes `<name>.record.json` with its arguments, the names (not the values) of its
@@ -29,8 +30,15 @@ fn main() {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
 
+    // "first_line" acts like a session protocol (omp RPC): it answers after the first line
+    // and exits only when stdin closes. Otherwise the whole stdin is read first.
+    let first_line_mode = config.get("stdin_mode").and_then(Value::as_str) == Some("first_line");
     let mut stdin = String::new();
-    let _ = std::io::stdin().read_to_string(&mut stdin);
+    if first_line_mode {
+        let _ = std::io::stdin().read_line(&mut stdin);
+    } else {
+        let _ = std::io::stdin().read_to_string(&mut stdin);
+    }
     let mut env_names: Vec<String> = std::env::vars_os()
         .filter_map(|(k, _)| k.into_string().ok())
         .collect();
@@ -54,6 +62,10 @@ fn main() {
         let mut out = std::io::stdout().lock();
         let _ = out.write_all(&bytes);
         let _ = out.flush();
+    }
+    if first_line_mode {
+        let mut rest = String::new();
+        let _ = std::io::stdin().read_to_string(&mut rest);
     }
     if config.get("hang").and_then(Value::as_bool).unwrap_or(false) {
         loop {

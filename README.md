@@ -124,9 +124,9 @@ provider's public terms, not legal advice.
 | --- | --- | --- |
 | Claude Code | Yes, always `--bare` + `ANTHROPIC_API_KEY` | No. Use your subscription in your own interactive Claude Code session instead |
 | Codex CLI | Yes (`CODEX_API_KEY`) | Opt-in, personal use, 1 task at a time |
-| Antigravity CLI | (v0.1) | Opt-in, personal use, 1 task at a time |
-| OpenCode | (v0.1) | No |
-| omp | (v0.1) | No |
+| Antigravity CLI | No: its headless docs describe only its own login | Opt-in, personal use, 1 task at a time (the only mode) |
+| OpenCode | Yes, the key of the model's provider | No |
+| omp | Yes, the key of the model's provider | No |
 
 - The login mode is decided by Dalang, never guessed: `api_key` unless you pass
   `--auth subscription`. A missing key is an error (`auth_missing`); Dalang never falls
@@ -138,6 +138,19 @@ provider's public terms, not legal advice.
 - Workers start from an empty environment. `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` and other CLIs' keys are never passed on.
 - There is no flag or config to loosen any of this.
+
+## Experimental adapters
+
+Antigravity (`agy`), OpenCode and omp are in, but off by default: their interfaces were
+read from docs and source code and have not run for real yet. Turn them on with
+`DALANG_EXPERIMENTAL=agy,opencode,omp` (or `all`) in the environment of `dalang mcp`, or
+`--experimental` on `dalang run`.
+
+| CLI | Command | How Dalang keeps it within the rules |
+| --- | --- | --- |
+| Antigravity | `agy --input-format stream-json --output-format stream-json --sandbox`, prompt as one stdin event | Runs only with `--auth subscription` (its own login, never read by Dalang), 1 at a time, off in CI. No `--dangerously-skip-permissions`; headless mode refuses actions your settings do not allow |
+| OpenCode | `opencode run --format json --agent plan --model provider/model`, prompt on stdin | API key of the model's provider only (`anthropic`, `openai`, `google`, `openrouter`). `OPENCODE_DB=:memory:` and empty Dalang-owned config and XDG folders, so no saved login or login plugin is found. Never `--auto` |
+| omp | `omp --mode rpc --no-session --no-ui --no-tools --tools read,grep,find --approval-mode always-ask --model provider/model` | API key of the model's provider only. `PI_CODING_AGENT_DIR` and XDG folders point to empty Dalang-owned folders (omp keeps logins in agent.db there). Stdin stays open until omp's `prompt_result` |
 
 ## Process supervision
 
@@ -152,7 +165,7 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 | Crate | Role |
 | --- | --- |
 | `dalang-core` | Task spec, events, result, error kinds and exit codes, ToS policy, prompt template. No IO. |
-| `dalang-adapters` | One adapter per CLI: build the command, decode the JSONL. No IO. |
+| `dalang-adapters` | One adapter per CLI (Claude Code, Codex, Antigravity, OpenCode, omp): build the command, decode the JSONL. No IO. |
 | `dalang-proc` | Spawn, watch, time limits, stop the process tree. |
 | `dalang-store` | `state.db`: task index, run log, token use. |
 | `dalang-runner` | The flow of one task, shared by `dalang run` and the MCP server. |

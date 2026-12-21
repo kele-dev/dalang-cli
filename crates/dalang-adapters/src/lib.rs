@@ -2,13 +2,17 @@
 //! task and decodes the CLI's JSONL into [`AgentEvent`]s, so it can be tested from
 //! recorded output in `fixtures/`.
 
+pub mod agy;
 pub mod claude;
 pub mod codex;
 pub mod env;
+pub mod omp;
+pub mod opencode;
+mod provider;
 
 use std::path::Path;
 
-use dalang_core::{AgentEvent, CliId, DalangError, ErrorKind, TaskSpec};
+use dalang_core::{AgentEvent, CliId, DalangError, TaskSpec};
 
 pub use env::HostEnv;
 
@@ -103,10 +107,9 @@ pub fn adapter_for(cli: CliId) -> Result<Box<dyn Adapter>, DalangError> {
     match cli {
         CliId::Claude => Ok(Box::new(claude::ClaudeAdapter)),
         CliId::Codex => Ok(Box::new(codex::CodexAdapter)),
-        CliId::Agy | CliId::Opencode | CliId::Omp => Err(DalangError::new(
-            ErrorKind::Usage,
-            format!("{} has no adapter in this build yet", cli.display_name()),
-        )),
+        CliId::Agy => Ok(Box::new(agy::AgyAdapter)),
+        CliId::Opencode => Ok(Box::new(opencode::OpencodeAdapter)),
+        CliId::Omp => Ok(Box::new(omp::OmpAdapter)),
     }
 }
 
