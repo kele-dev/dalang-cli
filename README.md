@@ -68,6 +68,20 @@ on macOS, `~/.local/share/dalang` on Linux):
 
 With `--json`, `result.json` is printed even on failure (except flag errors from the parser).
 
+## Release binaries
+
+[dist](https://github.com/axodotdev/cargo-dist) (`dist-workspace.toml`,
+`.github/workflows/release.yml`) builds `dalang` for Linux (x86_64, arm64), macOS (Intel,
+Apple silicon) and Windows (x86_64), plus a shell and a PowerShell installer.
+
+- Every pull request builds all five binaries and keeps them as workflow artifacts; no
+  GitHub Release is made.
+- Pushing a version tag (`v0.1.0`, matching the version in `Cargo.toml`) builds them again
+  and publishes a GitHub Release with the archives, checksums and installers.
+- The installers download from GitHub Releases, so they only work without a login once the
+  repository is public. While it is private, download a release with
+  `gh release download <tag> -R kele-dev/dalang-cli`.
+
 ## ToS policy
 
 The policy table is compiled into the binary (`crates/dalang-core/src/policy.rs`) and only
