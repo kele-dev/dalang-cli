@@ -1,0 +1,76 @@
+# Runs one real read-only task per CLI with your own API keys, and uploads the raw
+# output so the synthetic fixtures can be replaced with real recordings.
+# Manual only: every run spends a little API credit.
+#
+# Needs repository secrets ANTHROPIC_API_KEY (Anthropic Console) and CODEX_API_KEY
+# (OpenAI). A job whose secret is missing is skipped. The keys are set only on the step
+# that runs dalang, never for the whole job.
+name: Conformance (real CLIs)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  conformance:
+    name: ${{ matrix.cli }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        cli: [claude, codex]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check for the API key
+        id: key
+        shell: bash
+        env:
+          HAS_ANTHROPIC: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+          HAS_CODEX: ${{ secrets.CODEX_API_KEY != '' }}
+        run: |
+          if [ "${{ matrix.cli }}" = claude ]; then has="$HAS_ANTHROPIC"; else has="$HAS_CODEX"; fi
+          echo "present=$has" >> "$GITHUB_OUTPUT"
+          if [ "$has" != true ]; then echo "::notice::No key for ${{ matrix.cli }}; skipping."; fi
+      - name: Install the CLI
+        if: steps.key.outputs.present == 'true'
+        shell: bash
+        run: |
+          if [ "${{ matrix.cli }}" = claude ]; then
+            npm install -g @anthropic-ai/claude-code
+            claude --version
+          else
+            npm install -g @openai/codex
+            codex --version
+          fi
+      - name: Build dalang
+        if: steps.key.outputs.present == 'true'
+        run: cargo build -p dalang-cli --locked
+      - name: Run one read-only task
+        if: steps.key.outputs.present == 'true'
+        shell: bash
+        env:
+          DALANG_DATA_DIR: ${{ runner.temp }}/dalang
+          ANTHROPIC_API_KEY: ${{ matrix.cli == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
+          CODEX_API_KEY: ${{ matrix.cli == 'codex' && secrets.CODEX_API_KEY || '' }}
+        run: |
+          ./target/debug/dalang run --cli ${{ matrix.cli }} --kind explore --json \
+            "List the crates in this Cargo workspace and say in one sentence what each does."
+      - name: Upload the run folder
+        if: always() && steps.key.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ matrix.cli }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/dalang/runs
+          retention-days: 14

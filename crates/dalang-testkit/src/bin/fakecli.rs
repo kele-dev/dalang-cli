@@ -1,0 +1,60 @@
+//! A fake worker CLI. Copy it as `claude` or `codex` (plus `.exe` on Windows) into a temp
+//! folder. Next to it, `<name>.fake.json` says what to do:
+//!
+//! ```json
+//! { "fixture": "/path/to/output.jsonl", "exit_code": 0, "hang": false }
+//! ```
+//!
+//! It writes `<name>.record.json` with its arguments, the names (not the values) of its
+//! environment variables, its working directory and its stdin, then prints the fixture.
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::thread::sleep;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+fn main() {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fakecli"));
+    let dir = exe.parent().map(PathBuf::from).unwrap_or_default();
+    let name = exe
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("fakecli")
+        .to_string();
+
+    let config: Value = std::fs::read_to_string(dir.join(format!("{name}.fake.json")))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+
+    let mut stdin = String::new();
+    let _ = std::io::stdin().read_to_string(&mut stdin);
+    let mut env_names: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect();
+    env_names.sort();
+    let record = json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "env_names": env_names,
+        "cwd": std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+        "stdin": stdin,
+    });
+    let _ = std::fs::write(dir.join(format!("{name}.record.json")), record.to_string());
+
+    if let Some(path) = config.get("fixture").and_then(Value::as_str)
+        && let Ok(bytes) = std::fs::read(path)
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
+    }
+    if config.get("hang").and_then(Value::as_bool).unwrap_or(false) {
+        loop {
+            sleep(Duration::from_secs(1));
+        }
+    }
+    let code = config.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
+    std::process::exit(i32::try_from(code).unwrap_or(1));
+}
