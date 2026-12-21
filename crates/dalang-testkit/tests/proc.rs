@@ -30,6 +30,7 @@ fn spec(args: &[&str], limits: Limits, cwd: &Path) -> ProcSpec {
         env: build_env(&HostEnv::from_process(), &[], vec![]),
         cwd: cwd.to_path_buf(),
         stdin: Vec::new(),
+        keep_stdin_open: false,
         limits,
     }
 }
@@ -42,7 +43,12 @@ async fn run_collect<C: std::future::Future<Output = ()>>(
     let mut lines = Vec::new();
     let outcome = dalang_proc::run(
         spec,
-        |l, cut| lines.push((String::from_utf8_lossy(l).into_owned(), cut)),
+        |l, cut| {
+            let text = String::from_utf8_lossy(l).into_owned();
+            let done = text.contains("\"done\"");
+            lines.push((text, cut));
+            done
+        },
         tokio::io::sink(),
         cancel,
     )
@@ -254,4 +260,47 @@ fn resolve_program_uses_the_given_path_only() {
     let empty_s = empty.path().to_string_lossy().into_owned();
     assert!(dalang_proc::resolve_program("testworker", Some(&empty_s), tmp.path()).is_none());
     assert!(dalang_proc::resolve_program("testworker", None, tmp.path()).is_none());
+}
+
+#[tokio::test]
+async fn kept_stdin_closes_when_the_worker_is_done() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut s = spec(&["rpc"], limits(30_000, 5_000, 500), tmp.path());
+    s.stdin = b"{\"type\":\"prompt\"}\n".to_vec();
+    s.keep_stdin_open = true;
+    let (outcome, lines) = run_collect(s, std::future::pending()).await;
+    assert_eq!(outcome.stop, Stop::Exited, "{lines:?}");
+    assert_eq!(outcome.code, Some(0));
+    let texts: Vec<&str> = lines.iter().map(|(l, _)| l.as_str()).collect();
+    assert!(texts.iter().any(|l| l.contains("got")), "{texts:?}");
+    assert_eq!(texts.last(), Some(&"{\"eof\":true}"));
+}
+
+#[tokio::test]
+async fn kept_stdin_stays_open_until_asked() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // The line never contains "done", so stdin stays open and the idle limit stops it.
+    let mut s = spec(&["rpc"], limits(30_000, 1_000, 500), tmp.path());
+    s.args = vec!["rpc".into()];
+    s.stdin = b"hello\n".to_vec();
+    s.keep_stdin_open = true;
+    let mut seen = Vec::new();
+    let outcome = dalang_proc::run(
+        s,
+        |l, _| {
+            seen.push(String::from_utf8_lossy(l).into_owned());
+            false
+        },
+        tokio::io::sink(),
+        std::future::pending(),
+    )
+    .await
+    .expect("spawn");
+    assert_eq!(outcome.stop, Stop::TimeoutIdle, "{seen:?}");
+}
+
+#[test]
+fn own_process_is_alive() {
+    assert!(dalang_proc::process_alive(std::process::id()));
+    assert!(!dalang_proc::process_alive(0));
 }

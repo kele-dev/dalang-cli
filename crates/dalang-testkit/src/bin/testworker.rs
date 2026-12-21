@@ -64,6 +64,17 @@ fn main() {
             let _ = std::io::stdin().read_to_string(&mut s);
             println!("{}", serde_json::json!({ "stdin": s }));
         }
+        "rpc" => {
+            // Like a session protocol: answers the first line, then waits for stdin to close.
+            let mut lines = std::io::stdin().lines();
+            if let Some(Ok(first)) = lines.next() {
+                println!("{}", serde_json::json!({ "got": first }));
+                println!("{{\"type\":\"done\"}}");
+                let _ = std::io::stdout().flush();
+            }
+            for _ in lines.by_ref() {}
+            println!("{{\"eof\":true}}");
+        }
         "env" => {
             let mut names: Vec<String> = std::env::vars_os()
                 .filter_map(|(k, _)| k.into_string().ok())

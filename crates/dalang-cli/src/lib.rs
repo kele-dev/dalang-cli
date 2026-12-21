@@ -2,6 +2,7 @@
 //! can run it in-process with their own environment and fake CLIs.
 
 mod run;
+mod tasks;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -11,7 +12,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use dalang_adapters::HostEnv;
 use dalang_core::{AuthMode, CliId, TaskKind};
 
-pub use run::RUNS_DIR;
+pub use dalang_runner::RUNS_DIR;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -28,6 +29,14 @@ struct Cli {
 enum Command {
     /// Run one task on one worker CLI and print its normalized result.
     Run(RunArgs),
+    /// Serve the MCP tools (dalang_workers, dalang_delegate, dalang_result, dalang_cancel) on stdio.
+    Mcp,
+    /// Show the status and result of a task.
+    Result(ResultArgs),
+    /// Ask the process that owns a task to stop it.
+    Cancel(CancelArgs),
+    /// List worker CLIs, their login modes and today's tokens.
+    Workers(WorkersArgs),
 }
 
 #[derive(Debug, Args)]
@@ -35,11 +44,11 @@ pub(crate) struct RunArgs {
     /// What the worker should do. Read from stdin when left out or `-`.
     pub goal: Option<String>,
 
-    /// Worker CLI. v0.0 has claude and codex.
+    /// Worker CLI. agy, opencode and omp are experimental (see --experimental).
     #[arg(long, value_enum)]
     pub cli: CliArg,
 
-    /// Task kind. v0.0 runs read-only kinds only.
+    /// Task kind. This version runs read-only kinds only.
     #[arg(long, value_enum, default_value = "explore")]
     pub kind: KindArg,
 
@@ -59,6 +68,10 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub json: bool,
 
+    /// Allow an experimental adapter (agy, opencode, omp) for this run.
+    #[arg(long)]
+    pub experimental: bool,
+
     /// Total time limit in seconds.
     #[arg(long, default_value_t = 900.0, value_parser = positive_secs)]
     pub timeout: f64,
@@ -70,6 +83,28 @@ pub(crate) struct RunArgs {
     /// Seconds between the soft stop and the hard kill.
     #[arg(long, default_value_t = 10.0, value_parser = positive_secs)]
     pub grace: f64,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ResultArgs {
+    /// The task id.
+    pub task_id: String,
+    /// Print result.json (or the task status while it runs) as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CancelArgs {
+    /// The task id.
+    pub task_id: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct WorkersArgs {
+    /// Print the report as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 fn positive_secs(s: &str) -> Result<f64, String> {
@@ -87,6 +122,9 @@ fn positive_secs(s: &str) -> Result<f64, String> {
 pub(crate) enum CliArg {
     Claude,
     Codex,
+    Agy,
+    Opencode,
+    Omp,
 }
 
 impl From<CliArg> for CliId {
@@ -94,6 +132,9 @@ impl From<CliArg> for CliId {
         match c {
             CliArg::Claude => CliId::Claude,
             CliArg::Codex => CliId::Codex,
+            CliArg::Agy => CliId::Agy,
+            CliArg::Opencode => CliId::Opencode,
+            CliArg::Omp => CliId::Omp,
         }
     }
 }
@@ -170,5 +211,9 @@ pub fn main_with(
 
     match cli.command {
         Command::Run(args) => runtime.block_on(run::cmd_run(args, host, stdin, stdout, stderr)),
+        Command::Mcp => runtime.block_on(tasks::cmd_mcp(host, stderr)),
+        Command::Result(args) => tasks::cmd_result(&args, host, stdout, stderr),
+        Command::Cancel(args) => tasks::cmd_cancel(&args, host, stdout, stderr),
+        Command::Workers(args) => tasks::cmd_workers(&args, host, stdout),
     }
 }

@@ -6,9 +6,28 @@ pub mod claude;
 pub mod codex;
 pub mod env;
 
+use std::path::Path;
+
 use dalang_core::{AgentEvent, CliId, DalangError, ErrorKind, TaskSpec};
 
 pub use env::HostEnv;
+
+/// What an adapter may look at while building a command. Building does no IO.
+#[derive(Debug, Clone, Copy)]
+pub struct BuildCtx<'a> {
+    /// Dalang's own environment.
+    pub host: &'a HostEnv,
+    /// Dalang's data folder. Adapters that need an empty, Dalang-owned folder for a CLI
+    /// (so the CLI finds no saved login) name a path under `isolated/`; the runner
+    /// creates it before the worker starts.
+    pub data_dir: &'a Path,
+}
+
+impl<'a> BuildCtx<'a> {
+    pub fn new(host: &'a HostEnv, data_dir: &'a Path) -> Self {
+        Self { host, data_dir }
+    }
+}
 
 /// Everything needed to start a worker. `env` is the complete environment: the
 /// process starts from an empty one.
@@ -20,18 +39,35 @@ pub struct SpawnSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub stdin: Vec<u8>,
+    /// Keep stdin open until the decoder reports `input_done` (session protocols).
+    pub keep_stdin_open: bool,
+    /// Folders the runner creates before the start (empty config or state folders).
+    pub create_dirs: Vec<std::path::PathBuf>,
 }
 
 pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn id(&self) -> CliId;
 
+    /// The program looked up on PATH.
+    fn program(&self) -> &'static str;
+
+    /// Host variables that hold an API key for this CLI. Any one of them is enough for
+    /// some model; which one a task needs can depend on the model.
+    fn api_key_vars(&self) -> &'static [&'static str];
+
+    /// Experimental adapters only run when turned on (`DALANG_EXPERIMENTAL`).
+    fn experimental(&self) -> bool {
+        false
+    }
+
     /// Builds the command for `spec`. Fails with `auth_missing` when the key for the
-    /// chosen login mode is not in `host`, and never falls back to another mode.
+    /// chosen login mode is not in the host environment, and never falls back to
+    /// another mode.
     fn build(
         &self,
         spec: &TaskSpec,
         prompt: &str,
-        host: &HostEnv,
+        ctx: &BuildCtx<'_>,
     ) -> Result<SpawnSpec, DalangError>;
 
     /// A fresh decoder for one run (decoders keep state).
@@ -41,6 +77,25 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
 pub trait Decoder: Send {
     /// Decodes one line of the CLI's stdout.
     fn feed(&mut self, line: &[u8]) -> Vec<AgentEvent>;
+
+    /// For workers started with `keep_stdin_open`: true once the worker needs no more
+    /// input and stdin may close.
+    fn input_done(&self) -> bool {
+        false
+    }
+}
+
+/// The variable that turns experimental adapters on: a comma-separated list of CLI ids,
+/// or `all`.
+pub const EXPERIMENTAL_VAR: &str = "DALANG_EXPERIMENTAL";
+
+/// Whether `cli` is listed in `DALANG_EXPERIMENTAL`.
+pub fn experimental_enabled(host: &HostEnv, cli: CliId) -> bool {
+    host.non_empty(EXPERIMENTAL_VAR).is_some_and(|v| {
+        v.split(',')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .any(|s| s == "all" || s == cli.as_str())
+    })
 }
 
 /// The adapters that exist in this version.
@@ -50,10 +105,7 @@ pub fn adapter_for(cli: CliId) -> Result<Box<dyn Adapter>, DalangError> {
         CliId::Codex => Ok(Box::new(codex::CodexAdapter)),
         CliId::Agy | CliId::Opencode | CliId::Omp => Err(DalangError::new(
             ErrorKind::Usage,
-            format!(
-                "{} is not supported yet; v0.0 has Claude Code and Codex CLI (the other three come in v0.1)",
-                cli.display_name()
-            ),
+            format!("{} has no adapter in this build yet", cli.display_name()),
         )),
     }
 }

@@ -108,6 +108,27 @@ impl Env {
         }
     }
 
+    /// Runs any `dalang` subcommand with this environment.
+    fn cmd(&self, argv: &[&str]) -> Run {
+        let mut args: Vec<std::ffi::OsString> = vec!["dalang".into()];
+        args.extend(argv.iter().map(Into::into));
+        let mut input: &[u8] = &[];
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = dalang_cli::main_with(
+            args,
+            HostEnv::from_pairs(self.vars.clone()),
+            &mut input,
+            &mut out,
+            &mut err,
+        );
+        Run {
+            code,
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        }
+    }
+
     fn only_run_dir(&self) -> PathBuf {
         let runs = self.data.path().join(dalang_cli::RUNS_DIR);
         let mut dirs: Vec<_> = std::fs::read_dir(&runs)
@@ -460,8 +481,110 @@ fn empty_goal_is_a_usage_error_with_json() {
 #[test]
 fn bad_flags_exit_2_without_json() {
     let env = Env::new();
-    let r = env.run(&["--cli", "opencode", "x"], "");
+    let r = env.run(&["--cli", "gemini", "x"], "");
     assert_eq!(r.code, 2);
     assert!(r.stdout.is_empty());
     assert!(r.stderr.contains("invalid value"), "{}", r.stderr);
+}
+
+#[test]
+fn runs_are_recorded_and_dalang_result_reads_them() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--cli", "codex", "--json", "Review it"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let id = r.json()["task_id"].as_str().expect("task id").to_string();
+    assert!(env.data.path().join("state.db").is_file());
+
+    let again = env.cmd(&["result", &id, "--json"]);
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(again.json()["task_id"], id.as_str());
+    assert_eq!(again.json()["status"], "ok");
+
+    let cancel = env.cmd(&["cancel", &id]);
+    assert_eq!(cancel.code, 0, "{cancel:?}");
+    assert!(cancel.stdout.contains("already ended"), "{cancel:?}");
+}
+
+#[test]
+fn unknown_task_ids_exit_2() {
+    let env = Env::new();
+    let r = env.cmd(&["result", "01JG7Q2M8Z3V5W9K4T6R1B0C2D"]);
+    assert_eq!(r.code, 2, "{r:?}");
+    let r = env.cmd(&["result", "../../etc/passwd"]);
+    assert_eq!(r.code, 2, "{r:?}");
+    let r = env.cmd(&["cancel", "01JG7Q2M8Z3V5W9K4T6R1B0C2D"]);
+    assert_eq!(r.code, 2, "{r:?}");
+}
+
+#[test]
+fn workers_report_lists_every_cli_without_reading_keys() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-secret-value");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.cmd(&["workers", "--json"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(!r.stdout.contains("sk-secret-value"));
+    let v = r.json();
+    assert_eq!(v["schema"], "dalang.workers/v0");
+    let workers = v["workers"].as_array().expect("workers");
+    assert_eq!(workers.len(), 5);
+    let codex = workers.iter().find(|w| w["cli"] == "codex").expect("codex");
+    assert_eq!(codex["installed"], true);
+    assert_eq!(codex["modes"][0]["auth"], "api_key");
+    assert_eq!(codex["modes"][0]["usable"], true);
+    let claude = workers
+        .iter()
+        .find(|w| w["cli"] == "claude")
+        .expect("claude");
+    assert_eq!(claude["installed"], false);
+    assert_eq!(claude["modes"][1]["auth"], "subscription");
+    assert_eq!(claude["modes"][1]["usable"], false);
+
+    let text = env.cmd(&["workers"]);
+    assert_eq!(text.code, 0);
+    assert!(text.stdout.contains("codex (Codex CLI)"), "{}", text.stdout);
+}
+
+#[test]
+fn files_changed_during_a_read_only_task_give_a_warning() {
+    let Some(git) = HostEnv::from_process().get("PATH").and_then(|p| {
+        std::env::split_paths(p)
+            .map(|d| d.join(format!("git{}", std::env::consts::EXE_SUFFIX)))
+            .find(|g| g.is_file())
+    }) else {
+        eprintln!("git not found; skipping");
+        return;
+    };
+    let mut env = Env::new();
+    let git_dir = git.parent().expect("git dir").to_path_buf();
+    let path = std::env::join_paths([env.bin.path().to_path_buf(), git_dir])
+        .expect("join")
+        .to_string_lossy()
+        .into_owned();
+    env.set("PATH", &path).set("CODEX_API_KEY", "sk-test");
+    let init = std::process::Command::new(&git)
+        .args(["init", "-q"])
+        .current_dir(env.work.path())
+        .status()
+        .expect("git init");
+    assert!(init.success());
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    // The fake CLI writes a file in its working directory, as a misbehaving worker would.
+    let cfg = env.bin.path().join("codex.fake.json");
+    let mut v: Value = read_json(&cfg);
+    v["write_file"] = Value::from("written-by-worker.txt");
+    std::fs::write(&cfg, v.to_string()).expect("write config");
+
+    let r = env.run(&["--cli", "codex", "--json", "Review it"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let warnings = r.json()["warnings"].as_array().expect("warnings").clone();
+    assert_eq!(warnings.len(), 1, "{r:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .is_some_and(|w| w.contains("written-by-worker.txt")),
+        "{warnings:?}"
+    );
 }

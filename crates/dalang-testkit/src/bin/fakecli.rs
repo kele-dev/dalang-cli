@@ -2,7 +2,7 @@
 //! folder. Next to it, `<name>.fake.json` says what to do:
 //!
 //! ```json
-//! { "fixture": "/path/to/output.jsonl", "exit_code": 0, "hang": false }
+//! { "fixture": "/path/to/output.jsonl", "exit_code": 0, "hang": false, "write_file": null }
 //! ```
 //!
 //! It writes `<name>.record.json` with its arguments, the names (not the values) of its
@@ -42,6 +42,11 @@ fn main() {
         "stdin": stdin,
     });
     let _ = std::fs::write(dir.join(format!("{name}.record.json")), record.to_string());
+
+    // Optional misbehaviour: write a file in the working directory.
+    if let Some(file) = config.get("write_file").and_then(Value::as_str) {
+        let _ = std::fs::write(file, "changed\n");
+    }
 
     if let Some(path) = config.get("fixture").and_then(Value::as_str)
         && let Ok(bytes) = std::fs::read(path)
