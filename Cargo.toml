@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -11,13 +11,13 @@ repository = "https://github.com/kele-dev/dalang-cli"
 authors = ["Kele"]
 
 [workspace.dependencies]
-dalang-core = { path = "crates/dalang-core", version = "0.0.0" }
-dalang-adapters = { path = "crates/dalang-adapters", version = "0.0.0" }
-dalang-proc = { path = "crates/dalang-proc", version = "0.0.0" }
-dalang-cli = { path = "crates/dalang-cli", version = "0.0.0" }
-dalang-store = { path = "crates/dalang-store", version = "0.0.0" }
-dalang-runner = { path = "crates/dalang-runner", version = "0.0.0" }
-dalang-mcp = { path = "crates/dalang-mcp", version = "0.0.0" }
+dalang-core = { path = "crates/dalang-core", version = "0.1.0" }
+dalang-adapters = { path = "crates/dalang-adapters", version = "0.1.0" }
+dalang-proc = { path = "crates/dalang-proc", version = "0.1.0" }
+dalang-cli = { path = "crates/dalang-cli", version = "0.1.0" }
+dalang-store = { path = "crates/dalang-store", version = "0.1.0" }
+dalang-runner = { path = "crates/dalang-runner", version = "0.1.0" }
+dalang-mcp = { path = "crates/dalang-mcp", version = "0.1.0" }
 clap = { version = "4.5", features = ["derive"] }
 directories = "6"
 fd-lock = "4"

@@ -9,7 +9,36 @@ CLI and model that can do each task. It is one Rust binary with three entry poin
 copies, stores or proxies any CLI's credentials, and it only uses a subscription login
 where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
-Status: **v0.1 in progress**. Nothing is released yet.
+Status: **v0.1.0**, the first release. Read-only tasks only; write tasks come in v0.2.
+
+## Install
+
+Download the file for your system from the latest
+[GitHub Release](https://github.com/kele-dev/dalang-cli/releases/latest). No Rust or build
+tools are needed. While the repository is private, you must be signed in to GitHub to
+download.
+
+| System | File | Steps |
+| --- | --- | --- |
+| Windows | `dalang-cli-x86_64-pc-windows-msvc.msi` | Run it. It installs `dalang.exe` and adds it to `PATH`. Open a new terminal, then `dalang --version` |
+| Windows (no installer) | `dalang-cli-x86_64-pc-windows-msvc.zip` | Unzip, put `dalang.exe` in a folder on `PATH` |
+| macOS | `dalang-cli-aarch64-apple-darwin.tar.xz` (Apple silicon) or `x86_64-apple-darwin` (Intel) | Unpack, move `dalang` to `~/.local/bin` or `/usr/local/bin`, then `xattr -d com.apple.quarantine dalang` once, because the binary is not signed |
+| Linux | `dalang-cli-x86_64-unknown-linux-gnu.tar.xz` or `aarch64` | Unpack, move `dalang` to a folder on `PATH` |
+
+The binaries are not code-signed yet, so Windows SmartScreen may warn on the first run
+("More info", then "Run anyway").
+
+Once the repository is public, one line installs it:
+
+```sh
+# macOS, Linux
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/kele-dev/dalang-cli/releases/latest/download/dalang-cli-installer.sh | sh
+```
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/kele-dev/dalang-cli/releases/latest/download/dalang-cli-installer.ps1 | iex"
+```
 
 ## What it does now
 
@@ -118,15 +147,16 @@ With `--json`, `result.json` is printed even on failure (except flag errors from
 
 [dist](https://github.com/axodotdev/cargo-dist) (`dist-workspace.toml`,
 `.github/workflows/release.yml`) builds `dalang` for Linux (x86_64, arm64), macOS (Intel,
-Apple silicon) and Windows (x86_64), plus a shell and a PowerShell installer.
+Apple silicon) and Windows (x86_64), plus a Windows MSI, a shell and a PowerShell installer.
 
 - Every pull request builds all five binaries and keeps them as workflow artifacts; no
   GitHub Release is made.
 - Pushing a version tag (`v0.1.0`, matching the version in `Cargo.toml`) builds them again
-  and publishes a GitHub Release with the archives, checksums and installers.
-- The installers download from GitHub Releases, so they only work without a login once the
-  repository is public. While it is private, download a release with
-  `gh release download <tag> -R kele-dev/dalang-cli`.
+  and publishes a GitHub Release with the archives, checksums and installers. The release
+  notes come from the matching section of `CHANGELOG.md`.
+- The shell and PowerShell installers download from GitHub Releases, so they only work
+  once the repository is public. The MSI works from a downloaded file. While the repository
+  is private, download a release with `gh release download <tag> -R kele-dev/dalang-cli`.
 
 ## ToS policy
 

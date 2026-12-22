@@ -11,6 +11,12 @@ readme = "../../README.md"
 keywords = ["cli", "agents", "orchestrator", "mcp", "codex"]
 categories = ["command-line-utilities", "development-tools"]
 
+[package.metadata.wix]
+upgrade-guid = "A00AC8BF-CCD7-4AA3-A799-69617D81DEDA"
+path-guid = "5E813CA2-94DF-4792-A9CF-0AEB7889F05F"
+license = false
+eula = false
+
 [[bin]]
 name = "dalang"
 path = "src/main.rs"
