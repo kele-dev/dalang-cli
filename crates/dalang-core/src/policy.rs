@@ -66,12 +66,17 @@ pub static POLICY: [CliPolicy; 5] = [
     },
     CliPolicy {
         cli: CliId::Agy,
-        api_key: true,
+        // The headless docs describe only the CLI's own cached login; no API key login.
+        api_key: false,
         subscription: SubscriptionRule::OptIn { max_concurrent: 1 },
         checked_on: POLICY_CHECKED_ON,
         basis: "Antigravity terms section 6 allow unmodified agy headless as a tool of another \
                 harness; tokens in third-party software, raw model proxying and sharing are forbidden.",
-        sources: &["Antigravity Terms", "Antigravity FAQ"],
+        sources: &[
+            "Antigravity Terms",
+            "Antigravity FAQ",
+            "Antigravity CLI: Headless (authentication uses cached credentials)",
+        ],
     },
     CliPolicy {
         cli: CliId::Opencode,
@@ -131,7 +136,10 @@ pub fn check(
                     max_concurrent: None,
                 })
             } else {
-                Err(denied(cli, "API key login is not allowed"))
+                Err(denied(
+                    cli,
+                    "has no documented API key login; it runs only with its own login, which is opt-in (auth subscription)",
+                ))
             }
         }
         AuthMode::Subscription => {
@@ -195,11 +203,18 @@ mod tests {
     }
 
     #[test]
-    fn api_key_is_allowed_everywhere() {
+    fn api_key_is_allowed_everywhere_but_antigravity() {
         for cli in CliId::ALL {
-            let d = check(cli, AuthMode::ApiKey, ctx()).expect("api key allowed");
-            assert_eq!(d.mode, AuthMode::ApiKey);
-            assert_eq!(d.max_concurrent, None);
+            let r = check(cli, AuthMode::ApiKey, ctx());
+            if cli == CliId::Agy {
+                let err = r.unwrap_err();
+                assert_eq!(err.kind, ErrorKind::TosDenied);
+                assert!(err.message.contains("no documented API key login"));
+            } else {
+                let d = r.expect("api key allowed");
+                assert_eq!(d.mode, AuthMode::ApiKey);
+                assert_eq!(d.max_concurrent, None);
+            }
         }
     }
 

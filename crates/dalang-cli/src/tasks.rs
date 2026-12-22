@@ -1,0 +1,195 @@
+//! `dalang result`, `dalang cancel`, `dalang workers` and `dalang mcp`.
+
+use std::io::Write;
+
+use dalang_adapters::HostEnv;
+use dalang_core::ErrorKind;
+use dalang_runner::{Runner, valid_task_id};
+use dalang_store::TaskState;
+
+use crate::{CancelArgs, ResultArgs, WorkersArgs};
+
+/// Exit code for an unknown or malformed task id.
+const NOT_FOUND: i32 = 2;
+
+pub(crate) fn cmd_result(
+    args: &ResultArgs,
+    host: HostEnv,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    if !valid_task_id(&args.task_id) {
+        let _ = writeln!(stderr, "dalang: {:?} is not a task id", args.task_id);
+        return NOT_FOUND;
+    }
+    let runner = Runner::new(host);
+    if let Some(r) = runner.load_result(&args.task_id) {
+        let dir = runner.run_dir_of(&args.task_id);
+        crate::run::report(&r, dir.as_deref(), args.json, stdout, stderr);
+        return r.exit_code();
+    }
+    match runner.task_row(&args.task_id) {
+        Some(row) => {
+            if args.json {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::json!({
+                        "task_id": row.task_id,
+                        "status": row.state.as_str(),
+                        "cli": row.cli,
+                        "kind": row.kind,
+                        "created_at": row.created_at,
+                        "error_kind": row.error_kind,
+                        "error_message": row.error_message,
+                    })
+                );
+            }
+            let _ = writeln!(
+                stderr,
+                "dalang: task {} is {} on {}",
+                row.task_id,
+                row.state.as_str(),
+                row.cli
+            );
+            if row.state.is_active() {
+                0
+            } else {
+                // Ended without a result file (for example an orphaned task).
+                row.error_kind
+                    .as_deref()
+                    .and_then(kind_from_str)
+                    .map_or(1, ErrorKind::exit_code)
+            }
+        }
+        None => {
+            let _ = writeln!(stderr, "dalang: no task {}", args.task_id);
+            NOT_FOUND
+        }
+    }
+}
+
+fn kind_from_str(s: &str) -> Option<ErrorKind> {
+    ErrorKind::ALL.into_iter().find(|k| k.as_str() == s)
+}
+
+pub(crate) fn cmd_cancel(
+    args: &CancelArgs,
+    host: HostEnv,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> i32 {
+    if !valid_task_id(&args.task_id) {
+        let _ = writeln!(stderr, "dalang: {:?} is not a task id", args.task_id);
+        return NOT_FOUND;
+    }
+    let runner = Runner::new(host);
+    if runner.request_cancel(&args.task_id) {
+        let _ = writeln!(
+            stdout,
+            "Asked the process that owns task {} to stop it.",
+            args.task_id
+        );
+        return 0;
+    }
+    match runner.task_row(&args.task_id) {
+        Some(row) if !matches!(row.state, TaskState::Queued | TaskState::Running) => {
+            let _ = writeln!(
+                stdout,
+                "Task {} has already ended ({}).",
+                args.task_id,
+                row.state.as_str()
+            );
+            0
+        }
+        _ => {
+            let _ = writeln!(stderr, "dalang: no task {}", args.task_id);
+            NOT_FOUND
+        }
+    }
+}
+
+pub(crate) fn cmd_workers(args: &WorkersArgs, host: HostEnv, stdout: &mut dyn Write) -> i32 {
+    let runner = Runner::new(host);
+    let report = runner.workers_report();
+    if args.json {
+        if let Ok(text) = serde_json::to_string_pretty(&report) {
+            let _ = writeln!(stdout, "{text}");
+        }
+        return 0;
+    }
+    let _ = writeln!(
+        stdout,
+        "Dalang {} (ToS table checked {}{})",
+        report.version,
+        report.policy_checked_on,
+        if report.in_ci {
+            "; CI is set, so subscription mode is off"
+        } else {
+            ""
+        }
+    );
+    for w in &report.workers {
+        let state = if !w.supported {
+            "no adapter in this build".to_string()
+        } else if w.experimental && !w.enabled {
+            format!("experimental, off (set DALANG_EXPERIMENTAL={})", w.cli)
+        } else if w.experimental {
+            "experimental, on".to_string()
+        } else {
+            "stable".to_string()
+        };
+        let installed = match &w.path {
+            Some(p) => format!("installed at {p}"),
+            None => "not installed".to_string(),
+        };
+        let _ = writeln!(stdout, "\n{} ({}): {installed}, {state}", w.cli, w.name);
+        for m in &w.modes {
+            let _ = writeln!(
+                stdout,
+                "  {}: {}{}",
+                m.auth,
+                if m.usable { "usable" } else { "not usable" },
+                m.reason
+                    .as_deref()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default()
+            );
+        }
+        if let Some(t) = &w.tokens_today {
+            let n = |v: Option<u64>| v.map_or_else(|| "unknown".to_string(), |v| v.to_string());
+            let _ = writeln!(
+                stdout,
+                "  today: {} runs, tokens in {} out {}",
+                t.runs,
+                n(t.input_tokens),
+                n(t.output_tokens)
+            );
+        }
+        if w.active > 0 {
+            let _ = writeln!(stdout, "  active tasks: {}", w.active);
+        }
+    }
+    0
+}
+
+pub(crate) async fn cmd_mcp(host: HostEnv, stderr: &mut dyn Write) -> i32 {
+    // Logs go to stderr: stdout belongs to the protocol.
+    let filter = host.non_empty("DALANG_LOG").unwrap_or("warn").to_string();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+    let runner = Runner::new(host);
+    if let Some(w) = runner.store_warning() {
+        let _ = writeln!(stderr, "dalang mcp: warning: {w}");
+    }
+    match dalang_mcp::serve_stdio(runner).await {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(stderr, "dalang mcp: error: {e}");
+            ErrorKind::Io.exit_code()
+        }
+    }
+}

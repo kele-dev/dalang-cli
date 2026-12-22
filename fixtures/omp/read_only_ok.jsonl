@@ -1,0 +1,9 @@
+{"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2],"maxFrameBytes":1048576,"maxReassembledFrameBytes":67108864}
+{"id":"dalang-1","type":"response","command":"prompt","success":true}
+{"type":"agent_start"}
+{"type":"tool_execution_start","toolCallId":"tc_1","toolName":"read","args":{"path":"src/auth.rs"}}
+{"type":"tool_execution_end","toolCallId":"tc_1","toolName":"read","isError":false}
+{"type":"message_end","message":{"role":"assistant","provider":"openai","model":"gpt-example","content":[{"type":"text","text":"src/auth.rs has one public function.\n\n<dalang-result>\nstatus: done\nsummary: The auth module is one function, login(), in src/auth.rs.\nfiles: none\n</dalang-result>"}],"usage":{"input":4000,"output":70,"cacheRead":1000,"cacheWrite":0,"totalTokens":5070,"cost":{"input":0.004,"output":0.0007,"cacheRead":0.0001,"cacheWrite":0,"total":0.0048}},"stopReason":"stop"}}
+{"type":"agent_end","yielded":true}
+{"type":"prompt_result","id":"dalang-1","agentInvoked":true,"status":"completed","sessionSettled":true}
+{"type":"session_settled"}

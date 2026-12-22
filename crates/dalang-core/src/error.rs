@@ -45,12 +45,16 @@ pub enum ErrorKind {
     TimeoutTotal,
     /// The worker produced no output for the idle limit.
     TimeoutIdle,
-    /// Stopped with Ctrl+C.
+    /// Stopped with Ctrl+C or a cancel request.
     Cancelled,
+    /// The adapter is experimental and was not turned on.
+    AdapterDisabled,
+    /// The process that owned the task died before the task ended.
+    Orphaned,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 17] = [
+    pub const ALL: [ErrorKind; 19] = [
         ErrorKind::WorkerError,
         ErrorKind::WorkerExit,
         ErrorKind::EmptyOutput,
@@ -68,6 +72,8 @@ impl ErrorKind {
         ErrorKind::TimeoutTotal,
         ErrorKind::TimeoutIdle,
         ErrorKind::Cancelled,
+        ErrorKind::AdapterDisabled,
+        ErrorKind::Orphaned,
     ];
 
     /// The one place where error kinds become exit codes.
@@ -79,8 +85,11 @@ impl ErrorKind {
             | ErrorKind::WorkerBlocked => 1,
             ErrorKind::Usage | ErrorKind::Config => 2,
             ErrorKind::TosDenied | ErrorKind::SubscriptionBusy | ErrorKind::Recursion => 3,
-            ErrorKind::CliNotFound | ErrorKind::AuthMissing | ErrorKind::SpawnFailed => 4,
-            ErrorKind::Io | ErrorKind::Internal => 5,
+            ErrorKind::CliNotFound
+            | ErrorKind::AuthMissing
+            | ErrorKind::SpawnFailed
+            | ErrorKind::AdapterDisabled => 4,
+            ErrorKind::Io | ErrorKind::Internal | ErrorKind::Orphaned => 5,
             ErrorKind::TimeoutTotal | ErrorKind::TimeoutIdle => 124,
             ErrorKind::Cancelled => 130,
         }
@@ -92,9 +101,10 @@ impl ErrorKind {
             ErrorKind::TosDenied | ErrorKind::SubscriptionBusy | ErrorKind::Recursion => {
                 RunStatus::Denied
             }
-            ErrorKind::CliNotFound | ErrorKind::AuthMissing | ErrorKind::SpawnFailed => {
-                RunStatus::Unavailable
-            }
+            ErrorKind::CliNotFound
+            | ErrorKind::AuthMissing
+            | ErrorKind::SpawnFailed
+            | ErrorKind::AdapterDisabled => RunStatus::Unavailable,
             ErrorKind::TimeoutTotal | ErrorKind::TimeoutIdle => RunStatus::Timeout,
             ErrorKind::Cancelled => RunStatus::Cancelled,
             ErrorKind::WorkerError
@@ -104,7 +114,8 @@ impl ErrorKind {
             | ErrorKind::Usage
             | ErrorKind::Config
             | ErrorKind::Io
-            | ErrorKind::Internal => RunStatus::Failed,
+            | ErrorKind::Internal
+            | ErrorKind::Orphaned => RunStatus::Failed,
         }
     }
 
@@ -128,6 +139,8 @@ impl ErrorKind {
             ErrorKind::TimeoutTotal => "timeout_total",
             ErrorKind::TimeoutIdle => "timeout_idle",
             ErrorKind::Cancelled => "cancelled",
+            ErrorKind::AdapterDisabled => "adapter_disabled",
+            ErrorKind::Orphaned => "orphaned",
         }
     }
 }
@@ -190,6 +203,8 @@ mod tests {
             (TimeoutTotal, 124),
             (TimeoutIdle, 124),
             (Cancelled, 130),
+            (AdapterDisabled, 4),
+            (Orphaned, 5),
         ];
         assert_eq!(expected.len(), ErrorKind::ALL.len());
         for (kind, code) in expected {

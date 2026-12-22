@@ -32,6 +32,9 @@ windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_Fou
 dalang-adapters.workspace = true
 dalang-cli.workspace = true
 dalang-core.workspace = true
+dalang-mcp.workspace = true
+dalang-runner.workspace = true
+rmcp = { workspace = true, features = ["client", "server", "transport-async-rw"] }
 dalang-proc.workspace = true
 fd-lock.workspace = true
 tempfile.workspace = true

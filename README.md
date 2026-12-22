@@ -9,12 +9,14 @@ CLI and model that can do each task. It is one Rust binary with three entry poin
 copies, stores or proxies any CLI's credentials, and it only uses a subscription login
 where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
-Status: **v0.0 spike**. Nothing is released yet.
+Status: **v0.1 in progress**. Nothing is released yet.
 
-## What v0.0 does
+## What it does now
 
-`dalang run` runs one read-only task (explore, review or research) on Claude Code or Codex
-CLI, supervises the process tree, and returns a normalized result.
+`dalang run` runs one read-only task (explore, review or research) on a worker CLI,
+supervises the process tree, and returns a normalized result. `dalang mcp` offers the same
+as MCP tools, so a main CLI (Claude Code, Codex or any MCP client) can hand a review to
+another CLI. Every task is recorded in `state.db`.
 
 ```sh
 export ANTHROPIC_API_KEY=...          # Anthropic Console key, for Claude Code workers
@@ -29,17 +31,57 @@ dalang run --cli codex --auth subscription "Summarize the README"
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--cli` | (required) | `claude` or `codex` |
+| `--cli` | (required) | `claude` or `codex` (`agy`, `opencode`, `omp` are experimental) |
 | `--kind` | `explore` | `explore`, `review` or `research` (write kinds come in v0.2) |
 | `--model` | CLI default | Model name passed to the CLI |
 | `--auth` | `api_key` | `api_key` or `subscription` |
 | `-C, --cwd` | current folder | Working directory of the worker |
 | `--json` | off | Print `result.json` instead of the summary |
+| `--experimental` | off | Allow an experimental adapter for this run |
 | `--timeout` | `900` | Total limit in seconds |
 | `--idle-timeout` | `120` | Seconds without output before the worker is stopped |
 | `--grace` | `10` | Seconds between the soft stop and the hard kill |
 
 The goal can also come from stdin (`echo "..." | dalang run --cli codex`).
+
+### Other commands
+
+| Command | What it does |
+| --- | --- |
+| `dalang mcp` | MCP server on stdio with `dalang_workers`, `dalang_delegate`, `dalang_result`, `dalang_cancel` |
+| `dalang result <task_id> [--json]` | Status and result of a task, from any Dalang process |
+| `dalang cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
+| `dalang workers [--json]` | Installed worker CLIs, allowed login modes, tokens today. Never shows key values |
+
+## Use it from your main CLI (MCP)
+
+```sh
+# Claude Code as the main CLI
+claude mcp add dalang -- dalang mcp
+
+# Codex as the main CLI
+codex mcp add dalang -- dalang mcp
+```
+
+The server needs the worker keys in its own environment (for example `CODEX_API_KEY` when
+Claude Code delegates to Codex, `ANTHROPIC_API_KEY` when Codex delegates to Claude Code).
+Check how your main CLI passes environment variables to MCP servers. Keys are never sent
+through MCP and never shown by `dalang_workers`.
+
+| Tool | Input | Notes |
+| --- | --- | --- |
+| `dalang_workers` | none | Call once per session |
+| `dalang_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `dalang_result` | `task_id`, optional `wait_secs` | Works for tasks of other Dalang processes too |
+| `dalang_cancel` | `task_id` | Soft stop, then the whole process tree is killed |
+
+At most 4 tasks run at once per server, 2 per CLI with an API key and 1 per CLI with a
+subscription; the rest wait as `queued`. The worker's summary comes back fenced and marked
+as data, because a worker can read files or pages that contain prompt injection. When the
+server is started from inside a worker (`DALANG_DEPTH` set), it refuses to delegate.
+
+For read-only tasks in a git repository, Dalang compares `git status` before and after the
+run and adds a warning to the result when files changed. It only detects; it never undoes.
 
 Every task gets a folder in the data directory (`DALANG_DATA_DIR`, or the OS data folder:
 `%LOCALAPPDATA%\kele\dalang\data` on Windows, `~/Library/Application Support/dev.kele.dalang`
@@ -53,6 +95,10 @@ on macOS, `~/.local/share/dalang` on Linux):
 | `stderr.log` | The CLI's stderr |
 | `result.json` | The normalized result (`dalang.result/v0`) |
 
+`state.db` (SQLite, in the same data folder) indexes every task (`tasks`), its worker run
+(`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `dalang run`
+still works. A task whose owner process died is marked `orphaned` the next time Dalang starts.
+
 ### Exit codes
 
 | Code | Meaning | `error.kind` |
@@ -61,8 +107,8 @@ on macOS, `~/.local/share/dalang` on Linux):
 | 1 | The worker ran but failed | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked` |
 | 2 | Bad flags, input or config | `usage`, `config` |
 | 3 | Refused by a Dalang rule | `tos_denied`, `subscription_busy`, `recursion` |
-| 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed` |
-| 5 | Dalang internal error | `io`, `internal` |
+| 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` |
+| 5 | Dalang internal error | `io`, `internal`, `orphaned` |
 | 124 | Time limit | `timeout_total`, `timeout_idle` |
 | 130 | Ctrl+C | `cancelled` |
 
@@ -92,9 +138,9 @@ provider's public terms, not legal advice.
 | --- | --- | --- |
 | Claude Code | Yes, always `--bare` + `ANTHROPIC_API_KEY` | No. Use your subscription in your own interactive Claude Code session instead |
 | Codex CLI | Yes (`CODEX_API_KEY`) | Opt-in, personal use, 1 task at a time |
-| Antigravity CLI | (v0.1) | Opt-in, personal use, 1 task at a time |
-| OpenCode | (v0.1) | No |
-| omp | (v0.1) | No |
+| Antigravity CLI | No: its headless docs describe only its own login | Opt-in, personal use, 1 task at a time (the only mode) |
+| OpenCode | Yes, the key of the model's provider | No |
+| omp | Yes, the key of the model's provider | No |
 
 - The login mode is decided by Dalang, never guessed: `api_key` unless you pass
   `--auth subscription`. A missing key is an error (`auth_missing`); Dalang never falls
@@ -104,8 +150,21 @@ provider's public terms, not legal advice.
 - Subscription mode is refused when the table is more than 90 days old, and when `CI` or
   `GITHUB_ACTIONS` is set.
 - Workers start from an empty environment. `CLAUDE_CODE_OAUTH_TOKEN`,
-  `ANTHROPIC_AUTH_TOKEN` and other CLIs' keys are never passed on.
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` and other CLIs' keys are never passed on.
 - There is no flag or config to loosen any of this.
+
+## Experimental adapters
+
+Antigravity (`agy`), OpenCode and omp are in, but off by default: their interfaces were
+read from docs and source code and have not run for real yet. Turn them on with
+`DALANG_EXPERIMENTAL=agy,opencode,omp` (or `all`) in the environment of `dalang mcp`, or
+`--experimental` on `dalang run`.
+
+| CLI | Command | How Dalang keeps it within the rules |
+| --- | --- | --- |
+| Antigravity | `agy --input-format stream-json --output-format stream-json --sandbox`, prompt as one stdin event | Runs only with `--auth subscription` (its own login, never read by Dalang), 1 at a time, off in CI. No `--dangerously-skip-permissions`; headless mode refuses actions your settings do not allow |
+| OpenCode | `opencode run --format json --agent plan --model provider/model`, prompt on stdin | API key of the model's provider only (`anthropic`, `openai`, `google`, `openrouter`). `OPENCODE_DB=:memory:` and empty Dalang-owned config and XDG folders, so no saved login or login plugin is found. Never `--auto` |
+| omp | `omp --mode rpc --no-session --no-ui --no-tools --tools read,grep,find --approval-mode always-ask --model provider/model` | API key of the model's provider only. `PI_CODING_AGENT_DIR` and XDG folders point to empty Dalang-owned folders (omp keeps logins in agent.db there). Stdin stays open until omp's `prompt_result` |
 
 ## Process supervision
 
@@ -120,12 +179,15 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 | Crate | Role |
 | --- | --- |
 | `dalang-core` | Task spec, events, result, error kinds and exit codes, ToS policy, prompt template. No IO. |
-| `dalang-adapters` | Claude Code and Codex adapters: build the command, decode the JSONL. No IO. |
+| `dalang-adapters` | One adapter per CLI (Claude Code, Codex, Antigravity, OpenCode, omp): build the command, decode the JSONL. No IO. |
 | `dalang-proc` | Spawn, watch, time limits, stop the process tree. |
+| `dalang-store` | `state.db`: task index, run log, token use. |
+| `dalang-runner` | The flow of one task, shared by `dalang run` and the MCP server. |
+| `dalang-mcp` | The MCP server (rmcp). |
 | `dalang-cli` | The `dalang` binary. |
 | `dalang-testkit` | Test worker and fake CLIs (not published). |
 
-Rust 1.88 or newer (process-wrap 11).
+Rust 1.89 or newer (rusqlite 0.44).
 
 ## Testing
 
@@ -134,7 +196,8 @@ cargo test --workspace
 ```
 
 CI runs format, clippy and tests on Windows, macOS and Linux, plus an MSRV check. Tests use
-fake `claude` and `codex` binaries, so they need no API key. Decoder fixtures in
+fake worker binaries, so they need no API key. The MCP tests drive the server through an
+in-memory transport: Claude Code and Codex ask each other for a review against the fakes. Decoder fixtures in
 `fixtures/` are mostly synthetic (built from the official docs); see `fixtures/README.md`.
 
 To test against the real CLIs, add the repository secrets `ANTHROPIC_API_KEY` and

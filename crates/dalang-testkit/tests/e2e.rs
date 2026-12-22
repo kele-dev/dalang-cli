@@ -108,6 +108,27 @@ impl Env {
         }
     }
 
+    /// Runs any `dalang` subcommand with this environment.
+    fn cmd(&self, argv: &[&str]) -> Run {
+        let mut args: Vec<std::ffi::OsString> = vec!["dalang".into()];
+        args.extend(argv.iter().map(Into::into));
+        let mut input: &[u8] = &[];
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = dalang_cli::main_with(
+            args,
+            HostEnv::from_pairs(self.vars.clone()),
+            &mut input,
+            &mut out,
+            &mut err,
+        );
+        Run {
+            code,
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        }
+    }
+
     fn only_run_dir(&self) -> PathBuf {
         let runs = self.data.path().join(dalang_cli::RUNS_DIR);
         let mut dirs: Vec<_> = std::fs::read_dir(&runs)
@@ -460,8 +481,288 @@ fn empty_goal_is_a_usage_error_with_json() {
 #[test]
 fn bad_flags_exit_2_without_json() {
     let env = Env::new();
-    let r = env.run(&["--cli", "opencode", "x"], "");
+    let r = env.run(&["--cli", "gemini", "x"], "");
     assert_eq!(r.code, 2);
     assert!(r.stdout.is_empty());
     assert!(r.stderr.contains("invalid value"), "{}", r.stderr);
+}
+
+#[test]
+fn runs_are_recorded_and_dalang_result_reads_them() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--cli", "codex", "--json", "Review it"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let id = r.json()["task_id"].as_str().expect("task id").to_string();
+    assert!(env.data.path().join("state.db").is_file());
+
+    let again = env.cmd(&["result", &id, "--json"]);
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(again.json()["task_id"], id.as_str());
+    assert_eq!(again.json()["status"], "ok");
+
+    let cancel = env.cmd(&["cancel", &id]);
+    assert_eq!(cancel.code, 0, "{cancel:?}");
+    assert!(cancel.stdout.contains("already ended"), "{cancel:?}");
+}
+
+#[test]
+fn unknown_task_ids_exit_2() {
+    let env = Env::new();
+    let r = env.cmd(&["result", "01JG7Q2M8Z3V5W9K4T6R1B0C2D"]);
+    assert_eq!(r.code, 2, "{r:?}");
+    let r = env.cmd(&["result", "../../etc/passwd"]);
+    assert_eq!(r.code, 2, "{r:?}");
+    let r = env.cmd(&["cancel", "01JG7Q2M8Z3V5W9K4T6R1B0C2D"]);
+    assert_eq!(r.code, 2, "{r:?}");
+}
+
+#[test]
+fn workers_report_lists_every_cli_without_reading_keys() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-secret-value");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.cmd(&["workers", "--json"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(!r.stdout.contains("sk-secret-value"));
+    let v = r.json();
+    assert_eq!(v["schema"], "dalang.workers/v0");
+    let workers = v["workers"].as_array().expect("workers");
+    assert_eq!(workers.len(), 5);
+    let codex = workers.iter().find(|w| w["cli"] == "codex").expect("codex");
+    assert_eq!(codex["installed"], true);
+    assert_eq!(codex["modes"][0]["auth"], "api_key");
+    assert_eq!(codex["modes"][0]["usable"], true);
+    let claude = workers
+        .iter()
+        .find(|w| w["cli"] == "claude")
+        .expect("claude");
+    assert_eq!(claude["installed"], false);
+    assert_eq!(claude["modes"][1]["auth"], "subscription");
+    assert_eq!(claude["modes"][1]["usable"], false);
+
+    let text = env.cmd(&["workers"]);
+    assert_eq!(text.code, 0);
+    assert!(text.stdout.contains("codex (Codex CLI)"), "{}", text.stdout);
+}
+
+#[test]
+fn files_changed_during_a_read_only_task_give_a_warning() {
+    let Some(git) = HostEnv::from_process().get("PATH").and_then(|p| {
+        std::env::split_paths(p)
+            .map(|d| d.join(format!("git{}", std::env::consts::EXE_SUFFIX)))
+            .find(|g| g.is_file())
+    }) else {
+        eprintln!("git not found; skipping");
+        return;
+    };
+    let mut env = Env::new();
+    let git_dir = git.parent().expect("git dir").to_path_buf();
+    let path = std::env::join_paths([env.bin.path().to_path_buf(), git_dir])
+        .expect("join")
+        .to_string_lossy()
+        .into_owned();
+    env.set("PATH", &path).set("CODEX_API_KEY", "sk-test");
+    let init = std::process::Command::new(&git)
+        .args(["init", "-q"])
+        .current_dir(env.work.path())
+        .status()
+        .expect("git init");
+    assert!(init.success());
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    // The fake CLI writes a file in its working directory, as a misbehaving worker would.
+    let cfg = env.bin.path().join("codex.fake.json");
+    let mut v: Value = read_json(&cfg);
+    v["write_file"] = Value::from("written-by-worker.txt");
+    std::fs::write(&cfg, v.to_string()).expect("write config");
+
+    let r = env.run(&["--cli", "codex", "--json", "Review it"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let warnings = r.json()["warnings"].as_array().expect("warnings").clone();
+    assert_eq!(warnings.len(), 1, "{r:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .is_some_and(|w| w.contains("written-by-worker.txt")),
+        "{warnings:?}"
+    );
+}
+
+/// Sets one extra key in a fake CLI's config.
+fn configure(env: &Env, name: &str, key: &str, value: Value) {
+    let cfg = env.bin.path().join(format!("{name}.fake.json"));
+    let mut v = read_json(&cfg);
+    v[key] = value;
+    std::fs::write(&cfg, v.to_string()).expect("write config");
+}
+
+#[test]
+fn experimental_adapters_are_off_by_default() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "k");
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let r = env.run(
+        &[
+            "--cli",
+            "opencode",
+            "--model",
+            "anthropic/x",
+            "--json",
+            "Review",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 4, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "adapter_disabled");
+    assert!(
+        !env.bin.path().join("opencode.record.json").exists(),
+        "the CLI must not start"
+    );
+}
+
+#[test]
+fn antigravity_runs_only_with_its_own_login() {
+    let mut env = Env::new();
+    env.set("GEMINI_API_KEY", "must-not-pass")
+        .set("ANTHROPIC_API_KEY", "must-not-pass");
+    env.install("agy", Some("agy/read_only_ok.jsonl"), 0, false);
+
+    let denied = env.run(&["--cli", "agy", "--experimental", "--json", "Review"], "");
+    assert_eq!(denied.code, 3, "{denied:?}");
+    assert_eq!(denied.json()["error"]["kind"], "tos_denied");
+
+    let r = env.run(
+        &[
+            "--cli",
+            "agy",
+            "--experimental",
+            "--auth",
+            "subscription",
+            "--json",
+            "Review the auth module",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.json()["auth_mode"], "subscription");
+    assert_eq!(r.json()["session_id"], "conv-0001");
+    let rec = env.record("agy");
+    assert!(args(&rec).contains(&"--sandbox".to_string()));
+    assert!(
+        !names(&rec).iter().any(|n| n.ends_with("_API_KEY")),
+        "{rec}"
+    );
+    let stdin = rec["stdin"].as_str().expect("stdin");
+    let event: Value = serde_json::from_str(stdin.trim()).expect("one json line");
+    assert_eq!(event["event"], "user");
+    assert!(
+        event["message"]["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Review the auth module"))
+    );
+}
+
+#[test]
+fn antigravity_subscription_is_off_in_ci() {
+    let mut env = Env::new();
+    env.set("CI", "true").set("DALANG_EXPERIMENTAL", "agy");
+    env.install("agy", Some("agy/read_only_ok.jsonl"), 0, false);
+    let r = env.run(
+        &["--cli", "agy", "--auth", "subscription", "--json", "Review"],
+        "",
+    );
+    assert_eq!(r.code, 3, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "tos_denied");
+}
+
+#[test]
+fn opencode_runs_isolated_with_only_the_model_providers_key() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "opencode,omp")
+        .set("ANTHROPIC_API_KEY", "sk-ant")
+        .set("OPENAI_API_KEY", "sk-other");
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let r = env.run(
+        &[
+            "--cli",
+            "opencode",
+            "--model",
+            "anthropic/claude-x",
+            "--json",
+            "Review",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.json()["usage"]["cost_source"], "reported");
+    let rec = env.record("opencode");
+    let n = names(&rec);
+    assert!(n.contains(&"ANTHROPIC_API_KEY".to_string()));
+    assert!(!n.contains(&"OPENAI_API_KEY".to_string()));
+    assert!(n.contains(&"OPENCODE_DB".to_string()));
+    assert!(n.contains(&"OPENCODE_CONFIG_DIR".to_string()));
+    assert!(args(&rec).contains(&"plan".to_string()));
+    assert!(!args(&rec).contains(&"--auto".to_string()));
+    assert!(rec["stdin"].as_str().is_some_and(|s| s.contains("Review")));
+    assert!(!args(&rec).iter().any(|a| a.contains("Review")));
+    assert!(env.data.path().join("isolated/opencode/config").is_dir());
+}
+
+#[test]
+fn opencode_needs_a_provider_model() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "all");
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--cli", "opencode", "--json", "Review"], "");
+    assert_eq!(r.code, 2, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "usage");
+}
+
+#[test]
+fn omp_keeps_stdin_open_until_its_prompt_result() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "omp")
+        .set("OPENAI_API_KEY", "sk-openai")
+        .set("ANTHROPIC_OAUTH_TOKEN", "never");
+    env.install("omp", Some("omp/read_only_ok.jsonl"), 0, false);
+    configure(&env, "omp", "stdin_mode", Value::from("first_line"));
+    let r = env.run(
+        &[
+            "--cli",
+            "omp",
+            "--model",
+            "openai/gpt-x",
+            "--idle-timeout",
+            "10",
+            "--json",
+            "Review",
+        ],
+        "",
+    );
+    // The fake exits only after stdin closes, so a hang here would be timeout_idle.
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.json()["model"], "openai/gpt-x");
+    let rec = env.record("omp");
+    let line: Value =
+        serde_json::from_str(rec["stdin"].as_str().expect("stdin").trim()).expect("prompt command");
+    assert_eq!(line["type"], "prompt");
+    let n = names(&rec);
+    assert!(n.contains(&"PI_CODING_AGENT_DIR".to_string()));
+    assert!(!n.contains(&"ANTHROPIC_OAUTH_TOKEN".to_string()));
+}
+
+#[test]
+fn omp_prompt_error_is_a_worker_error() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "omp")
+        .set("ANTHROPIC_API_KEY", "sk-bad");
+    env.install("omp", Some("omp/prompt_error.jsonl"), 0, false);
+    configure(&env, "omp", "stdin_mode", Value::from("first_line"));
+    let r = env.run(
+        &["--cli", "omp", "--model", "anthropic/x", "--json", "Review"],
+        "",
+    );
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "worker_error");
 }

@@ -66,6 +66,10 @@ pub struct WorkerResult {
     pub final_text: Option<String>,
     pub session_id: Option<String>,
     pub files_changed: Vec<String>,
+    /// Things the caller should know that did not make the run fail, for example
+    /// files that changed during a read-only task.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub usage: Usage,
     pub exit: Option<ExitInfo>,
     pub started_at: String,

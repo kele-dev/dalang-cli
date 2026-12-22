@@ -12,3 +12,9 @@ The other v0.0 files are **synthetic**: they follow the event shapes in the offi
 2026-12-21) but were not captured from a real run, because no API key was available when
 they were written. The conformance workflow (`.github/workflows/conformance.yml`) records
 real output; replace these files with real recordings once it has run.
+
+The v0.1 files for Antigravity (`agy/`), OpenCode (`opencode/`) and omp (`omp/`) are
+**synthetic** too. `agy/` follows the Antigravity CLI headless docs; `opencode/` follows the
+`opencode run --format json` source (version 2.6.6, commit fc2a107), because the docs do not
+describe the JSON events; `omp/` follows `docs/rpc.md` in the oh-my-pi repository (commit
+db511cf). All read 2026-12-21. None of the three CLIs has been run through Dalang yet.
