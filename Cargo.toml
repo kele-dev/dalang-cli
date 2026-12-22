@@ -7,17 +7,17 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/kele-dev/sasori-cli"
+repository = "https://github.com/kele-dev/mandor-dev"
 authors = ["Kele"]
 
 [workspace.dependencies]
-sasori-core = { path = "crates/sasori-core", version = "0.1.0" }
-sasori-adapters = { path = "crates/sasori-adapters", version = "0.1.0" }
-sasori-proc = { path = "crates/sasori-proc", version = "0.1.0" }
-sasori-cli = { path = "crates/sasori-cli", version = "0.1.0" }
-sasori-store = { path = "crates/sasori-store", version = "0.1.0" }
-sasori-runner = { path = "crates/sasori-runner", version = "0.1.0" }
-sasori-mcp = { path = "crates/sasori-mcp", version = "0.1.0" }
+mandor-core = { path = "crates/mandor-core", version = "0.1.0" }
+mandor-adapters = { path = "crates/mandor-adapters", version = "0.1.0" }
+mandor-proc = { path = "crates/mandor-proc", version = "0.1.0" }
+mandor-cli = { path = "crates/mandor-cli", version = "0.1.0" }
+mandor-store = { path = "crates/mandor-store", version = "0.1.0" }
+mandor-runner = { path = "crates/mandor-runner", version = "0.1.0" }
+mandor-mcp = { path = "crates/mandor-mcp", version = "0.1.0" }
 clap = { version = "4.5", features = ["derive"] }
 directories = "6"
 fd-lock = "4"

@@ -1,17 +1,17 @@
-# Sasori CLI installer for Windows (PowerShell 5.1 or later).
+# Mandor installer for Windows (PowerShell 5.1 or later).
 #
-#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.ps1 | iex"
+#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/kele-dev/mandor-dev/main/install/install.ps1 | iex"
 #
 # Settings (environment variables):
-#   SASORI_VERSION         tag to install, for example v0.1.0 (default: latest release)
-#   SASORI_INSTALL_DIR     where to put sasori.exe (default: %LOCALAPPDATA%\Programs\sasori\bin)
-#   GITHUB_TOKEN           token for a private repository (also GH_TOKEN, or `gh auth token`)
-#   SASORI_NO_MODIFY_PATH  set to leave your user PATH alone
+#   MANDOR_VERSION         tag to install, for example v0.1.0 (default: latest release)
+#   MANDOR_INSTALL_DIR     where to put mandor.exe (default: %LOCALAPPDATA%\Programs\mandor\bin)
+#   GITHUB_TOKEN           optional token for the GitHub API rate limit (also GH_TOKEN, or `gh auth token`)
+#   MANDOR_NO_MODIFY_PATH  set to leave your user PATH alone
 #   NO_COLOR               set to turn colors off
-#   SASORI_INSTALL_FROM    local folder that stands in for GitHub (tests only)
+#   MANDOR_INSTALL_FROM    local folder that stands in for GitHub (tests only)
 #
 # The installer never asks questions and needs no administrator rights. It writes
-# sasori.exe and, when the folder is not on PATH yet, adds it to your user PATH.
+# mandor.exe and, when the folder is not on PATH yet, adds it to your user PATH.
 
 # Everything runs inside one script block so that `irm | iex` changes nothing in your
 # session, and a failure prints one red line instead of closing the window.
@@ -19,9 +19,9 @@ try {
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $Repo = 'kele-dev/sasori-cli'
+    $Repo = 'kele-dev/mandor-dev'
     $Api = "https://api.github.com/repos/$Repo"
-    $Bin = 'sasori.exe'
+    $Bin = 'mandor.exe'
 
     # ---------- output ------------------------------------------------------
 
@@ -31,9 +31,9 @@ try {
         else { Write-Host $Text -NoNewline }
     }
     function Write-Banner {
-        # A scorpion (sasori in Japanese) with its tail curled over its back.
-        $art = @('       ,--.     ', '      /    \    ', '      v     |   ', ' >=<(oooo)__/   ')
-        $txt = @(@('sasori', ' installer'), @('one CLI gives the orders, the others do the work', ''), @("github.com/$Repo", ''), @('', ''))
+        # A mandor (site foreman) in a hard hat. The foreman gives the orders, the workers do the work.
+        $art = @('     .---.      ', '   _/_____\_    ', '     (o o)      ', '    /|_-_|\     ')
+        $txt = @(@('mandor', ' installer'), @('one CLI gives the orders, the others do the work', ''), @("github.com/$Repo", ''), @('', ''))
         Write-Host ''
         for ($i = 0; $i -lt $art.Count; $i++) {
             Write-Part $art[$i] 'DarkYellow'
@@ -47,7 +47,7 @@ try {
     function Warn([string]$Msg) { Write-Part '!' 'Yellow'; Write-Host " $Msg" }
     function Fail([string]$Msg) {
         Write-Part ([string][char]0x2717) 'Red'; Write-Host " $Msg"
-        throw "sasori install failed: $Msg"
+        throw "mandor install failed: $Msg"
     }
 
     # ---------- helpers -----------------------------------------------------
@@ -61,13 +61,13 @@ try {
     }
 
     function Get-Remote([string]$Url, [string]$OutFile, [string]$Accept) {
-        if ($env:SASORI_INSTALL_FROM) {
+        if ($env:MANDOR_INSTALL_FROM) {
             if ($Url -match '/releases/(latest|tags/.+)$') { $name = 'release.json' } else { $name = $Url.Split('/')[-1] }
-            Copy-Item -LiteralPath (Join-Path $env:SASORI_INSTALL_FROM $name) -Destination $OutFile
+            Copy-Item -LiteralPath (Join-Path $env:MANDOR_INSTALL_FROM $name) -Destination $OutFile
             return
         }
         if (-not $Accept) { $Accept = 'application/vnd.github+json' }
-        $headers = @{ 'Accept' = $Accept; 'User-Agent' = 'sasori-installer' }
+        $headers = @{ 'Accept' = $Accept; 'User-Agent' = 'mandor-installer' }
         if ($Token) { $headers['Authorization'] = "Bearer $Token" }
         Invoke-WebRequest -Uri $Url -Headers $headers -OutFile $OutFile -UseBasicParsing
     }
@@ -81,28 +81,28 @@ try {
     switch ($arch) {
         'AMD64' { $target = 'x86_64-pc-windows-msvc' }
         'ARM64' { $target = 'x86_64-pc-windows-msvc' }  # runs under x64 emulation
-        default { Fail "unsupported CPU: $arch (Sasori needs 64-bit Windows)" }
+        default { Fail "unsupported CPU: $arch (Mandor needs 64-bit Windows)" }
     }
     Step "detected Windows ($target)"
     if ($arch -eq 'ARM64') { Warn 'no ARM64 build yet, installing the x64 build (Windows runs it under emulation)' }
 
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("sasori-install-" + [Guid]::NewGuid().ToString('N'))
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("mandor-install-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
-        if ($env:SASORI_VERSION) { $relUrl = "$Api/releases/tags/$($env:SASORI_VERSION)" } else { $relUrl = "$Api/releases/latest" }
+        if ($env:MANDOR_VERSION) { $relUrl = "$Api/releases/tags/$($env:MANDOR_VERSION)" } else { $relUrl = "$Api/releases/latest" }
         $relFile = Join-Path $tmp 'release.json'
         try { Get-Remote $relUrl $relFile } catch {
-            if (-not $Token) { Fail "could not read the release. While the repository is private, set GITHUB_TOKEN or sign in with 'gh auth login'" }
+            if (-not $Token) { Fail "could not read the release from GitHub. If the API rate limit was hit, set GITHUB_TOKEN or sign in with 'gh auth login'" }
             Fail "could not read the release from GitHub"
         }
         $release = Get-Content -LiteralPath $relFile -Raw | ConvertFrom-Json
         $tag = $release.tag_name
         if (-not $tag) { Fail 'the release has no tag' }
-        if ($env:SASORI_VERSION) { Step "release: $tag" } else { Step "latest release: $tag" }
+        if ($env:MANDOR_VERSION) { Step "release: $tag" } else { Step "latest release: $tag" }
 
-        $archive = "sasori-cli-$target.zip"
+        $archive = "mandor-cli-$target.zip"
         $asset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
-        if (-not $asset) { Fail "release $tag has no build for $target" }
+        if (-not $asset) { Fail "release $tag has no mandor build for $target (releases from before the Mandor name have none)" }
         Step "downloading $archive"
         $zip = Join-Path $tmp $archive
         try { Get-Remote $asset.url $zip 'application/octet-stream' } catch { Fail 'download failed' }
@@ -125,12 +125,12 @@ try {
         $src = Get-ChildItem -LiteralPath $unz -Recurse -File -Filter $Bin | Select-Object -First 1
         if (-not $src) { Fail "the archive has no $Bin" }
 
-        $dir = $env:SASORI_INSTALL_DIR
-        if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'Programs\sasori\bin' }
+        $dir = $env:MANDOR_INSTALL_DIR
+        if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'Programs\mandor\bin' }
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
         $dest = Join-Path $dir $Bin
         try { Copy-Item -LiteralPath $src.FullName -Destination $dest -Force } catch {
-            Fail "could not write $dest. If sasori is running, close it and try again"
+            Fail "could not write $dest. If mandor is running, close it and try again"
         }
         Step "installed $dest"
 
@@ -138,14 +138,14 @@ try {
         $parts = @($userPath -split ';' | Where-Object { $_ }) + @($env:Path -split ';' | Where-Object { $_ })
         $onPath = $parts | Where-Object { $_.TrimEnd('\') -ieq $dir.TrimEnd('\') }
         if (-not $onPath) {
-            if ($env:SASORI_NO_MODIFY_PATH) {
+            if ($env:MANDOR_NO_MODIFY_PATH) {
                 Warn "$dir is not on your PATH. add it in Settings > System > About > Advanced system settings > Environment Variables"
             } else {
                 if ($userPath) { $newPath = "$dir;$userPath" } else { $newPath = $dir }
                 [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
                 $env:Path = "$dir;$env:Path"
                 Step "added $dir to your user PATH"
-                Warn 'open a new terminal so other windows see sasori'
+                Warn 'open a new terminal so other windows see mandor'
             }
         }
     } finally {
@@ -153,12 +153,12 @@ try {
     }
 
     Write-Host ''
-    Write-Part 'ready.' 'Green'; Write-Host " run 'sasori' to get started."
+    Write-Part 'ready.' 'Green'; Write-Host " run 'mandor' to get started."
     Write-Host ''
 }
 } catch {
     $msg = $_.Exception.Message
-    if ($msg -notlike 'sasori install failed:*') {
+    if ($msg -notlike 'mandor install failed:*') {
         Write-Host ([string][char]0x2717) -ForegroundColor Red -NoNewline
         Write-Host " $msg"
     }

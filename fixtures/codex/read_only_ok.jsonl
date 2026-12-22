@@ -3,5 +3,5 @@
 {"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"bash -lc 'rg -n login src'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
 {"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"bash -lc 'rg -n login src'","aggregated_output":"src/auth.rs:1:pub fn login() {}\n","exit_code":0,"status":"completed"}}
 {"type":"item.completed","item":{"id":"item_1","type":"reasoning","text":"**Checking the auth module**"}}
-{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"src/auth.rs has a single public function.\n\n<sasori-result>\nstatus: done\nsummary: The auth module is one function, login(), in src/auth.rs.\nfiles: none\n</sasori-result>"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"src/auth.rs has a single public function.\n\n<mandor-result>\nstatus: done\nsummary: The auth module is one function, login(), in src/auth.rs.\nfiles: none\n</mandor-result>"}}
 {"type":"turn.completed","usage":{"input_tokens":18200,"cached_input_tokens":12000,"output_tokens":640,"reasoning_output_tokens":210}}

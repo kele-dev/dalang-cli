@@ -1,3 +1,3 @@
 {"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2]}
-{"id":"sasori-1","type":"response","command":"prompt","success":true}
-{"type":"prompt_result","id":"sasori-1","agentInvoked":true,"status":"error","error":{"message":"401 Unauthorized: invalid x-api-key","provider":"anthropic","retryable":false},"sessionSettled":true}
+{"id":"mandor-1","type":"response","command":"prompt","success":true}
+{"type":"prompt_result","id":"mandor-1","agentInvoked":true,"status":"error","error":{"message":"401 Unauthorized: invalid x-api-key","provider":"anthropic","retryable":false},"sessionSettled":true}

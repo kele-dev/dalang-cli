@@ -1,0 +1,923 @@
+//! The flow of one task: prepare it (spec, run folder, `state.db` row), run it on its
+//! worker CLI, and record the result. `mandor run` and the MCP server both use it, so
+//! the rules (ToS policy, recursion, experimental adapters, time limits) live in one place.
+
+mod git;
+mod workers;
+
+pub use workers::{ModeInfo, TokensToday, WORKERS_SCHEMA, WorkerInfo, WorkersReport};
+
+use std::fs;
+use std::future::Future;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use mandor_adapters::env::DEPTH_VAR;
+use mandor_adapters::{BuildCtx, HostEnv, adapter_for, experimental_enabled};
+use mandor_core::date::rfc3339_utc;
+use mandor_core::policy::{self, PolicyCtx};
+use mandor_core::prompt::{self, PROMPT_VERSION};
+use mandor_core::result::RESULT_SCHEMA;
+use mandor_core::{
+    AuthMode, CliId, Decoded, ErrorInfo, ErrorKind, ExitInfo, MandorError, RunStatus, SPEC_SCHEMA,
+    StopReason, SummarySource, TaskKind, TaskSpec, Timeouts, Usage, WorkerResult, Ymd, classify,
+};
+use mandor_proc::{Limits, ProcSpec, Stop};
+use mandor_store::{NewTask, Origin, RunRecord, Store, TaskRow, TokenTotals};
+
+/// Folder under the data directory that holds one folder per task.
+pub const RUNS_DIR: &str = "runs";
+
+/// The database file in the data directory.
+pub const STATE_DB: &str = "state.db";
+
+/// Overrides the data directory (used by tests and for portable setups).
+pub const DATA_DIR_VAR: &str = "MANDOR_DATA_DIR";
+
+/// How often a running task checks `state.db` for a cancel request from another process.
+const CANCEL_POLL: Duration = Duration::from_secs(1);
+
+/// What a caller asks for. The goal is already read (from an argument, stdin or MCP).
+#[derive(Debug, Clone)]
+pub struct TaskRequest {
+    pub goal: String,
+    pub kind: TaskKind,
+    pub cli: CliId,
+    pub model: Option<String>,
+    pub auth: AuthMode,
+    /// Working directory of the worker; the current directory when `None`.
+    pub cwd: Option<PathBuf>,
+    pub timeouts: Timeouts,
+    pub origin: Origin,
+    /// Turn experimental adapters on for this task (`--experimental`). The
+    /// `MANDOR_EXPERIMENTAL` variable does the same for every task.
+    pub allow_experimental: bool,
+}
+
+/// A task that has an id and a run folder, ready to run (or already known to fail).
+#[derive(Debug)]
+pub struct Task {
+    spec: TaskSpec,
+    run_dir: Option<PathBuf>,
+    prep_error: Option<MandorError>,
+    started: SystemTime,
+    clock: Instant,
+    allow_experimental: bool,
+}
+
+impl Task {
+    pub fn task_id(&self) -> &str {
+        &self.spec.task_id
+    }
+
+    pub fn spec(&self) -> &TaskSpec {
+        &self.spec
+    }
+
+    pub fn run_dir(&self) -> Option<&Path> {
+        self.run_dir.as_deref()
+    }
+
+    /// The error found while preparing, if any. Such a task still "runs": it ends at
+    /// once and writes its result, so the refusal is recorded.
+    pub fn prep_error(&self) -> Option<&MandorError> {
+        self.prep_error.as_ref()
+    }
+
+    /// Ends a task that was cancelled while it waited for a free slot: it is recorded as
+    /// cancelled and no worker starts.
+    pub fn cancel_before_start(&mut self) {
+        if self.prep_error.is_none() {
+            self.prep_error = Some(MandorError::new(
+                ErrorKind::Cancelled,
+                "cancelled before a worker started",
+            ));
+        }
+    }
+}
+
+/// The end of a task.
+#[derive(Debug, Clone)]
+pub struct Finished {
+    pub result: WorkerResult,
+    pub run_dir: Option<PathBuf>,
+}
+
+/// Shared handle to `state.db`.
+#[derive(Debug, Clone)]
+struct StoreHandle(Arc<Mutex<Store>>);
+
+impl StoreHandle {
+    /// Runs `f` on a blocking thread so a busy database never stalls the async runtime.
+    async fn call<T, F>(&self, f: F) -> Option<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Option<T> + Send + 'static,
+    {
+        let inner = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = inner.lock().ok()?;
+            f(&mut guard)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    fn call_sync<T>(&self, f: impl FnOnce(&mut Store) -> Option<T>) -> Option<T> {
+        let mut guard = self.0.lock().ok()?;
+        f(&mut guard)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Runner {
+    host: HostEnv,
+    data_dir: Option<PathBuf>,
+    store: Option<StoreHandle>,
+    store_warning: Option<String>,
+}
+
+impl Runner {
+    /// Finds the data folder, opens `state.db` and marks tasks whose owner died.
+    pub fn new(host: HostEnv) -> Self {
+        let data_dir = data_dir(&host);
+        let mut store_warning = None;
+        let store = match &data_dir {
+            None => None,
+            Some(dir) => match Store::open(&dir.join(STATE_DB)) {
+                Ok(store) => {
+                    if store.is_read_only() {
+                        store_warning = Some(
+                            "state.db was made by a newer Mandor; tasks are not recorded in it"
+                                .to_string(),
+                        );
+                    }
+                    let now = now_unix();
+                    let _ = store.sweep_orphans(&rfc3339_utc(now), now, mandor_proc::process_alive);
+                    Some(StoreHandle(Arc::new(Mutex::new(store))))
+                }
+                Err(e) => {
+                    store_warning = Some(format!("{e}; tasks are not recorded"));
+                    None
+                }
+            },
+        };
+        Self {
+            host,
+            data_dir,
+            store,
+            store_warning,
+        }
+    }
+
+    pub fn host(&self) -> &HostEnv {
+        &self.host
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    /// Why `state.db` is not in use, if it is not.
+    pub fn store_warning(&self) -> Option<&str> {
+        self.store_warning.as_deref()
+    }
+
+    /// True when Mandor itself runs inside a worker.
+    pub fn inside_worker(&self) -> bool {
+        self.host.non_empty(DEPTH_VAR).is_some()
+    }
+
+    fn in_ci(&self) -> bool {
+        self.host.flag("CI") || self.host.flag("GITHUB_ACTIONS")
+    }
+
+    /// Gives the task an id, resolves the working directory, writes `spec.json` and the
+    /// `state.db` row. Never fails: a problem is kept in the task and reported when it runs.
+    pub fn prepare(&self, req: TaskRequest) -> Task {
+        let started = SystemTime::now();
+        let clock = Instant::now();
+        let spec = TaskSpec {
+            schema: SPEC_SCHEMA.into(),
+            task_id: new_task_id(started),
+            goal: req.goal,
+            kind: req.kind,
+            cli: req.cli,
+            model: req.model,
+            auth: req.auth,
+            cwd: String::new(),
+            scope: vec![],
+            accept: None,
+            timeouts: req.timeouts,
+            prompt_version: PROMPT_VERSION.into(),
+        };
+        let mut task = Task {
+            spec,
+            run_dir: None,
+            prep_error: None,
+            started,
+            clock,
+            allow_experimental: req.allow_experimental,
+        };
+        if let Err(e) = self.prepare_inner(&mut task, req.cwd, req.origin, started) {
+            task.prep_error = Some(e);
+        }
+        task
+    }
+
+    fn prepare_inner(
+        &self,
+        task: &mut Task,
+        cwd: Option<PathBuf>,
+        origin: Origin,
+        started: SystemTime,
+    ) -> Result<(), MandorError> {
+        let cwd = match cwd {
+            Some(p) => p,
+            None => std::env::current_dir().map_err(|e| {
+                MandorError::new(ErrorKind::Io, format!("no current directory: {e}"))
+            })?,
+        };
+        let resolved = dunce_canonicalize(&cwd);
+        let data_dir = self.data_dir.clone().ok_or_else(|| {
+            MandorError::new(
+                ErrorKind::Io,
+                format!("cannot find a data folder; set {DATA_DIR_VAR}"),
+            )
+        })?;
+        task.spec.cwd = match &resolved {
+            Ok(p) => p.to_string_lossy().into_owned(),
+            Err(_) => cwd.to_string_lossy().into_owned(),
+        };
+
+        let run_dir = data_dir.join(RUNS_DIR).join(&task.spec.task_id);
+        fs::create_dir_all(&run_dir).map_err(|e| io_err("create", &run_dir, &e))?;
+        task.run_dir = Some(run_dir.clone());
+        write_json(&run_dir.join("spec.json"), &task.spec)?;
+
+        if let Some(store) = &self.store {
+            let created = unix(started);
+            let spec = task.spec.clone();
+            let run_dir_s = run_dir.to_string_lossy().into_owned();
+            store.call_sync(|s| {
+                s.insert_task(&NewTask {
+                    task_id: &spec.task_id,
+                    origin,
+                    created_at: &rfc3339_utc(created),
+                    created_unix: created,
+                    kind: spec.kind,
+                    cli: spec.cli,
+                    model: spec.model.as_deref(),
+                    auth_mode: spec.auth,
+                    cwd: &spec.cwd,
+                    goal: &spec.goal,
+                    run_dir: &run_dir_s,
+                    owner_pid: std::process::id(),
+                    timeout_ms: spec.timeouts.total_ms,
+                })
+                .ok()
+            });
+        }
+
+        match resolved {
+            Ok(p) if p.is_dir() => {}
+            Ok(p) => {
+                return Err(MandorError::new(
+                    ErrorKind::Usage,
+                    format!("working directory {} is not a folder", p.display()),
+                ));
+            }
+            Err(e) => {
+                return Err(MandorError::new(
+                    ErrorKind::Usage,
+                    format!("working directory {} is not usable: {e}", cwd.display()),
+                ));
+            }
+        }
+        task.spec.validate()
+    }
+
+    /// Runs a prepared task to the end and records its result. `cancel` stops it; a
+    /// cancel request in `state.db` (from `mandor cancel` or another server) does too.
+    pub async fn execute<C>(&self, task: Task, cancel: C) -> Finished
+    where
+        C: Future<Output = ()>,
+    {
+        let task_id = task.spec.task_id.clone();
+        if let Some(store) = &self.store {
+            let id = task_id.clone();
+            let now = rfc3339_utc(now_unix());
+            store.call(move |s| s.set_running(&id, &now).ok()).await;
+        }
+
+        let watch = self.cancel_watch(task_id);
+        let both = async {
+            tokio::select! {
+                () = cancel => {},
+                () = watch => {},
+            }
+        };
+
+        let mut record = RunRecord::default();
+        let outcome = match &task.prep_error {
+            Some(e) => Err(e.clone()),
+            None => self.run_worker(&task, both, &mut record).await,
+        };
+        let result = build_result(&task, outcome, task.clock.elapsed());
+        if let Some(dir) = &task.run_dir {
+            // Best effort: the result is still returned if the file cannot be written.
+            let _ = write_json(&dir.join("result.json"), &result);
+        }
+        if let Some(store) = &self.store {
+            let r = result.clone();
+            store.call(move |s| s.finish(&r, &record).ok()).await;
+        }
+        Finished {
+            result,
+            run_dir: task.run_dir,
+        }
+    }
+
+    /// Resolves when another process asks to cancel `task_id` through `state.db`.
+    async fn cancel_watch(&self, task_id: String) {
+        let Some(store) = self.store.clone() else {
+            return std::future::pending().await;
+        };
+        loop {
+            tokio::time::sleep(CANCEL_POLL).await;
+            let id = task_id.clone();
+            if store
+                .call(move |s| s.cancel_requested(&id).ok())
+                .await
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
+    }
+
+    async fn run_worker<C: Future<Output = ()>>(
+        &self,
+        task: &Task,
+        cancel: C,
+        record: &mut RunRecord,
+    ) -> Result<RunOutput, MandorError> {
+        let spec = &task.spec;
+        let host = &self.host;
+        if self.inside_worker() {
+            return Err(MandorError::new(
+                ErrorKind::Recursion,
+                "Mandor was started from inside a worker; workers may not start other workers",
+            ));
+        }
+        if !spec.kind.is_read_only() {
+            return Err(MandorError::new(
+                ErrorKind::Usage,
+                format!(
+                    "task kind {} comes in v0.2; this version runs read-only tasks",
+                    spec.kind
+                ),
+            ));
+        }
+
+        let adapter = adapter_for(spec.cli)?;
+        if adapter.experimental()
+            && !task.allow_experimental
+            && !experimental_enabled(host, spec.cli)
+        {
+            return Err(MandorError::new(
+                ErrorKind::AdapterDisabled,
+                format!(
+                    "the {} adapter is experimental and off; turn it on with {}={} (or --experimental)",
+                    spec.cli.display_name(),
+                    mandor_adapters::EXPERIMENTAL_VAR,
+                    spec.cli
+                ),
+            ));
+        }
+
+        let today = Ymd::from_days_since_epoch(unix(task.started).div_euclid(86_400));
+        let decision = policy::check(
+            spec.cli,
+            spec.auth,
+            PolicyCtx {
+                today,
+                in_ci: self.in_ci(),
+            },
+        )?;
+
+        let data_dir = self.data_dir.clone().unwrap_or_default();
+        let run_dir = task.run_dir.clone().unwrap_or_default();
+        let prompt = prompt::render(spec);
+        let spawn = adapter.build(spec, &prompt, &BuildCtx::new(host, &data_dir))?;
+        for dir in &spawn.create_dirs {
+            fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
+        }
+
+        let cwd = PathBuf::from(&spec.cwd);
+        let program = mandor_proc::resolve_program(spawn.program, host.get("PATH"), &cwd)
+            .ok_or_else(|| {
+                MandorError::new(
+                    ErrorKind::CliNotFound,
+                    format!(
+                        "{} ({}) is not on PATH; install it first",
+                        spec.cli.display_name(),
+                        spawn.program
+                    ),
+                )
+            })?;
+
+        // At most `max_concurrent` (1) subscription task per CLI, across Mandor processes.
+        let locks = data_dir.join("locks");
+        let lock_path = locks.join(format!("{}-subscription.lock", spec.cli));
+        let mut lock = None;
+        if decision.mode == AuthMode::Subscription {
+            fs::create_dir_all(&locks).map_err(|e| io_err("create", &locks, &e))?;
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock_path)
+                .map_err(|e| io_err("open", &lock_path, &e))?;
+            lock = Some(fd_lock::RwLock::new(file));
+        }
+        let _guard = match lock.as_mut() {
+            Some(l) => Some(l.try_write().map_err(|_| {
+                MandorError::new(
+                    ErrorKind::SubscriptionBusy,
+                    format!(
+                        "another {} subscription task is running; the ToS limit is 1 at a time",
+                        spec.cli.display_name()
+                    ),
+                )
+            })?),
+            None => None,
+        };
+
+        fs::write(run_dir.join("prompt.txt"), &prompt)
+            .map_err(|e| io_err("write", &run_dir.join("prompt.txt"), &e))?;
+        let events_path = run_dir.join("events.jsonl");
+        let mut events = BufWriter::new(
+            fs::File::create(&events_path).map_err(|e| io_err("create", &events_path, &e))?,
+        );
+        let stderr_path = run_dir.join("stderr.log");
+        let stderr_log = tokio::fs::File::create(&stderr_path)
+            .await
+            .map_err(|e| io_err("create", &stderr_path, &e))?;
+
+        // Read-only tasks: note the working tree before and after (detection only).
+        let before = git::status(host, &cwd).await;
+
+        let mut decoder = adapter.decoder();
+        let mut decoded = Decoded::default();
+        let mut write_failed = false;
+        let on_line = |line: &[u8], _cut: bool| {
+            if events
+                .write_all(line)
+                .and_then(|()| events.write_all(b"\n"))
+                .is_err()
+            {
+                write_failed = true;
+            }
+            for event in decoder.feed(line) {
+                decoded.apply(&event);
+            }
+            decoder.input_done()
+        };
+
+        let t = spec.timeouts;
+        let proc_spec = ProcSpec {
+            program,
+            args: spawn.args,
+            env: spawn.env,
+            cwd: cwd.clone(),
+            stdin: spawn.stdin,
+            keep_stdin_open: spawn.keep_stdin_open,
+            limits: Limits {
+                total: Duration::from_millis(t.total_ms),
+                idle: Duration::from_millis(t.idle_ms),
+                grace: Duration::from_millis(t.grace_ms),
+                ..Limits::default()
+            },
+        };
+        record.started_at = Some(rfc3339_utc(now_unix()));
+        let outcome = mandor_proc::run(proc_spec, on_line, stderr_log, cancel)
+            .await
+            .map_err(|e| {
+                MandorError::new(
+                    ErrorKind::SpawnFailed,
+                    format!("cannot start {}: {e}", spec.cli.display_name()),
+                )
+            })?;
+        record.worker_pid = outcome.pid;
+        record.hard_killed = outcome.hard_killed;
+        record.stop = Some(match outcome.stop {
+            Stop::Exited => "exited",
+            Stop::TimeoutTotal => "timeout_total",
+            Stop::TimeoutIdle => "timeout_idle",
+            Stop::Cancelled => "cancelled",
+        });
+        if events.flush().is_err() || write_failed {
+            return Err(io_err(
+                "write",
+                &events_path,
+                &std::io::Error::other("write failed"),
+            ));
+        }
+
+        let mut warnings = Vec::new();
+        if let Some(before) = before
+            && let Some(after) = git::status(host, &cwd).await
+            && let Some(w) = git::change_warning(&before, &after)
+        {
+            warnings.push(w);
+        }
+
+        Ok(RunOutput {
+            decoded,
+            exit: ExitInfo {
+                code: outcome.code,
+                signal: outcome.signal,
+            },
+            stop: match outcome.stop {
+                Stop::Exited => StopReason::Exited,
+                Stop::TimeoutTotal => StopReason::TimeoutTotal,
+                Stop::TimeoutIdle => StopReason::TimeoutIdle,
+                Stop::Cancelled => StopReason::Cancelled,
+            },
+            warnings,
+        })
+    }
+
+    /// The result of a finished task, from its `result.json`.
+    pub fn load_result(&self, task_id: &str) -> Option<WorkerResult> {
+        if !valid_task_id(task_id) {
+            return None;
+        }
+        let path = self
+            .data_dir
+            .as_ref()?
+            .join(RUNS_DIR)
+            .join(task_id)
+            .join("result.json");
+        let text = fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// The `state.db` row of a task.
+    pub fn task_row(&self, task_id: &str) -> Option<TaskRow> {
+        let store = self.store.as_ref()?;
+        let id = task_id.to_string();
+        store.call_sync(|s| s.get_task(&id).ok().flatten())
+    }
+
+    /// Asks the owner of a task (any process) to cancel it. Returns false when the task
+    /// is unknown or already ended.
+    pub fn request_cancel(&self, task_id: &str) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let now = rfc3339_utc(now_unix());
+        store
+            .call_sync(|s| s.request_cancel(task_id, &now).ok())
+            .unwrap_or(false)
+    }
+
+    /// Token totals per CLI for today (UTC).
+    pub fn tokens_today(&self) -> Vec<TokenTotals> {
+        let Some(store) = &self.store else {
+            return vec![];
+        };
+        let day = rfc3339_utc(now_unix())[..10].to_string();
+        store
+            .call_sync(|s| s.tokens_for_day(&day).ok())
+            .unwrap_or_default()
+    }
+
+    /// The path of the run folder of a task id (whether or not it exists).
+    pub fn run_dir_of(&self, task_id: &str) -> Option<PathBuf> {
+        if !valid_task_id(task_id) {
+            return None;
+        }
+        Some(self.data_dir.as_ref()?.join(RUNS_DIR).join(task_id))
+    }
+}
+
+/// Task ids are 26 Crockford base32 characters; anything else is refused before it is
+/// used in a path.
+pub fn valid_task_id(id: &str) -> bool {
+    id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// What the worker run produced, before it becomes a `WorkerResult`.
+struct RunOutput {
+    decoded: Decoded,
+    exit: ExitInfo,
+    stop: StopReason,
+    warnings: Vec<String>,
+}
+
+fn build_result(
+    task: &Task,
+    outcome: Result<RunOutput, MandorError>,
+    elapsed: Duration,
+) -> WorkerResult {
+    let spec = &task.spec;
+    let started = unix(task.started);
+    let mut r = WorkerResult {
+        schema: RESULT_SCHEMA.into(),
+        task_id: spec.task_id.clone(),
+        cli: spec.cli,
+        model: spec.model.clone(),
+        auth_mode: spec.auth,
+        status: RunStatus::Ok,
+        error: None,
+        summary: String::new(),
+        summary_source: SummarySource::None,
+        final_text: None,
+        session_id: None,
+        files_changed: vec![],
+        warnings: vec![],
+        usage: Usage::default(),
+        exit: None,
+        started_at: rfc3339_utc(started),
+        finished_at: rfc3339_utc(unix(task.started + elapsed)),
+        duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+    };
+    match outcome {
+        Err(e) => {
+            r.status = e.kind.status();
+            r.error = Some(ErrorInfo::from(&e));
+        }
+        Ok(out) => {
+            let c = classify(&out.decoded, out.exit, out.stop);
+            r.status = c.error.as_ref().map_or(RunStatus::Ok, |e| e.kind.status());
+            r.error = c.error.as_ref().map(ErrorInfo::from);
+            r.summary = c.summary;
+            r.summary_source = c.summary_source;
+            r.files_changed = c.files;
+            r.final_text = out.decoded.final_text;
+            r.session_id = out.decoded.session_id;
+            if r.model.is_none() {
+                r.model = out.decoded.model;
+            }
+            r.usage = out.decoded.usage;
+            r.exit = Some(out.exit);
+            r.warnings = out.warnings;
+        }
+    }
+    r
+}
+
+/// Earlier names of this project, newest first. Their data folders are moved to the
+/// Mandor data folder on the first run.
+pub const OLD_APP_NAMES: [&str; 2] = ["sasori", "dalang"];
+
+/// The data folder: `MANDOR_DATA_DIR`, or the OS data folder. Without `MANDOR_DATA_DIR`,
+/// the first run moves the data folder of Sasori or Dalang (the earlier names) here.
+pub fn data_dir(host: &HostEnv) -> Option<PathBuf> {
+    if let Some(d) = host.non_empty(DATA_DIR_VAR) {
+        return Some(PathBuf::from(d));
+    }
+    let dir = os_data_dir("mandor")?;
+    let old: Vec<PathBuf> = OLD_APP_NAMES
+        .iter()
+        .filter_map(|name| os_data_dir(name))
+        .collect();
+    let _ = migrate_old_data_dir(&dir, &old);
+    Some(dir)
+}
+
+fn os_data_dir(app: &str) -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "kele", app).map(|p| p.data_local_dir().to_path_buf())
+}
+
+/// Moves the first folder in `old` that exists to `new`, but only while `new` does not
+/// exist. Returns the folder that was moved. A failed move is not an error: Mandor starts
+/// with an empty data folder and the old one stays where it was.
+pub fn migrate_old_data_dir(new: &Path, old: &[PathBuf]) -> Option<PathBuf> {
+    if new.exists() {
+        return None;
+    }
+    let from = old.iter().find(|p| p.is_dir())?;
+    if let Some(parent) = new.parent() {
+        fs::create_dir_all(parent).ok()?;
+    }
+    fs::rename(from, new).ok()?;
+    // On Windows the data folder is `%LOCALAPPDATA%\kele\<name>\data`, which leaves an
+    // empty `<name>` folder behind. `remove_dir` only removes it when it is empty.
+    if from.file_name().is_some_and(|n| n == "data")
+        && let Some(parent) = from.parent()
+        && parent
+            .file_name()
+            .is_some_and(|n| OLD_APP_NAMES.iter().any(|old| n == *old))
+    {
+        let _ = fs::remove_dir(parent);
+    }
+    Some(from.clone())
+}
+
+pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), MandorError> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| {
+        MandorError::new(
+            ErrorKind::Internal,
+            format!("cannot encode {}: {e}", path.display()),
+        )
+    })?;
+    fs::write(path, text + "\n").map_err(|e| io_err("write", path, &e))
+}
+
+fn io_err(what: &str, path: &Path, e: &std::io::Error) -> MandorError {
+    MandorError::new(
+        ErrorKind::Io,
+        format!("cannot {what} {}: {e}", path.display()),
+    )
+}
+
+fn unix(t: SystemTime) -> i64 {
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn now_unix() -> i64 {
+    unix(SystemTime::now())
+}
+
+/// `canonicalize` without the `\\?\` prefix on Windows, which some CLIs do not accept.
+fn dunce_canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    let c = fs::canonicalize(p)?;
+    #[cfg(windows)]
+    {
+        let s = c.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\")
+            && !rest.starts_with("UNC\\")
+        {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(c)
+}
+
+fn new_task_id(now: SystemTime) -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let ms = now
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or_default();
+    // RandomState is seeded from the OS; two hashers give 128 bits, of which 80 are used.
+    let mut random: u128 = 0;
+    for salt in [0u64, 1] {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(salt);
+        h.write_u64(ms);
+        h.write_u32(std::process::id());
+        random = (random << 64) | u128::from(h.finish());
+    }
+    mandor_core::id::task_id(ms, random)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_ids_are_checked_before_use_in_paths() {
+        let id = new_task_id(SystemTime::now());
+        assert!(valid_task_id(&id), "{id}");
+        for bad in [
+            "",
+            "../../etc",
+            "01ABC",
+            &"x".repeat(27),
+            "01JG7Q2M8Z3V5W9K4T6R1B0C/D",
+        ] {
+            assert!(!valid_task_id(bad), "{bad}");
+        }
+    }
+
+    fn request(goal: &str, cwd: PathBuf) -> TaskRequest {
+        TaskRequest {
+            goal: goal.into(),
+            kind: TaskKind::Review,
+            cli: CliId::Codex,
+            model: None,
+            auth: AuthMode::ApiKey,
+            cwd: Some(cwd),
+            timeouts: Timeouts::default(),
+            origin: Origin::Run,
+            allow_experimental: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_tasks_are_recorded() {
+        let data = tempfile::tempdir().expect("tempdir");
+        let work = tempfile::tempdir().expect("tempdir");
+        let host = HostEnv::from_pairs([
+            (DATA_DIR_VAR, data.path().to_string_lossy().into_owned()),
+            (DEPTH_VAR, "1".to_string()),
+        ]);
+        let runner = Runner::new(host);
+        assert!(runner.store_warning().is_none());
+        let task = runner.prepare(request("Review it", work.path().to_path_buf()));
+        let id = task.task_id().to_string();
+        assert_eq!(
+            runner.task_row(&id).expect("row").state,
+            mandor_store::TaskState::Queued
+        );
+        let fin = runner.execute(task, std::future::pending()).await;
+        assert_eq!(
+            fin.result.error.as_ref().map(|e| e.kind),
+            Some(ErrorKind::Recursion)
+        );
+        let row = runner.task_row(&id).expect("row");
+        assert_eq!(row.state, mandor_store::TaskState::Done(RunStatus::Denied));
+        assert_eq!(row.error_kind.as_deref(), Some("recursion"));
+        let loaded = runner.load_result(&id).expect("result.json");
+        assert_eq!(loaded.status, RunStatus::Denied);
+        assert!(!runner.request_cancel(&id));
+    }
+
+    #[tokio::test]
+    async fn empty_goal_is_a_usage_error_with_a_record() {
+        let data = tempfile::tempdir().expect("tempdir");
+        let work = tempfile::tempdir().expect("tempdir");
+        let host =
+            HostEnv::from_pairs([(DATA_DIR_VAR, data.path().to_string_lossy().into_owned())]);
+        let runner = Runner::new(host);
+        let task = runner.prepare(request("  ", work.path().to_path_buf()));
+        assert_eq!(task.prep_error().map(|e| e.kind), Some(ErrorKind::Usage));
+        let fin = runner.execute(task, std::future::pending()).await;
+        assert_eq!(fin.result.status, RunStatus::Failed);
+        assert!(fin.run_dir.expect("dir").join("spec.json").is_file());
+    }
+
+    #[test]
+    fn migrate_moves_the_newest_old_folder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sasori = root.path().join("sasori");
+        let dalang = root.path().join("dalang");
+        fs::create_dir_all(sasori.join("runs")).expect("mkdir");
+        fs::create_dir_all(&dalang).expect("mkdir");
+        fs::write(sasori.join("state.db"), b"x").expect("write");
+        let new = root.path().join("mandor");
+
+        let moved = migrate_old_data_dir(&new, &[sasori.clone(), dalang.clone()]);
+
+        assert_eq!(moved, Some(sasori.clone()));
+        assert!(new.join("state.db").is_file());
+        assert!(new.join("runs").is_dir());
+        assert!(!sasori.exists());
+        assert!(dalang.is_dir(), "only one old folder is moved");
+    }
+
+    #[test]
+    fn migrate_falls_back_to_an_older_name() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sasori = root.path().join("sasori");
+        let dalang = root.path().join("dalang");
+        fs::create_dir_all(&dalang).expect("mkdir");
+        let new = root.path().join("nested").join("mandor");
+
+        let moved = migrate_old_data_dir(&new, &[sasori, dalang.clone()]);
+
+        assert_eq!(moved, Some(dalang.clone()));
+        assert!(new.is_dir());
+        assert!(!dalang.exists());
+    }
+
+    #[test]
+    fn migrate_leaves_an_existing_folder_alone() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let sasori = root.path().join("sasori");
+        let new = root.path().join("mandor");
+        fs::create_dir_all(&sasori).expect("mkdir");
+        fs::create_dir_all(&new).expect("mkdir");
+
+        assert_eq!(
+            migrate_old_data_dir(&new, std::slice::from_ref(&sasori)),
+            None
+        );
+        assert!(sasori.is_dir());
+    }
+
+    #[test]
+    fn migrate_removes_the_empty_windows_parent() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let old = root.path().join("kele").join("sasori").join("data");
+        fs::create_dir_all(old.join("runs")).expect("mkdir");
+        let new = root.path().join("kele").join("mandor").join("data");
+
+        assert_eq!(
+            migrate_old_data_dir(&new, &[old]),
+            Some(root.path().join("kele/sasori/data"))
+        );
+        assert!(new.join("runs").is_dir());
+        assert!(!root.path().join("kele").join("sasori").exists());
+    }
+}
