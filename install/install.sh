@@ -1,24 +1,24 @@
 #!/bin/sh
-# Dalang CLI installer for macOS and Linux.
+# Sasori CLI installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/kele-dev/dalang-cli/main/install/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.sh | sh
 #
 # Settings (environment variables):
-#   DALANG_VERSION      tag to install, for example v0.1.0 (default: latest release)
-#   DALANG_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
+#   SASORI_VERSION      tag to install, for example v0.1.0 (default: latest release)
+#   SASORI_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
 #   GITHUB_TOKEN        token for a private repository (also GH_TOKEN, or `gh auth token`)
-#   DALANG_NO_MODIFY_PATH  set to leave your shell profile alone
+#   SASORI_NO_MODIFY_PATH  set to leave your shell profile alone
 #   NO_COLOR            set to turn colors off
-#   DALANG_INSTALL_FROM local folder that stands in for GitHub (tests only)
+#   SASORI_INSTALL_FROM local folder that stands in for GitHub (tests only)
 #
 # The installer never asks questions and never uses sudo. It writes the binary and, when
 # the folder is not on PATH yet, one line in your shell profile.
 
 set -eu
 
-REPO="kele-dev/dalang-cli"
+REPO="kele-dev/sasori-cli"
 API="https://api.github.com/repos/$REPO"
-BIN="dalang"
+BIN="sasori"
 
 # ---------- output ----------------------------------------------------------
 
@@ -35,12 +35,13 @@ else
 fi
 
 banner() {
+    # A scorpion (sasori in Japanese) with its tail curled over its back.
+    _tag='one CLI gives the orders, the others do the work'
     printf '\n'
-    printf '%s       /\\       %s%sdalang%s installer\n' "$C_ACCENT" "$C_RESET" "$C_BOLD" "$C_RESET"
-    printf '%s      /()\\      %s%sone CLI holds the strings, the others play%s\n' "$C_ACCENT" "$C_RESET" "$C_DIM" "$C_RESET"
-    printf '%s     / /\\ \\     %s%sgithub.com/%s%s\n' "$C_ACCENT" "$C_RESET" "$C_DIM" "$REPO" "$C_RESET"
-    printf '%s    /_/||\\_\\    %s\n' "$C_ACCENT" "$C_RESET"
-    printf '%s       ||       %s\n' "$C_ACCENT" "$C_RESET"
+    printf '%s%s%s%ssasori%s installer\n' "$C_ACCENT" '       ,--.     ' "$C_RESET" "$C_BOLD" "$C_RESET"
+    printf '%s%s%s%s%s%s\n' "$C_ACCENT" '      /    \    ' "$C_RESET" "$C_DIM" "$_tag" "$C_RESET"
+    printf '%s%s%s%sgithub.com/%s%s\n' "$C_ACCENT" '      v     |   ' "$C_RESET" "$C_DIM" "$REPO" "$C_RESET"
+    printf '%s%s%s\n' "$C_ACCENT" ' >=<(oooo)__/   ' "$C_RESET"
     printf '\n'
 }
 
@@ -62,10 +63,10 @@ fi
 
 # fetch URL OUTFILE [ACCEPT]
 fetch() {
-    if [ -n "${DALANG_INSTALL_FROM:-}" ]; then
+    if [ -n "${SASORI_INSTALL_FROM:-}" ]; then
         case "$1" in
-            */releases/latest | */releases/tags/*) cp "$DALANG_INSTALL_FROM/release.json" "$2" ;;
-            *) cp "$DALANG_INSTALL_FROM/${1##*/}" "$2" ;;
+            */releases/latest | */releases/tags/*) cp "$SASORI_INSTALL_FROM/release.json" "$2" ;;
+            *) cp "$SASORI_INSTALL_FROM/${1##*/}" "$2" ;;
         esac
         return
     fi
@@ -133,11 +134,11 @@ fi
 target="$arch_part-$os_part"
 step "detected $os_name ($target)"
 
-tmp=$(mktemp -d 2>/dev/null || mktemp -d -t dalang)
+tmp=$(mktemp -d 2>/dev/null || mktemp -d -t sasori)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
-if [ -n "${DALANG_VERSION:-}" ]; then
-    rel_url="$API/releases/tags/$DALANG_VERSION"
+if [ -n "${SASORI_VERSION:-}" ]; then
+    rel_url="$API/releases/tags/$SASORI_VERSION"
 else
     rel_url="$API/releases/latest"
 fi
@@ -145,13 +146,13 @@ if ! fetch "$rel_url" "$tmp/release.json" 2>/dev/null; then
     if [ -z "$TOKEN" ]; then
         fail "could not read the release. While the repository is private, set GITHUB_TOKEN or sign in with 'gh auth login'"
     fi
-    fail "could not read the release from GitHub (${DALANG_VERSION:-latest})"
+    fail "could not read the release from GitHub (${SASORI_VERSION:-latest})"
 fi
 tag=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$tmp/release.json" | head -n 1)
 [ -n "$tag" ] || fail "the release has no tag"
-if [ -n "${DALANG_VERSION:-}" ]; then step "release: $tag"; else step "latest release: $tag"; fi
+if [ -n "${SASORI_VERSION:-}" ]; then step "release: $tag"; else step "latest release: $tag"; fi
 
-archive="dalang-cli-$target.tar.xz"
+archive="sasori-cli-$target.tar.xz"
 url=$(asset_url "$tmp/release.json" "$archive")
 [ -n "$url" ] || fail "release $tag has no build for $target"
 step "downloading $archive"
@@ -178,9 +179,9 @@ tar -xJf "$tmp/$archive" -C "$tmp/x" 2>/dev/null || tar -xf "$tmp/$archive" -C "
 src=$(find "$tmp/x" -type f -name "$BIN" | head -n 1)
 [ -n "$src" ] || fail "the archive has no '$BIN' binary"
 
-dir="${DALANG_INSTALL_DIR:-$HOME/.local/bin}"
+dir="${SASORI_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$dir" || fail "could not create $(tilde "$dir")"
-[ -w "$dir" ] || fail "$(tilde "$dir") is not writable. Set DALANG_INSTALL_DIR to a folder you own"
+[ -w "$dir" ] || fail "$(tilde "$dir") is not writable. Set SASORI_INSTALL_DIR to a folder you own"
 dest="$dir/$BIN"
 cp "$src" "$dest.new" && chmod 755 "$dest.new" && mv -f "$dest.new" "$dest" ||
     fail "could not write $(tilde "$dest")"
@@ -201,12 +202,12 @@ case ":$PATH:" in
         else
             line="export PATH=\"$dir:\$PATH\""
         fi
-        if [ -n "${DALANG_NO_MODIFY_PATH:-}" ]; then
+        if [ -n "${SASORI_NO_MODIFY_PATH:-}" ]; then
             warn "$(tilde "$dir") is not on your PATH. add this line to $(tilde "$rc"):"
             printf '    %s\n' "$line"
         elif [ -f "$rc" ] && grep -F "$line" "$rc" >/dev/null 2>&1; then
             warn "open a new terminal so $(tilde "$dir") is on your PATH"
-        elif mkdir -p "$(dirname "$rc")" && printf '\n# added by the dalang installer\n%s\n' "$line" >>"$rc"; then
+        elif mkdir -p "$(dirname "$rc")" && printf '\n# added by the sasori installer\n%s\n' "$line" >>"$rc"; then
             step "added $(tilde "$dir") to PATH in $(tilde "$rc")"
             warn "open a new terminal, or run: . $(tilde "$rc")"
         else

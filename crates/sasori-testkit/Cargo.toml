@@ -1,0 +1,47 @@
+[package]
+name = "sasori-testkit"
+description = "Test helpers for Sasori CLI: a process-tree test worker and fake worker CLIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "testworker"
+path = "src/bin/testworker.rs"
+test = false
+
+[[bin]]
+name = "fakecli"
+path = "src/bin/fakecli.rs"
+test = false
+
+[dependencies]
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_Foundation"] }
+
+[dev-dependencies]
+sasori-adapters.workspace = true
+sasori-cli.workspace = true
+sasori-core.workspace = true
+sasori-mcp.workspace = true
+sasori-runner.workspace = true
+rmcp = { workspace = true, features = ["client", "server", "transport-async-rw"] }
+sasori-proc.workspace = true
+fd-lock.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }
+
+[lints]
+workspace = true
+
+[package.metadata.dist]
+dist = false

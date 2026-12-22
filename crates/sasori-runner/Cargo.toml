@@ -1,0 +1,27 @@
+[package]
+name = "sasori-runner"
+description = "The task flow of Sasori CLI: prepare, run and record one task on one worker CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+sasori-core.workspace = true
+sasori-adapters.workspace = true
+sasori-proc.workspace = true
+sasori-store.workspace = true
+directories.workspace = true
+fd-lock.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "fs", "time", "macros", "process", "sync"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

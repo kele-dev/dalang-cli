@@ -148,111 +148,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
-name = "dalang-adapters"
-version = "0.1.0"
-dependencies = [
- "dalang-core",
- "serde_json",
-]
-
-[[package]]
-name = "dalang-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dalang-adapters",
- "dalang-core",
- "dalang-mcp",
- "dalang-runner",
- "dalang-store",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "dalang-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "dalang-mcp"
-version = "0.1.0"
-dependencies = [
- "dalang-core",
- "dalang-runner",
- "dalang-store",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "dalang-proc"
-version = "0.1.0"
-dependencies = [
- "libc",
- "process-wrap",
- "tokio",
- "which",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "dalang-runner"
-version = "0.1.0"
-dependencies = [
- "dalang-adapters",
- "dalang-core",
- "dalang-proc",
- "dalang-store",
- "directories",
- "fd-lock",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "dalang-store"
-version = "0.1.0"
-dependencies = [
- "dalang-core",
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "dalang-testkit"
-version = "0.1.0"
-dependencies = [
- "dalang-adapters",
- "dalang-cli",
- "dalang-core",
- "dalang-mcp",
- "dalang-proc",
- "dalang-runner",
- "fd-lock",
- "libc",
- "rmcp",
- "serde_json",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -875,6 +770,111 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sasori-adapters"
+version = "0.1.0"
+dependencies = [
+ "sasori-core",
+ "serde_json",
+]
+
+[[package]]
+name = "sasori-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "sasori-adapters",
+ "sasori-core",
+ "sasori-mcp",
+ "sasori-runner",
+ "sasori-store",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "sasori-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "sasori-mcp"
+version = "0.1.0"
+dependencies = [
+ "rmcp",
+ "sasori-core",
+ "sasori-runner",
+ "sasori-store",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "sasori-proc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "process-wrap",
+ "tokio",
+ "which",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sasori-runner"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "fd-lock",
+ "sasori-adapters",
+ "sasori-core",
+ "sasori-proc",
+ "sasori-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "sasori-store"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sasori-core",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "sasori-testkit"
+version = "0.1.0"
+dependencies = [
+ "fd-lock",
+ "libc",
+ "rmcp",
+ "sasori-adapters",
+ "sasori-cli",
+ "sasori-core",
+ "sasori-mcp",
+ "sasori-proc",
+ "sasori-runner",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "schemars"

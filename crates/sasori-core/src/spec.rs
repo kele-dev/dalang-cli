@@ -1,0 +1,300 @@
+//! The task spec (`spec.json`).
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{ErrorKind, SasoriError};
+
+pub const SPEC_SCHEMA: &str = "sasori.spec/v0";
+
+/// Largest goal accepted, in bytes. The rendered prompt stays well under the 10 MB
+/// stdin cap of Claude Code.
+pub const MAX_GOAL_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CliId {
+    Claude,
+    Codex,
+    Agy,
+    Opencode,
+    Omp,
+}
+
+impl CliId {
+    pub const ALL: [CliId; 5] = [
+        CliId::Claude,
+        CliId::Codex,
+        CliId::Agy,
+        CliId::Opencode,
+        CliId::Omp,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CliId::Claude => "claude",
+            CliId::Codex => "codex",
+            CliId::Agy => "agy",
+            CliId::Opencode => "opencode",
+            CliId::Omp => "omp",
+        }
+    }
+
+    /// Name people know the CLI by.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            CliId::Claude => "Claude Code",
+            CliId::Codex => "Codex CLI",
+            CliId::Agy => "Antigravity CLI",
+            CliId::Opencode => "OpenCode",
+            CliId::Omp => "omp",
+        }
+    }
+}
+
+impl fmt::Display for CliId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    ApiKey,
+    Subscription,
+}
+
+impl AuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AuthMode::ApiKey => "api_key",
+            AuthMode::Subscription => "subscription",
+        }
+    }
+}
+
+impl fmt::Display for AuthMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Explore,
+    Review,
+    Research,
+    Edit,
+    Test,
+}
+
+impl TaskKind {
+    pub fn is_read_only(self) -> bool {
+        matches!(
+            self,
+            TaskKind::Explore | TaskKind::Review | TaskKind::Research
+        )
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskKind::Explore => "explore",
+            TaskKind::Review => "review",
+            TaskKind::Research => "research",
+            TaskKind::Edit => "edit",
+            TaskKind::Test => "test",
+        }
+    }
+}
+
+impl fmt::Display for TaskKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Time limits for one task, in milliseconds so tests can use short limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timeouts {
+    /// Whole run (default 15 minutes).
+    pub total_ms: u64,
+    /// Longest stretch without output (default 120 seconds).
+    pub idle_ms: u64,
+    /// Wait between the soft stop and the hard kill (default 10 seconds).
+    pub grace_ms: u64,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            total_ms: 15 * 60 * 1000,
+            idle_ms: 120 * 1000,
+            grace_ms: 10 * 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSpec {
+    pub schema: String,
+    pub task_id: String,
+    pub goal: String,
+    pub kind: TaskKind,
+    pub cli: CliId,
+    pub model: Option<String>,
+    pub auth: AuthMode,
+    pub cwd: String,
+    /// Path globs the task may touch. Empty means the whole working directory.
+    pub scope: Vec<String>,
+    /// Command that checks the work. Not run by read-only tasks.
+    pub accept: Option<String>,
+    pub timeouts: Timeouts,
+    pub prompt_version: String,
+}
+
+impl TaskSpec {
+    /// Checks what can be checked without touching the system.
+    pub fn validate(&self) -> Result<(), SasoriError> {
+        if self.goal.trim().is_empty() {
+            return Err(SasoriError::new(ErrorKind::Usage, "goal is empty"));
+        }
+        if self.goal.len() > MAX_GOAL_BYTES {
+            return Err(SasoriError::new(
+                ErrorKind::Usage,
+                format!(
+                    "goal is {} bytes, the limit is {MAX_GOAL_BYTES}",
+                    self.goal.len()
+                ),
+            ));
+        }
+        if let Some(model) = &self.model {
+            validate_model(model)?;
+        }
+        if self.timeouts.total_ms == 0 || self.timeouts.idle_ms == 0 {
+            return Err(SasoriError::new(
+                ErrorKind::Usage,
+                "time limits must be greater than zero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A plain read-only spec for tests in this and other crates.
+#[doc(hidden)]
+pub fn test_spec(cli: CliId, kind: TaskKind) -> TaskSpec {
+    TaskSpec {
+        schema: SPEC_SCHEMA.into(),
+        task_id: "01TESTTASK".into(),
+        goal: "Explain the auth module".into(),
+        kind,
+        cli,
+        model: None,
+        auth: AuthMode::ApiKey,
+        cwd: ".".into(),
+        scope: vec![],
+        accept: None,
+        timeouts: Timeouts::default(),
+        prompt_version: crate::prompt::PROMPT_VERSION.into(),
+    }
+}
+
+/// Model names go into process arguments, so only a plain character set is allowed.
+pub fn validate_model(model: &str) -> Result<(), SasoriError> {
+    let ok = !model.is_empty()
+        && model.len() <= 128
+        && !model.starts_with('-')
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '/' | '@'));
+    if ok {
+        Ok(())
+    } else {
+        Err(SasoriError::new(
+            ErrorKind::Usage,
+            format!("model name {model:?} has characters Sasori does not pass to a CLI"),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec() -> TaskSpec {
+        TaskSpec {
+            schema: SPEC_SCHEMA.into(),
+            task_id: "01TEST".into(),
+            goal: "Explain the auth module".into(),
+            kind: TaskKind::Explore,
+            cli: CliId::Codex,
+            model: None,
+            auth: AuthMode::ApiKey,
+            cwd: ".".into(),
+            scope: vec![],
+            accept: None,
+            timeouts: Timeouts::default(),
+            prompt_version: "sasori.prompt/v0".into(),
+        }
+    }
+
+    #[test]
+    fn accepts_a_plain_spec() {
+        assert!(spec().validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_and_huge_goals() {
+        let mut s = spec();
+        s.goal = "  \n".into();
+        assert_eq!(s.validate().unwrap_err().kind, ErrorKind::Usage);
+        s.goal = "x".repeat(MAX_GOAL_BYTES + 1);
+        assert_eq!(s.validate().unwrap_err().kind, ErrorKind::Usage);
+    }
+
+    #[test]
+    fn model_names_are_restricted() {
+        for ok in [
+            "sonnet",
+            "gpt-5.1-codex",
+            "claude-sonnet-4-5@2025",
+            "openai/gpt-5",
+        ] {
+            assert!(validate_model(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "--dangerously-skip-permissions",
+            "a b",
+            "x;rm",
+            "x\"y",
+            "x&y",
+        ] {
+            assert!(validate_model(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spec_round_trips_through_json() {
+        let s = spec();
+        let json = serde_json::to_string(&s).expect("serialize");
+        assert!(json.contains("\"kind\":\"explore\""));
+        assert!(json.contains("\"auth\":\"api_key\""));
+        let back: TaskSpec = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn read_only_kinds() {
+        assert!(TaskKind::Explore.is_read_only());
+        assert!(TaskKind::Review.is_read_only());
+        assert!(TaskKind::Research.is_read_only());
+        assert!(!TaskKind::Edit.is_read_only());
+        assert!(!TaskKind::Test.is_read_only());
+    }
+}

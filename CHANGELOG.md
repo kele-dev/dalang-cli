@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The project is renamed from Dalang CLI to **Sasori CLI**. Everything that carried the old
+  name now says `sasori`:
+  - binary `dalang` -> `sasori`, crates `dalang-*` -> `sasori-*`, repository
+    `kele-dev/dalang-cli` -> `kele-dev/sasori-cli`, release archives
+    `dalang-cli-<target>` -> `sasori-cli-<target>`, MSI `sasori-cli`.
+  - MCP server name `dalang` -> `sasori`, tools `dalang_*` -> `sasori_*`
+    (`sasori_workers`, `sasori_delegate`, `sasori_result`, `sasori_cancel`).
+  - environment variables `DALANG_*` -> `SASORI_*` (`SASORI_DATA_DIR`,
+    `SASORI_EXPERIMENTAL`, `SASORI_DEPTH`, `SASORI_LOG`, and the installer's `SASORI_VERSION`,
+    `SASORI_INSTALL_DIR`, `SASORI_NO_MODIFY_PATH`). The old names are no longer read.
+  - data folder `dalang` -> `sasori` (see "Moving from Dalang" in the README).
+  - schema ids `dalang.spec/v0`, `dalang.prompt/v0`, `dalang.result/v0`,
+    `dalang.workers/v0` -> `sasori.*/v0`, and the worker's closing block
+    `<dalang-result>` -> `<sasori-result>`.
+- The installer banner is a scorpion (sasori) instead of a wayang gunungan.
+
+The new Windows MSI uses the same upgrade code, so installing it removes an MSI install of
+Dalang CLI and its `PATH` entry.
+
 ## 0.1.0 - 2026-12-22
 
 First release. Prebuilt binaries for Windows (x86_64, with an MSI installer), macOS (Intel,

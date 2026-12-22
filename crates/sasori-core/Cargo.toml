@@ -1,0 +1,17 @@
+[package]
+name = "sasori-core"
+description = "Core types for Sasori CLI: task spec, events, results, errors, ToS policy and worker prompt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
