@@ -350,20 +350,36 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 | `mandor-mcp` | The MCP server (rmcp). |
 | `mandor-cli` | The `mandor` binary. |
 | `mandor-testkit` | Test worker and fake CLIs. |
+| `mandor-dev` (`app/src-tauri`) | The desktop app (`mandor-dev.exe`): Tauri 2 window, tray and the commands the window calls. The window itself is Svelte 5 + TypeScript in `app/src`. |
 
 None of the crates is published to crates.io (the name `mandor` there belongs to another
-project); Mandor ships as release binaries. The desktop app will be a new crate,
-`mandor-dev` (`mandor-dev.exe`), built on the same library crates.
+project); Mandor ships as release binaries.
 
-Rust 1.89 or newer (rusqlite 0.44). The desktop app will raise this to 1.94.
+The command needs Rust 1.89 or newer (rusqlite 0.44); the desktop app needs Rust 1.92
+(Tauri 2.13) and Node.js 22.
+
+### Building the desktop app
+
+```sh
+cd app
+npm ci
+npm run tauri dev                         # window with live reload
+npm run tauri build -- --bundles nsis     # Windows: target/release/bundle/nsis/Mandor_<version>_x64-setup.exe
+```
+
+On Linux the app also needs the WebKitGTK packages that Tauri lists
+(`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`).
 
 ## Testing
 
 ```sh
-cargo test --workspace
+cargo test --workspace --exclude mandor-dev
 ```
 
-CI runs format, clippy and tests on Windows, macOS and Linux, plus an MSRV check. Tests use
+CI runs format, clippy and tests on Windows, macOS and Linux, plus an MSRV check. A
+separate Windows job checks the window code, runs clippy on the app and builds the NSIS
+setup program, which it keeps as the `mandor-dev-windows-installer` workflow artifact for
+14 days. Tests use
 fake worker binaries, so they need no API key. The MCP tests drive the server through an
 in-memory transport: Claude Code and Codex ask each other for a review against the fakes. Decoder fixtures in
 `fixtures/` are mostly synthetic (built from the official docs); see `fixtures/README.md`.

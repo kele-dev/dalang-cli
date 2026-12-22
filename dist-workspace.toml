@@ -19,3 +19,6 @@ hosting = "github"
 install-updater = false
 # Build and upload the binaries as workflow artifacts on every PR (no GitHub Release)
 pr-run-mode = "upload"
+# Build only the packages dist ships (mandor-cli), not the whole workspace: the desktop
+# app crate needs WebKitGTK on Linux and is built by its own workflow.
+precise-builds = true

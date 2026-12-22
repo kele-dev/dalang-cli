@@ -43,10 +43,12 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # The desktop app (mandor-dev) has its own job below: it needs the built window
+      # files and, on Linux, WebKitGTK.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --exclude mandor-dev --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --exclude mandor-dev --locked
 
   msrv:
     name: MSRV (Rust 1.89)
@@ -56,4 +58,43 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.89
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --all-targets --locked
+      - run: cargo check --workspace --exclude mandor-dev --all-targets --locked
+
+  app:
+    name: Desktop app (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app
+      - run: npm ci
+      - name: Check the window code
+        run: npm run check
+      - name: Build the window files
+        run: npm run build
+      - name: Clippy
+        run: cargo clippy -p mandor-dev --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test -p mandor-dev --locked
+      - name: Build the NSIS installer
+        run: npm run tauri -- build --bundles nsis -- --locked
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: mandor-dev-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
