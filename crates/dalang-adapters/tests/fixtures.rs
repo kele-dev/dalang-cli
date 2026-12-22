@@ -2,6 +2,9 @@
 
 use std::path::PathBuf;
 
+use dalang_adapters::agy::AgyDecoder;
+use dalang_adapters::omp::OmpDecoder;
+use dalang_adapters::opencode::OpencodeDecoder;
 use dalang_adapters::{Decoder, claude::ClaudeDecoder, codex::CodexDecoder};
 use dalang_core::event::CostSource;
 use dalang_core::{AgentEvent, Decoded, ErrorKind, ExitInfo, StopReason, SummarySource, classify};
@@ -159,4 +162,89 @@ fn every_fixture_line_is_json() {
                 .unwrap_or_else(|e| panic!("{f}: {e}"));
         }
     }
+}
+
+#[test]
+fn agy_read_only_ok() {
+    let (events, d) = decode(AgyDecoder::default(), &fixture("agy/read_only_ok.jsonl"));
+    assert_eq!(d.session_id.as_deref(), Some("conv-0001"));
+    assert_eq!(d.model.as_deref(), Some("gemini-example"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "read_file"))
+    );
+    assert!(events.contains(&AgentEvent::ToolResult { ok: true }));
+    assert_eq!(d.usage.input_tokens, Some(30384));
+    assert_eq!(d.usage.reasoning_tokens, Some(120));
+    assert_eq!(d.usage.cost_usd, None);
+    let c = classify(&d, EXIT_0, StopReason::Exited);
+    assert!(c.error.is_none(), "{:?}", c.error);
+    assert_eq!(c.summary_source, SummarySource::Block);
+    assert!(c.summary.contains("login()"));
+}
+
+#[test]
+fn agy_auth_required_is_an_error() {
+    let (_, d) = decode(AgyDecoder::default(), &fixture("agy/auth_required.jsonl"));
+    let exit_1 = ExitInfo {
+        code: Some(1),
+        signal: None,
+    };
+    let c = classify(&d, exit_1, StopReason::Exited);
+    let e = c.error.expect("error");
+    assert_eq!(e.kind, ErrorKind::WorkerExit);
+    assert!(
+        e.message.contains("authentication required"),
+        "{}",
+        e.message
+    );
+    // Exit 0 with the same output is still a worker error.
+    let c = classify(&d, EXIT_0, StopReason::Exited);
+    assert_eq!(c.error.expect("error").kind, ErrorKind::WorkerError);
+}
+
+#[test]
+fn opencode_read_only_ok() {
+    let (events, d) = decode(
+        OpencodeDecoder::default(),
+        &fixture("opencode/read_only_ok.jsonl"),
+    );
+    assert_eq!(d.session_id.as_deref(), Some("ses_0001"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "read"))
+    );
+    assert_eq!(d.usage.input_tokens, Some(9120));
+    assert_eq!(d.usage.output_tokens, Some(100));
+    assert_eq!(d.usage.cache_read_tokens, Some(9000));
+    assert_eq!(d.usage.cache_write_tokens, Some(9000));
+    assert_eq!(d.usage.cost_source, CostSource::Reported);
+    assert!((d.usage.cost_usd.unwrap_or(0.0) - 0.003).abs() < 1e-9);
+    let c = classify(&d, EXIT_0, StopReason::Exited);
+    assert!(c.error.is_none(), "{:?}", c.error);
+    assert_eq!(c.summary_source, SummarySource::Block);
+}
+
+#[test]
+fn omp_read_only_ok_and_error() {
+    let (events, d) = decode(OmpDecoder::default(), &fixture("omp/read_only_ok.jsonl"));
+    assert_eq!(d.model.as_deref(), Some("gpt-example"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "read"))
+    );
+    assert_eq!(d.usage.input_tokens, Some(4000));
+    assert_eq!(d.usage.cost_usd, Some(0.0048));
+    let c = classify(&d, EXIT_0, StopReason::Exited);
+    assert!(c.error.is_none(), "{:?}", c.error);
+    assert!(c.summary.contains("login()"));
+
+    let (_, d) = decode(OmpDecoder::default(), &fixture("omp/prompt_error.jsonl"));
+    let c = classify(&d, EXIT_0, StopReason::Exited);
+    let e = c.error.expect("error");
+    assert_eq!(e.kind, ErrorKind::WorkerError);
+    assert!(e.message.contains("401"), "{}", e.message);
 }

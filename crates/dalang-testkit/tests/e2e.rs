@@ -588,3 +588,181 @@ fn files_changed_during_a_read_only_task_give_a_warning() {
         "{warnings:?}"
     );
 }
+
+/// Sets one extra key in a fake CLI's config.
+fn configure(env: &Env, name: &str, key: &str, value: Value) {
+    let cfg = env.bin.path().join(format!("{name}.fake.json"));
+    let mut v = read_json(&cfg);
+    v[key] = value;
+    std::fs::write(&cfg, v.to_string()).expect("write config");
+}
+
+#[test]
+fn experimental_adapters_are_off_by_default() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "k");
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let r = env.run(
+        &[
+            "--cli",
+            "opencode",
+            "--model",
+            "anthropic/x",
+            "--json",
+            "Review",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 4, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "adapter_disabled");
+    assert!(
+        !env.bin.path().join("opencode.record.json").exists(),
+        "the CLI must not start"
+    );
+}
+
+#[test]
+fn antigravity_runs_only_with_its_own_login() {
+    let mut env = Env::new();
+    env.set("GEMINI_API_KEY", "must-not-pass")
+        .set("ANTHROPIC_API_KEY", "must-not-pass");
+    env.install("agy", Some("agy/read_only_ok.jsonl"), 0, false);
+
+    let denied = env.run(&["--cli", "agy", "--experimental", "--json", "Review"], "");
+    assert_eq!(denied.code, 3, "{denied:?}");
+    assert_eq!(denied.json()["error"]["kind"], "tos_denied");
+
+    let r = env.run(
+        &[
+            "--cli",
+            "agy",
+            "--experimental",
+            "--auth",
+            "subscription",
+            "--json",
+            "Review the auth module",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.json()["auth_mode"], "subscription");
+    assert_eq!(r.json()["session_id"], "conv-0001");
+    let rec = env.record("agy");
+    assert!(args(&rec).contains(&"--sandbox".to_string()));
+    assert!(
+        !names(&rec).iter().any(|n| n.ends_with("_API_KEY")),
+        "{rec}"
+    );
+    let stdin = rec["stdin"].as_str().expect("stdin");
+    let event: Value = serde_json::from_str(stdin.trim()).expect("one json line");
+    assert_eq!(event["event"], "user");
+    assert!(
+        event["message"]["content"]
+            .as_str()
+            .is_some_and(|c| c.contains("Review the auth module"))
+    );
+}
+
+#[test]
+fn antigravity_subscription_is_off_in_ci() {
+    let mut env = Env::new();
+    env.set("CI", "true").set("DALANG_EXPERIMENTAL", "agy");
+    env.install("agy", Some("agy/read_only_ok.jsonl"), 0, false);
+    let r = env.run(
+        &["--cli", "agy", "--auth", "subscription", "--json", "Review"],
+        "",
+    );
+    assert_eq!(r.code, 3, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "tos_denied");
+}
+
+#[test]
+fn opencode_runs_isolated_with_only_the_model_providers_key() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "opencode,omp")
+        .set("ANTHROPIC_API_KEY", "sk-ant")
+        .set("OPENAI_API_KEY", "sk-other");
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let r = env.run(
+        &[
+            "--cli",
+            "opencode",
+            "--model",
+            "anthropic/claude-x",
+            "--json",
+            "Review",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.json()["usage"]["cost_source"], "reported");
+    let rec = env.record("opencode");
+    let n = names(&rec);
+    assert!(n.contains(&"ANTHROPIC_API_KEY".to_string()));
+    assert!(!n.contains(&"OPENAI_API_KEY".to_string()));
+    assert!(n.contains(&"OPENCODE_DB".to_string()));
+    assert!(n.contains(&"OPENCODE_CONFIG_DIR".to_string()));
+    assert!(args(&rec).contains(&"plan".to_string()));
+    assert!(!args(&rec).contains(&"--auto".to_string()));
+    assert!(rec["stdin"].as_str().is_some_and(|s| s.contains("Review")));
+    assert!(!args(&rec).iter().any(|a| a.contains("Review")));
+    assert!(env.data.path().join("isolated/opencode/config").is_dir());
+}
+
+#[test]
+fn opencode_needs_a_provider_model() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "all");
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--cli", "opencode", "--json", "Review"], "");
+    assert_eq!(r.code, 2, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "usage");
+}
+
+#[test]
+fn omp_keeps_stdin_open_until_its_prompt_result() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "omp")
+        .set("OPENAI_API_KEY", "sk-openai")
+        .set("ANTHROPIC_OAUTH_TOKEN", "never");
+    env.install("omp", Some("omp/read_only_ok.jsonl"), 0, false);
+    configure(&env, "omp", "stdin_mode", Value::from("first_line"));
+    let r = env.run(
+        &[
+            "--cli",
+            "omp",
+            "--model",
+            "openai/gpt-x",
+            "--idle-timeout",
+            "10",
+            "--json",
+            "Review",
+        ],
+        "",
+    );
+    // The fake exits only after stdin closes, so a hang here would be timeout_idle.
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.json()["model"], "openai/gpt-x");
+    let rec = env.record("omp");
+    let line: Value =
+        serde_json::from_str(rec["stdin"].as_str().expect("stdin").trim()).expect("prompt command");
+    assert_eq!(line["type"], "prompt");
+    let n = names(&rec);
+    assert!(n.contains(&"PI_CODING_AGENT_DIR".to_string()));
+    assert!(!n.contains(&"ANTHROPIC_OAUTH_TOKEN".to_string()));
+}
+
+#[test]
+fn omp_prompt_error_is_a_worker_error() {
+    let mut env = Env::new();
+    env.set("DALANG_EXPERIMENTAL", "omp")
+        .set("ANTHROPIC_API_KEY", "sk-bad");
+    env.install("omp", Some("omp/prompt_error.jsonl"), 0, false);
+    configure(&env, "omp", "stdin_mode", Value::from("first_line"));
+    let r = env.run(
+        &["--cli", "omp", "--model", "anthropic/x", "--json", "Review"],
+        "",
+    );
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "worker_error");
+}

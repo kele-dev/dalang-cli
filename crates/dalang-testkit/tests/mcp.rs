@@ -369,3 +369,62 @@ async fn shutdown_cancels_running_tasks() {
     let v = structured(&call(&client, "dalang_result", json!({ "task_id": id })).await);
     assert_eq!(v["status"], "cancelled", "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_cli_does_a_review_through_mcp() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    env.install("agy", Some("agy/read_only_ok.jsonl"), 0, false);
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    env.install("omp", Some("omp/read_only_ok.jsonl"), 0, false);
+    let cfg = env.bin.path().join("omp.fake.json");
+    let mut v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&cfg).expect("read")).expect("json");
+    v["stdin_mode"] = Value::from("first_line");
+    std::fs::write(&cfg, v.to_string()).expect("write");
+
+    let (_server, client) = env
+        .connect(&[
+            ("DALANG_EXPERIMENTAL", "all"),
+            ("OPENAI_API_KEY", "sk-openai"),
+        ])
+        .await;
+    let cases = [
+        json!({ "worker": "claude" }),
+        json!({ "worker": "codex" }),
+        json!({ "worker": "agy", "auth": "subscription" }),
+        json!({ "worker": "opencode", "model": "anthropic/claude-x" }),
+        json!({ "worker": "omp", "model": "openai/gpt-x", "idle_timeout_secs": 10 }),
+    ];
+    for case in cases {
+        let mut args = case.clone();
+        args["goal"] = Value::from("Review the auth module");
+        args["kind"] = Value::from("review");
+        let v = structured(&call(&client, "dalang_delegate", args).await);
+        assert_eq!(v["status"], "ok", "{case}: {v}");
+        assert!(
+            v["result"]["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains("login()")),
+            "{case}: {v}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn experimental_workers_stay_off_without_the_variable() {
+    let env = Env::new();
+    env.install("opencode", Some("opencode/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let v = structured(
+        &call(
+            &client,
+            "dalang_delegate",
+            json!({ "goal": "Review", "kind": "review", "worker": "opencode", "model": "anthropic/x" }),
+        )
+        .await,
+    );
+    assert_eq!(v["status"], "unavailable", "{v}");
+    assert_eq!(v["result"]["error"]["kind"], "adapter_disabled");
+}
