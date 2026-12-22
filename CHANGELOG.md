@@ -5,12 +5,25 @@
 ### Added
 
 - The first build of the desktop app, **Mandor** (`mandor-dev.exe`, crate `mandor-dev` in
-  `app/`): a Tauri 2 window with a Svelte 5 + TypeScript interface, a sidebar (Percakapan,
-  Pekerja, Pengaturan) and a status line. The Pekerja page shows which worker CLIs are on
-  PATH and which login modes the ToS table allows, from the same check as
-  `mandor workers`. A tray icon opens the window or quits, and starting Mandor a second time
-  shows the running window. Windows gets a per-user NSIS setup program (no admin rights,
-  not code-signed yet); CI builds it on every pull request.
+  `app/`): a Tauri 2 window with a Svelte 5 + TypeScript interface, a sidebar and a status
+  line. A tray icon opens the window, shows how many tasks run, pauses the queue and quits,
+  and starting Mandor a second time shows the running window. Windows gets a per-user NSIS
+  setup program (no admin rights, not code-signed yet); CI builds it on every pull request.
+- First-run check in the app: worker CLIs on PATH with their versions, whether a saved CLI
+  login file exists (by path only, never opened), and every login mode marked allowed or
+  refused by the ToS table, explained in Indonesian.
+- Tim (teams): a main agent and up to three helper agents with a CLI, login mode, model and
+  role, with templates. `mandor-core::team` checks a Tim against the ToS table when it is
+  put together (Claude subscription only as the main agent, one Codex subscription per Tim,
+  OpenCode and omp by API key only, Antigravity by its own login only, no subscription when
+  the table is old or `CI` is set). Read-only roles only (Peneliti, Reviewer) until v0.3.
+- Project folders that remember their last Tim, kept with the Tim in `app.json` in the data
+  folder.
+- The conversation window: `@role` sends a read-only task to a helper, live folded steps,
+  a worker panel, a per-agent queue, Esc to cancel, `/` commands, history per folder.
+- API keys in Windows Credential Manager; an environment variable still wins.
+- `Runner::execute_observed` streams each worker event to a callback, and tasks started
+  from the app are recorded with origin `app` in `state.db`.
 
 ### Changed
 

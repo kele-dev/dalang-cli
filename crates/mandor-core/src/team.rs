@@ -1,0 +1,770 @@
+//! A Tim (team): one main agent and up to three helper agents, each with a CLI, a login
+//! mode, a model and (for helpers) a role. The desktop app keeps one Tim per project
+//! folder.
+//!
+//! The ToS table is checked here, when the Tim is put together, so a refused combination
+//! never reaches a running task. The checks only add to [`crate::policy`]; they never
+//! loosen it, and the runner checks the policy again when a task starts.
+//!
+//! The messages are in Indonesian because they are shown in the app's window.
+
+use serde::{Deserialize, Serialize};
+
+use crate::policy::{self, DenyReason, PolicyCtx};
+use crate::spec::{AuthMode, CliId, TaskKind, validate_model};
+
+pub const TEAM_SCHEMA: &str = "mandor.team/v0";
+
+/// A Tim has at most this many helper agents (agen 2, 3 and 4).
+pub const MAX_HELPERS: usize = 3;
+
+/// What a helper agent does. A role decides the task kind and whether it may write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Peneliti: research and explore, read only.
+    Researcher,
+    /// Reviewer: review, read only.
+    Reviewer,
+    /// Penguji: runs tests in its own worktree (v0.3).
+    Tester,
+    /// Penulis kode: edits code in a worktree with a path scope (v0.3).
+    Coder,
+}
+
+impl Role {
+    pub const ALL: [Role; 4] = [Role::Researcher, Role::Reviewer, Role::Tester, Role::Coder];
+
+    /// The name shown in the window.
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Researcher => "Peneliti",
+            Role::Reviewer => "Reviewer",
+            Role::Tester => "Penguji",
+            Role::Coder => "Penulis kode",
+        }
+    }
+
+    /// The word after `@` in the prompt box.
+    pub fn mention(self) -> &'static str {
+        match self {
+            Role::Researcher => "peneliti",
+            Role::Reviewer => "reviewer",
+            Role::Tester => "penguji",
+            Role::Coder => "penulis",
+        }
+    }
+
+    pub fn task_kind(self) -> TaskKind {
+        match self {
+            Role::Researcher => TaskKind::Research,
+            Role::Reviewer => TaskKind::Review,
+            Role::Tester => TaskKind::Test,
+            Role::Coder => TaskKind::Edit,
+        }
+    }
+
+    /// True for roles that change files; they come with "Tulis aman" in v0.3.
+    pub fn writes(self) -> bool {
+        !self.task_kind().is_read_only()
+    }
+
+    /// The version in which the role can be used.
+    pub fn since(self) -> &'static str {
+        if self.writes() { "v0.3" } else { "v0.2" }
+    }
+
+    /// Whether this build can run the role.
+    pub fn available(self) -> bool {
+        !self.writes()
+    }
+}
+
+/// One agent: which CLI, how it logs in, and which model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSpec {
+    pub cli: CliId,
+    pub auth: AuthMode,
+    /// Passed to the CLI; `None` uses the CLI's own default.
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// A helper agent (agen 2, 3 or 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Helper {
+    pub role: Role,
+    #[serde(flatten)]
+    pub agent: AgentSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub schema: String,
+    /// Stable id, used by project folders to remember their Tim.
+    pub id: String,
+    pub name: String,
+    pub main: AgentSpec,
+    #[serde(default)]
+    pub helpers: Vec<Helper>,
+}
+
+/// Which agent of a Tim an issue is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "index", rename_all = "snake_case")]
+pub enum Slot {
+    Team,
+    Main,
+    /// Index into [`Team::helpers`].
+    Helper(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// The Tim cannot be saved like this.
+    Error,
+    /// Allowed, with a condition the user should know about.
+    Note,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamIssue {
+    pub slot: Slot,
+    pub severity: Severity,
+    pub message: String,
+    /// What Mandor suggests instead, for errors.
+    pub suggestion: Option<String>,
+}
+
+impl TeamIssue {
+    fn error(slot: Slot, message: impl Into<String>, suggestion: impl Into<String>) -> Self {
+        Self {
+            slot,
+            severity: Severity::Error,
+            message: message.into(),
+            suggestion: Some(suggestion.into()),
+        }
+    }
+
+    fn note(slot: Slot, message: impl Into<String>) -> Self {
+        Self {
+            slot,
+            severity: Severity::Note,
+            message: message.into(),
+            suggestion: None,
+        }
+    }
+}
+
+/// True when no issue is an error.
+pub fn is_valid(issues: &[TeamIssue]) -> bool {
+    issues.iter().all(|i| i.severity != Severity::Error)
+}
+
+/// Checks a Tim against the ToS table and the limits of this version.
+pub fn check_team(team: &Team, ctx: PolicyCtx) -> Vec<TeamIssue> {
+    let mut issues = Vec::new();
+
+    if team.name.trim().is_empty() {
+        issues.push(TeamIssue::error(
+            Slot::Team,
+            "Tim belum punya nama",
+            "Beri nama, misalnya nama proyeknya",
+        ));
+    }
+    if team.helpers.is_empty() {
+        issues.push(TeamIssue::error(
+            Slot::Team,
+            "Tim belum punya agen pembantu",
+            "Tambah minimal satu agen dengan peran Peneliti atau Reviewer",
+        ));
+    }
+    if team.helpers.len() > MAX_HELPERS {
+        issues.push(TeamIssue::error(
+            Slot::Team,
+            format!("Tim punya {} agen pembantu", team.helpers.len()),
+            format!("Maksimal {MAX_HELPERS} agen pembantu (agen 2, 3 dan 4)"),
+        ));
+    }
+
+    check_main(&team.main, ctx, &mut issues);
+    let main_is_claude_sub =
+        team.main.cli == CliId::Claude && team.main.auth == AuthMode::Subscription;
+    for (i, helper) in team.helpers.iter().enumerate() {
+        check_helper(i, helper, main_is_claude_sub, ctx, &mut issues);
+    }
+
+    // One Codex subscription per Tim, the main agent included: one auth.json must not
+    // serve two jobs at once.
+    let codex_subs: Vec<Slot> = std::iter::once((Slot::Main, &team.main))
+        .chain(
+            team.helpers
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (Slot::Helper(i), &h.agent)),
+        )
+        .filter(|(_, a)| a.cli == CliId::Codex && a.auth == AuthMode::Subscription)
+        .map(|(slot, _)| slot)
+        .collect();
+    for slot in codex_subs.iter().skip(1) {
+        issues.push(TeamIssue::error(
+            *slot,
+            "Dua agen Codex langganan dalam satu Tim",
+            "Pakai API key untuk salah satunya; langganan Codex hanya boleh satu tugas sekaligus",
+        ));
+    }
+
+    issues
+}
+
+fn check_main(main: &AgentSpec, ctx: PolicyCtx, issues: &mut Vec<TeamIssue>) {
+    let slot = Slot::Main;
+    if !matches!(main.cli, CliId::Claude | CliId::Codex) {
+        issues.push(TeamIssue::error(
+            slot,
+            format!("{} belum bisa menjadi agen utama", main.cli.display_name()),
+            "Pilih Claude Code atau Codex sebagai agen utama; CLI lain bisa jadi agen pembantu",
+        ));
+        return;
+    }
+    check_model(slot, main, issues);
+
+    match (main.cli, main.auth) {
+        // Path 1: the user's own interactive Claude Code session. Mandor never types into
+        // it and never runs claude -p with the subscription, so the worker policy (which
+        // denies a Claude subscription worker) does not apply to this slot.
+        (CliId::Claude, AuthMode::Subscription) => {
+            if let Err(reason) = subscription_freshness(ctx) {
+                issues.push(deny_issue(slot, main.cli, reason));
+                return;
+            }
+            issues.push(TeamIssue::note(
+                slot,
+                "Kamu mengetik sendiri di panel Claude Code asli (layar kerja datang di v0.4). \
+                 Mandor tidak pernah mengetik ke sesi itu, jadi kotak perintah Mandor tidak \
+                 bisa dipakai untuk agen ini",
+            ));
+        }
+        (cli, auth) => match policy::decide(cli, auth, ctx) {
+            Err(reason) => issues.push(deny_issue(slot, cli, reason)),
+            Ok(_) if auth == AuthMode::Subscription => issues.push(TeamIssue::note(
+                slot,
+                "Opt-in, untuk pemakaian pribadi. Agen utama memakai satu-satunya slot \
+                 Codex langganan",
+            )),
+            Ok(_) => {}
+        },
+    }
+}
+
+fn check_helper(
+    index: usize,
+    helper: &Helper,
+    main_is_claude_sub: bool,
+    ctx: PolicyCtx,
+    issues: &mut Vec<TeamIssue>,
+) {
+    let slot = Slot::Helper(index);
+    let agent = &helper.agent;
+
+    if !helper.role.available() {
+        issues.push(TeamIssue::error(
+            slot,
+            format!(
+                "Peran {} bisa dipakai mulai {} (Tulis aman)",
+                helper.role.label(),
+                helper.role.since()
+            ),
+            "Pilih Peneliti atau Reviewer untuk sekarang",
+        ));
+    }
+    check_model(slot, agent, issues);
+
+    if agent.cli == CliId::Claude && agent.auth == AuthMode::Subscription {
+        let suggestion = if main_is_claude_sub {
+            "Pakai API key. Karena agen utamanya Claude Code langganan, peran ini juga bisa \
+             dijalankan sebagai subagen bawaan Claude Code di sesimu sendiri"
+        } else {
+            "Pakai API key"
+        };
+        issues.push(TeamIssue::error(
+            slot,
+            "Claude langganan tidak boleh dijalankan Mandor sebagai agen pembantu",
+            suggestion,
+        ));
+        return;
+    }
+
+    match policy::decide(agent.cli, agent.auth, ctx) {
+        Err(reason) => issues.push(deny_issue(slot, agent.cli, reason)),
+        Ok(decision) if agent.auth == AuthMode::Subscription => {
+            issues.push(TeamIssue::note(
+                slot,
+                format!(
+                    "Opt-in, untuk pemakaian pribadi di komputermu, maksimal {} tugas sekaligus. \
+                     Memakai login CLI itu sendiri, yang tidak pernah dibaca Mandor",
+                    decision.max_concurrent.unwrap_or(1)
+                ),
+            ));
+        }
+        Ok(_) => {}
+    }
+}
+
+fn check_model(slot: Slot, agent: &AgentSpec, issues: &mut Vec<TeamIssue>) {
+    match agent.model.as_deref().map(str::trim) {
+        Some(m) if !m.is_empty() => {
+            if let Err(e) = validate_model(m) {
+                issues.push(TeamIssue::error(
+                    slot,
+                    format!("Nama model tidak valid: {}", e.message),
+                    "Tulis nama model saja, tanpa spasi atau tanda kutip",
+                ));
+            } else if matches!(agent.cli, CliId::Opencode | CliId::Omp) && !m.contains('/') {
+                issues.push(provider_model_issue(slot, agent.cli));
+            }
+        }
+        _ => {
+            if matches!(agent.cli, CliId::Opencode | CliId::Omp) {
+                issues.push(provider_model_issue(slot, agent.cli));
+            }
+        }
+    }
+}
+
+fn provider_model_issue(slot: Slot, cli: CliId) -> TeamIssue {
+    TeamIssue::error(
+        slot,
+        format!(
+            "{} butuh model dalam bentuk provider/model",
+            cli.display_name()
+        ),
+        "Misalnya anthropic/claude-sonnet atau openai/gpt, supaya Mandor tahu API key mana yang dipakai",
+    )
+}
+
+/// The age and CI rules of the table, for the main Claude subscription slot.
+fn subscription_freshness(ctx: PolicyCtx) -> Result<(), DenyReason> {
+    // Codex is opt-in, so deciding for it applies only the age and CI rules.
+    match policy::decide(CliId::Codex, AuthMode::Subscription, ctx) {
+        Err(r @ (DenyReason::TableTooOld { .. } | DenyReason::InCi)) => Err(r),
+        _ => Ok(()),
+    }
+}
+
+fn deny_issue(slot: Slot, cli: CliId, reason: DenyReason) -> TeamIssue {
+    let name = cli.display_name();
+    match reason {
+        DenyReason::NoApiKeyLogin => TeamIssue::error(
+            slot,
+            format!("{name} tidak punya login API key"),
+            format!(
+                "{name} hanya memakai login bawaannya. Pilih mode langganan (opt-in), atau pilih CLI lain"
+            ),
+        ),
+        DenyReason::SubscriptionDenied => TeamIssue::error(
+            slot,
+            format!("{name} dengan langganan tidak boleh dijalankan Mandor"),
+            "Pakai API key",
+        ),
+        DenyReason::TableTooOld { age_days } => TeamIssue::error(
+            slot,
+            format!(
+                "Tabel ToS terakhir dicek {age_days} hari lalu, lebih dari {} hari, jadi mode langganan mati",
+                policy::POLICY_MAX_AGE_DAYS
+            ),
+            "Update Mandor",
+        ),
+        DenyReason::InCi => TeamIssue::error(
+            slot,
+            "Mode langganan mati karena variabel CI menyala",
+            "Pakai API key, atau jalankan Mandor di luar CI",
+        ),
+    }
+}
+
+/// A ready-made Tim.
+#[derive(Debug, Clone, Serialize)]
+pub struct Template {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub team: Team,
+}
+
+fn agent(cli: CliId, auth: AuthMode) -> AgentSpec {
+    AgentSpec {
+        cli,
+        auth,
+        model: None,
+    }
+}
+
+fn helper(role: Role, cli: CliId, auth: AuthMode) -> Helper {
+    Helper {
+        role,
+        agent: agent(cli, auth),
+    }
+}
+
+fn team(name: &str, main: AgentSpec, helpers: Vec<Helper>) -> Team {
+    Team {
+        schema: TEAM_SCHEMA.into(),
+        id: String::new(),
+        name: name.into(),
+        main,
+        helpers,
+    }
+}
+
+/// Templates for the Tim editor. They use read-only roles only; the tester and coder
+/// roles join the templates in v0.3.
+pub fn templates() -> Vec<Template> {
+    use AuthMode::{ApiKey, Subscription};
+    use CliId::{Claude, Codex};
+    vec![
+        Template {
+            id: "claude-codex",
+            name: "Claude utama + Codex reviewer",
+            description: "Kamu memakai Claude Code dengan langgananmu sendiri; Codex (API key) mereview",
+            team: team(
+                "Claude + Codex",
+                agent(Claude, Subscription),
+                vec![helper(Role::Reviewer, Codex, ApiKey)],
+            ),
+        },
+        Template {
+            id: "claude-codex-claude",
+            name: "Claude utama + Codex reviewer + Claude peneliti",
+            description: "Codex (API key) mereview, Claude Code (API key) menelusuri kode dan dokumen",
+            team: team(
+                "Claude + Codex + peneliti",
+                agent(Claude, Subscription),
+                vec![
+                    helper(Role::Reviewer, Codex, ApiKey),
+                    helper(Role::Researcher, Claude, ApiKey),
+                ],
+            ),
+        },
+        Template {
+            id: "codex-claude",
+            name: "Codex utama + Claude reviewer",
+            description: "Kamu memakai Codex dengan langganan ChatGPT; Claude Code (API key) mereview",
+            team: team(
+                "Codex + Claude",
+                agent(Codex, Subscription),
+                vec![helper(Role::Reviewer, Claude, ApiKey)],
+            ),
+        },
+        Template {
+            id: "api-only",
+            name: "Semua API key",
+            description: "Semua agen dibayar per pemakaian lewat API key",
+            team: team(
+                "API key",
+                agent(Claude, ApiKey),
+                vec![
+                    helper(Role::Reviewer, Codex, ApiKey),
+                    helper(Role::Researcher, Claude, ApiKey),
+                ],
+            ),
+        },
+    ]
+}
+
+/// What `@name` in the prompt box points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Main,
+    Helper(usize),
+}
+
+/// The `@` names of a Tim's helpers: the role (`reviewer`), with a number when two
+/// helpers share a role (`reviewer`, `reviewer2`).
+pub fn helper_mentions(team: &Team) -> Vec<String> {
+    let mut out = Vec::with_capacity(team.helpers.len());
+    for (i, h) in team.helpers.iter().enumerate() {
+        let before = team.helpers[..i]
+            .iter()
+            .filter(|o| o.role == h.role)
+            .count();
+        if before == 0 {
+            out.push(h.role.mention().to_string());
+        } else {
+            out.push(format!("{}{}", h.role.mention(), before + 1));
+        }
+    }
+    out
+}
+
+/// Resolves `@name`: a helper's mention, `utama`, or a CLI id (`codex`, `claude`) when
+/// exactly one helper uses that CLI. Case does not matter.
+pub fn resolve_mention(team: &Team, name: &str) -> Option<Target> {
+    let name = name.trim().trim_start_matches('@').to_ascii_lowercase();
+    if name == "utama" {
+        return Some(Target::Main);
+    }
+    let mentions = helper_mentions(team);
+    if let Some(i) = mentions.iter().position(|m| *m == name) {
+        return Some(Target::Helper(i));
+    }
+    let by_cli: Vec<usize> = team
+        .helpers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.agent.cli.as_str() == name)
+        .map(|(i, _)| i)
+        .collect();
+    match by_cli.as_slice() {
+        [only] => Some(Target::Helper(*only)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::date::Ymd;
+    use crate::policy::POLICY_CHECKED_ON;
+
+    fn ctx() -> PolicyCtx {
+        PolicyCtx {
+            today: POLICY_CHECKED_ON,
+            in_ci: false,
+        }
+    }
+
+    fn errors(team: &Team) -> Vec<(Slot, String)> {
+        check_team(team, ctx())
+            .into_iter()
+            .filter(|i| i.severity == Severity::Error)
+            .map(|i| (i.slot, i.message))
+            .collect()
+    }
+
+    #[test]
+    fn every_template_is_valid() {
+        for t in templates() {
+            let issues = check_team(&t.team, ctx());
+            assert!(is_valid(&issues), "{}: {issues:?}", t.id);
+            assert!(
+                t.team.helpers.iter().all(|h| h.role.available()),
+                "{}",
+                t.id
+            );
+        }
+    }
+
+    #[test]
+    fn claude_subscription_main_is_allowed_with_a_note() {
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::Subscription),
+            vec![helper(Role::Reviewer, CliId::Codex, AuthMode::ApiKey)],
+        );
+        let issues = check_team(&t, ctx());
+        assert!(is_valid(&issues));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.slot == Slot::Main && i.message.contains("panel Claude Code asli"))
+        );
+    }
+
+    #[test]
+    fn claude_subscription_helper_is_refused() {
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::Subscription),
+            vec![helper(
+                Role::Reviewer,
+                CliId::Claude,
+                AuthMode::Subscription,
+            )],
+        );
+        let issues = check_team(&t, ctx());
+        let e = issues
+            .iter()
+            .find(|i| i.slot == Slot::Helper(0) && i.severity == Severity::Error)
+            .expect("refused");
+        assert!(
+            e.suggestion
+                .as_deref()
+                .unwrap_or("")
+                .contains("subagen bawaan")
+        );
+
+        // With another main agent, the suggestion is just the API key.
+        let t = team(
+            "x",
+            agent(CliId::Codex, AuthMode::ApiKey),
+            vec![helper(
+                Role::Reviewer,
+                CliId::Claude,
+                AuthMode::Subscription,
+            )],
+        );
+        let issues = check_team(&t, ctx());
+        let e = issues
+            .iter()
+            .find(|i| i.slot == Slot::Helper(0))
+            .expect("refused");
+        assert_eq!(e.suggestion.as_deref(), Some("Pakai API key"));
+    }
+
+    #[test]
+    fn two_codex_subscriptions_are_refused() {
+        let t = team(
+            "x",
+            agent(CliId::Codex, AuthMode::Subscription),
+            vec![helper(Role::Reviewer, CliId::Codex, AuthMode::Subscription)],
+        );
+        assert_eq!(
+            errors(&t),
+            vec![(
+                Slot::Helper(0),
+                "Dua agen Codex langganan dalam satu Tim".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn opencode_and_omp_subscriptions_and_agy_api_key_are_refused() {
+        for (cli, auth) in [
+            (CliId::Opencode, AuthMode::Subscription),
+            (CliId::Omp, AuthMode::Subscription),
+            (CliId::Agy, AuthMode::ApiKey),
+        ] {
+            let mut h = helper(Role::Researcher, cli, auth);
+            h.agent.model = Some("openai/gpt".into());
+            let t = team("x", agent(CliId::Claude, AuthMode::ApiKey), vec![h]);
+            let errs = errors(&t);
+            assert_eq!(errs.len(), 1, "{cli} {auth:?}: {errs:?}");
+            assert_eq!(errs[0].0, Slot::Helper(0));
+        }
+        // agy with its own (subscription) login is an opt-in.
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::ApiKey),
+            vec![helper(Role::Researcher, CliId::Agy, AuthMode::Subscription)],
+        );
+        assert!(errors(&t).is_empty());
+    }
+
+    #[test]
+    fn subscriptions_turn_off_when_the_table_is_old_or_in_ci() {
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::Subscription),
+            vec![helper(Role::Reviewer, CliId::Codex, AuthMode::Subscription)],
+        );
+        let old = PolicyCtx {
+            today: Ymd::new(2027, 6, 1),
+            in_ci: false,
+        };
+        let issues = check_team(&t, old);
+        let errs: Vec<_> = issues
+            .iter()
+            .filter(|i| i.severity == Severity::Error)
+            .collect();
+        assert_eq!(errs.len(), 2, "{errs:?}");
+        assert!(
+            errs.iter()
+                .all(|e| e.suggestion.as_deref() == Some("Update Mandor"))
+        );
+
+        let ci = PolicyCtx {
+            in_ci: true,
+            ..ctx()
+        };
+        assert_eq!(
+            check_team(&t, ci)
+                .iter()
+                .filter(|i| i.severity == Severity::Error)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn write_roles_wait_for_v0_3() {
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::ApiKey),
+            vec![
+                helper(Role::Tester, CliId::Codex, AuthMode::ApiKey),
+                helper(Role::Coder, CliId::Codex, AuthMode::ApiKey),
+            ],
+        );
+        let errs = errors(&t);
+        assert_eq!(errs.len(), 2);
+        assert!(errs[0].1.contains("v0.3"));
+    }
+
+    #[test]
+    fn limits_on_the_team_itself() {
+        let mut t = team("  ", agent(CliId::Agy, AuthMode::Subscription), vec![]);
+        let errs = errors(&t);
+        assert!(
+            errs.iter()
+                .any(|(s, m)| *s == Slot::Team && m.contains("nama"))
+        );
+        assert!(
+            errs.iter()
+                .any(|(s, m)| *s == Slot::Team && m.contains("pembantu"))
+        );
+        assert!(errs.iter().any(|(s, _)| *s == Slot::Main));
+
+        t.name = "x".into();
+        t.main = agent(CliId::Codex, AuthMode::ApiKey);
+        t.helpers = vec![helper(Role::Reviewer, CliId::Claude, AuthMode::ApiKey); 4];
+        assert!(
+            errors(&t)
+                .iter()
+                .any(|(s, m)| *s == Slot::Team && m.contains("4 agen"))
+        );
+    }
+
+    #[test]
+    fn provider_models_are_required_for_opencode_and_omp() {
+        let mut h = helper(Role::Researcher, CliId::Opencode, AuthMode::ApiKey);
+        let t = team("x", agent(CliId::Claude, AuthMode::ApiKey), vec![h.clone()]);
+        assert_eq!(errors(&t).len(), 1);
+        h.agent.model = Some("anthropic/claude-sonnet".into());
+        let t = team("x", agent(CliId::Claude, AuthMode::ApiKey), vec![h]);
+        assert!(errors(&t).is_empty());
+    }
+
+    #[test]
+    fn mentions_number_shared_roles_and_resolve_cli_names() {
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::Subscription),
+            vec![
+                helper(Role::Reviewer, CliId::Codex, AuthMode::ApiKey),
+                helper(Role::Reviewer, CliId::Claude, AuthMode::ApiKey),
+                helper(Role::Researcher, CliId::Claude, AuthMode::ApiKey),
+            ],
+        );
+        assert_eq!(helper_mentions(&t), ["reviewer", "reviewer2", "peneliti"]);
+        assert_eq!(resolve_mention(&t, "@Reviewer2"), Some(Target::Helper(1)));
+        assert_eq!(resolve_mention(&t, "codex"), Some(Target::Helper(0)));
+        // Two helpers use Claude Code, so @claude is ambiguous.
+        assert_eq!(resolve_mention(&t, "claude"), None);
+        assert_eq!(resolve_mention(&t, "utama"), Some(Target::Main));
+        assert_eq!(resolve_mention(&t, "penguji"), None);
+    }
+
+    #[test]
+    fn team_json_round_trips() {
+        let t = templates().remove(1).team;
+        let json = serde_json::to_string(&t).expect("json");
+        assert!(
+            json.contains(r#""role":"reviewer","cli":"codex","auth":"api_key""#),
+            "{json}"
+        );
+        let back: Team = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back, t);
+    }
+}

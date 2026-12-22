@@ -306,6 +306,17 @@ impl Runner {
     where
         C: Future<Output = ()>,
     {
+        self.execute_observed(task, cancel, |_| {}).await
+    }
+
+    /// Like [`Runner::execute`], and calls `on_event` with every normalized worker event
+    /// as it arrives, so a window can show the task live. The events are the same ones
+    /// written to `events.jsonl` (decoded) and folded into the result.
+    pub async fn execute_observed<C, E>(&self, task: Task, cancel: C, mut on_event: E) -> Finished
+    where
+        C: Future<Output = ()>,
+        E: FnMut(&mandor_core::AgentEvent) + Send,
+    {
         let task_id = task.spec.task_id.clone();
         if let Some(store) = &self.store {
             let id = task_id.clone();
@@ -324,7 +335,10 @@ impl Runner {
         let mut record = RunRecord::default();
         let outcome = match &task.prep_error {
             Some(e) => Err(e.clone()),
-            None => self.run_worker(&task, both, &mut record).await,
+            None => {
+                self.run_worker(&task, both, &mut record, &mut on_event)
+                    .await
+            }
         };
         let result = build_result(&task, outcome, task.clock.elapsed());
         if let Some(dir) = &task.run_dir {
@@ -359,12 +373,17 @@ impl Runner {
         }
     }
 
-    async fn run_worker<C: Future<Output = ()>>(
+    async fn run_worker<C, E>(
         &self,
         task: &Task,
         cancel: C,
         record: &mut RunRecord,
-    ) -> Result<RunOutput, MandorError> {
+        on_event: &mut E,
+    ) -> Result<RunOutput, MandorError>
+    where
+        C: Future<Output = ()>,
+        E: FnMut(&mandor_core::AgentEvent) + Send,
+    {
         let spec = &task.spec;
         let host = &self.host;
         if self.inside_worker() {
@@ -484,6 +503,7 @@ impl Runner {
             }
             for event in decoder.feed(line) {
                 decoded.apply(&event);
+                on_event(&event);
             }
             decoder.input_done()
         };

@@ -1,0 +1,261 @@
+//! The app's own file in Mandor's data folder, `app.json`: settings, the Tim list and
+//! the project folders with the Tim each one used last. Tim live here, not in the
+//! repository, so they are never committed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use mandor_core::CliId;
+use mandor_core::team::Team;
+use serde::{Deserialize, Serialize};
+
+pub(crate) const APP_FILE: &str = "app.json";
+pub(crate) const APP_SCHEMA: &str = "mandor.app/v0";
+
+/// Keep at most this many project folders in the list.
+const MAX_PROJECTS: usize = 30;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    /// The first-run screen was shown and closed.
+    pub first_run_done: bool,
+    /// Closing the window hides it to the tray even with no task running.
+    pub keep_in_tray: bool,
+    /// Experimental adapters the user turned on (agy, opencode, omp).
+    pub experimental: Vec<CliId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Project {
+    pub path: String,
+    /// The Tim this folder used last.
+    #[serde(default)]
+    pub team_id: Option<String>,
+    #[serde(default)]
+    pub last_opened_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AppConfig {
+    pub schema: String,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub teams: Vec<Team>,
+    /// Most recently opened first.
+    #[serde(default)]
+    pub projects: Vec<Project>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema: APP_SCHEMA.into(),
+            settings: Settings::default(),
+            teams: vec![],
+            projects: vec![],
+        }
+    }
+}
+
+impl AppConfig {
+    /// Reads `app.json`. A missing file is a first run; a broken one is kept aside as
+    /// `app.json.broken` so the user's Tim are not silently lost.
+    pub fn load(data_dir: &Path) -> (Self, Option<String>) {
+        let path = data_dir.join(APP_FILE);
+        let text = match fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => {
+                return (
+                    Self::default(),
+                    Some(format!("{} tidak bisa dibaca: {e}", path.display())),
+                );
+            }
+        };
+        match serde_json::from_str::<AppConfig>(&text) {
+            Ok(c) => (c, None),
+            Err(e) => {
+                let aside = data_dir.join(format!("{APP_FILE}.broken"));
+                let _ = fs::rename(&path, &aside);
+                (
+                    Self::default(),
+                    Some(format!(
+                        "{} rusak ({e}) dan disimpan sebagai {}",
+                        path.display(),
+                        aside.display()
+                    )),
+                )
+            }
+        }
+    }
+
+    /// Writes `app.json` through a temporary file, so a crash never leaves half a file.
+    pub fn save(&self, data_dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
+        let path = data_dir.join(APP_FILE);
+        let tmp = data_dir.join(format!("{APP_FILE}.tmp"));
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(&tmp, text + "\n").map_err(|e| format!("{}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn team(&self, id: &str) -> Option<&Team> {
+        self.teams.iter().find(|t| t.id == id)
+    }
+
+    /// Adds or replaces a Tim by id.
+    pub fn upsert_team(&mut self, team: Team) {
+        match self.teams.iter_mut().find(|t| t.id == team.id) {
+            Some(slot) => *slot = team,
+            None => self.teams.push(team),
+        }
+    }
+
+    /// Removes a Tim; folders that used it forget it.
+    pub fn delete_team(&mut self, id: &str) {
+        self.teams.retain(|t| t.id != id);
+        for p in &mut self.projects {
+            if p.team_id.as_deref() == Some(id) {
+                p.team_id = None;
+            }
+        }
+    }
+
+    /// Moves a folder to the top of the list, adding it when new.
+    pub fn touch_project(&mut self, path: &str, now_unix: i64) -> &Project {
+        let mut project = match self.projects.iter().position(|p| same_path(&p.path, path)) {
+            Some(i) => self.projects.remove(i),
+            None => Project {
+                path: path.to_string(),
+                team_id: None,
+                last_opened_unix: now_unix,
+            },
+        };
+        project.last_opened_unix = now_unix;
+        self.projects.insert(0, project);
+        self.projects.truncate(MAX_PROJECTS);
+        &self.projects[0]
+    }
+
+    pub fn set_project_team(&mut self, path: &str, team_id: Option<String>) {
+        if let Some(p) = self.projects.iter_mut().find(|p| same_path(&p.path, path)) {
+            p.team_id = team_id;
+        }
+    }
+
+    pub fn forget_project(&mut self, path: &str) {
+        self.projects.retain(|p| !same_path(&p.path, path));
+    }
+}
+
+/// Windows paths compare without case.
+fn same_path(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// A new id for a Tim: time plus a little randomness, enough for one user's list.
+pub(crate) fn new_team_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(now);
+    format!("tim-{now:x}-{:08x}", h.finish() as u32)
+}
+
+/// Resolves a folder the user picked to its canonical form, so the same folder is one
+/// project however it was typed.
+pub(crate) fn canonical_folder(path: &str) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    let c = fs::canonicalize(p).map_err(|e| format!("{path}: {e}"))?;
+    if !c.is_dir() {
+        return Err(format!("{path} bukan folder"));
+    }
+    Ok(strip_verbatim(c))
+}
+
+/// `canonicalize` on Windows returns `\\?\C:\...`; the plain form is what users and
+/// worker CLIs expect.
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest.to_string());
+    }
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mandor_core::team::templates;
+
+    #[test]
+    fn saves_and_loads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut c, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert!(!c.settings.first_run_done);
+        let mut team = templates().remove(0).team;
+        team.id = new_team_id();
+        c.upsert_team(team.clone());
+        c.touch_project("/work/a", 1);
+        c.set_project_team("/work/a", Some(team.id.clone()));
+        c.settings.first_run_done = true;
+        c.save(dir.path()).expect("save");
+
+        let (back, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert_eq!(back, c);
+        assert_eq!(back.projects[0].team_id.as_deref(), Some(team.id.as_str()));
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_aside() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join(APP_FILE), "{not json").expect("write");
+        let (c, warn) = AppConfig::load(dir.path());
+        assert_eq!(c, AppConfig::default());
+        assert!(warn.is_some());
+        assert!(dir.path().join("app.json.broken").exists());
+    }
+
+    #[test]
+    fn projects_move_to_the_top_and_forget_deleted_teams() {
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        c.touch_project("/b", 2);
+        c.set_project_team("/a", Some("t1".into()));
+        c.touch_project("/a", 3);
+        assert_eq!(c.projects[0].path, "/a");
+        assert_eq!(c.projects[0].team_id.as_deref(), Some("t1"));
+        assert_eq!(c.projects.len(), 2);
+        c.delete_team("t1");
+        assert_eq!(c.projects[0].team_id, None);
+        c.forget_project("/b");
+        assert_eq!(c.projects.len(), 1);
+    }
+
+    #[test]
+    fn verbatim_prefixes_are_removed() {
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\C:\work")),
+            PathBuf::from(r"C:\work")
+        );
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\UNC\srv\share")),
+            PathBuf::from(r"\\srv\share")
+        );
+    }
+}
