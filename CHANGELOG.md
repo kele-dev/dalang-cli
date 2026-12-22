@@ -4,7 +4,36 @@
 
 ### Changed
 
-- The project is renamed from Dalang CLI to **Sasori CLI**. Everything that carried the old
+- The project is renamed to **Mandor Dev**. The app and the command are called Mandor and
+  `mandor`; the repository, packages and installers are called `mandor-dev`. Mandor
+  becomes a Windows desktop app in v0.2 (see the Roadmap in the README); the command and
+  the MCP server stay. Everything that said `sasori` (and before that `dalang`) now says
+  `mandor`:
+  - binary `sasori` -> `mandor`, crates `sasori-*` -> `mandor-*`, repository
+    `kele-dev/sasori-cli` -> `kele-dev/mandor-dev`, release archives
+    `sasori-cli-<target>` -> `mandor-cli-<target>`, MSI `mandor-cli`.
+  - MCP server name `sasori` -> `mandor`, tools `sasori_*` -> `mandor_*`
+    (`mandor_workers`, `mandor_delegate`, `mandor_result`, `mandor_cancel`).
+  - environment variables `SASORI_*` -> `MANDOR_*` (`MANDOR_DATA_DIR`,
+    `MANDOR_EXPERIMENTAL`, `MANDOR_DEPTH`, `MANDOR_LOG`, and the installer's
+    `MANDOR_VERSION`, `MANDOR_INSTALL_DIR`, `MANDOR_NO_MODIFY_PATH`). The old names are no
+    longer read.
+  - schema ids `sasori.*/v0` -> `mandor.*/v0`, and the worker's closing block
+    `<sasori-result>` -> `<mandor-result>`.
+  - The library crates are marked `publish = false`.
+- The data folder is now the `mandor` one. On the first run without `MANDOR_DATA_DIR`,
+  Mandor moves the Sasori data folder, or else the Dalang one, there, so your task history
+  stays. See "Moving from Dalang or Sasori" in the README.
+- The installer banner is a mandor (site foreman) in a hard hat instead of a scorpion. The
+  installers no longer talk about a private repository, and they say so when a release has
+  no `mandor` build (as with Dalang v0.1.0).
+
+The Windows MSI keeps the same upgrade code, so installing it removes an MSI install of
+Dalang CLI or Sasori CLI and its `PATH` entry.
+
+### Earlier in this cycle: Dalang CLI -> Sasori CLI (never released)
+
+- The project was renamed from Dalang CLI to **Sasori CLI**. Everything that carried the old
   name now says `sasori`:
   - binary `dalang` -> `sasori`, crates `dalang-*` -> `sasori-*`, repository
     `kele-dev/dalang-cli` -> `kele-dev/sasori-cli`, release archives

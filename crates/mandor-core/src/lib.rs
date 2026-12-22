@@ -1,0 +1,23 @@
+//! Core types for Mandor.
+//!
+//! This crate does no IO: it holds the task spec, the normalized worker events and
+//! result, the error kinds with their exit codes, the ToS policy table and the worker
+//! prompt template. Everything here can be tested without spawning a process.
+
+pub mod date;
+pub mod error;
+pub mod event;
+pub mod id;
+pub mod policy;
+pub mod prompt;
+pub mod result;
+pub mod spec;
+
+pub use date::Ymd;
+pub use error::{ErrorKind, MandorError};
+pub use event::{AgentEvent, CostSource, FileChangeKind, Usage};
+pub use policy::{PolicyCtx, PolicyDecision};
+pub use result::{ErrorInfo, ExitInfo, RunStatus, SummarySource, WorkerResult};
+pub use spec::{AuthMode, CliId, SPEC_SCHEMA, TaskKind, TaskSpec, Timeouts};
+pub mod outcome;
+pub use outcome::{Classified, Decoded, StopReason, classify};

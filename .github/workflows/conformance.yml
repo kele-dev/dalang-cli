@@ -4,7 +4,7 @@
 #
 # Needs repository secrets ANTHROPIC_API_KEY (Anthropic Console) and CODEX_API_KEY
 # (OpenAI). A job whose secret is missing is skipped. The keys are set only on the step
-# that runs sasori, never for the whole job.
+# that runs mandor, never for the whole job.
 name: Conformance (real CLIs)
 
 on:
@@ -54,23 +54,23 @@ jobs:
             npm install -g @openai/codex
             codex --version
           fi
-      - name: Build sasori
+      - name: Build mandor
         if: steps.key.outputs.present == 'true'
-        run: cargo build -p sasori-cli --locked
+        run: cargo build -p mandor-cli --locked
       - name: Run one read-only task
         if: steps.key.outputs.present == 'true'
         shell: bash
         env:
-          SASORI_DATA_DIR: ${{ runner.temp }}/sasori
+          MANDOR_DATA_DIR: ${{ runner.temp }}/mandor
           ANTHROPIC_API_KEY: ${{ matrix.cli == 'claude' && secrets.ANTHROPIC_API_KEY || '' }}
           CODEX_API_KEY: ${{ matrix.cli == 'codex' && secrets.CODEX_API_KEY || '' }}
         run: |
-          ./target/debug/sasori run --cli ${{ matrix.cli }} --kind explore --json \
+          ./target/debug/mandor run --cli ${{ matrix.cli }} --kind explore --json \
             "List the crates in this Cargo workspace and say in one sentence what each does."
       - name: Upload the run folder
         if: always() && steps.key.outputs.present == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: conformance-${{ matrix.cli }}-${{ matrix.os }}
-          path: ${{ runner.temp }}/sasori/runs
+          path: ${{ runner.temp }}/mandor/runs
           retention-days: 14

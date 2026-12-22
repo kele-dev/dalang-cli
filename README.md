@@ -1,129 +1,157 @@
-# Sasori CLI
+# Mandor Dev
 
-Sasori CLI (`sasori`) is a local orchestrator that lets any coding CLI hand tasks to other
-coding CLIs (Claude Code, Codex CLI, Antigravity CLI, OpenCode, omp) and pick the cheapest
-CLI and model that can do each task. It is one Rust binary with three entry points: the
-`sasori` command, an MCP server (`sasori mcp`, from v0.1) and thin per-CLI skills.
+**Mandor** (a *mandor* is a site foreman in Indonesian) lets one coding CLI hand tasks to
+other coding CLIs: Claude Code, Codex CLI, Antigravity CLI, OpenCode and omp. You, or your
+main CLI, give the orders; the other CLIs do the work, each within its provider's terms.
 
-**Rule number one: Sasori never breaks a provider's terms of service.** It never reads,
+Today Mandor is a command, `mandor`, with an MCP server (`mandor mcp`) that runs read-only
+tasks. Next it becomes a **Windows desktop app** (v0.2), with the same Rust core as its
+engine. The repository, packages and installers are called `mandor-dev`; the app and the
+command are called Mandor and `mandor`.
+
+**Rule number one: Mandor never breaks a provider's terms of service.** It never reads,
 copies, stores or proxies any CLI's credentials, and it only uses a subscription login
 where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
-Status: **v0.1.0**, the first release. Read-only tasks only; write tasks come in v0.2.
+## Status
+
+| | |
+| --- | --- |
+| Now | `mandor` command and MCP server, read-only tasks (explore, review, research), Windows, macOS and Linux |
+| Last release | v0.1.0, published under the earlier name Dalang CLI (`dalang`). No release carries the Mandor name yet |
+| Next | v0.2: the Windows desktop app. See [Roadmap](#roadmap) |
+
+This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
+released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
 
 ## Install
 
-One line, no Rust or build tools needed. The installer picks the build for your system,
-checks its SHA-256, puts `sasori` on your `PATH` and needs no admin rights.
+**Until the first Mandor release is out**, the one-line installers below find only the
+Dalang v0.1.0 release, which has no `mandor` build, so they stop with "has no mandor build".
+Build from source instead (Rust 1.89 or newer):
+
+```sh
+git clone https://github.com/kele-dev/mandor-dev
+cd mandor-dev
+cargo install --path crates/mandor-cli
+```
+
+On Windows, building from source also needs the Visual Studio C++ Build Tools. The desktop
+app (v0.2) will come with a normal installer, so you won't need Rust at all.
+
+Once a Mandor release is published: one line, no Rust or build tools needed. The installer
+picks the build for your system, checks its SHA-256, puts `mandor` on your `PATH` and needs
+no admin rights.
 
 ```sh
 # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/kele-dev/mandor-dev/main/install/install.sh | sh
 ```
 
 ```powershell
 # Windows, PowerShell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/kele-dev/mandor-dev/main/install/install.ps1 | iex"
 ```
 
 ```bat
 :: Windows, cmd
-curl.exe -fsSL https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.ps1 -o "%TEMP%\sasori-install.ps1" && powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\sasori-install.ps1"
+curl.exe -fsSL https://raw.githubusercontent.com/kele-dev/mandor-dev/main/install/install.ps1 -o "%TEMP%\mandor-install.ps1" && powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\mandor-install.ps1"
 ```
 
 What it prints:
 
 ```text
-       ,--.     sasori installer
-      /    \    one CLI gives the orders, the others do the work
-      v     |   github.com/kele-dev/sasori-cli
- >=<(oooo)__/
+     .---.      mandor installer
+   _/_____\_    one CLI gives the orders, the others do the work
+     (o o)      github.com/kele-dev/mandor-dev
+    /|_-_|\
 
 > detected macOS (aarch64-apple-darwin)
-> latest release: v0.1.0
-> downloading sasori-cli-aarch64-apple-darwin.tar.xz
+> latest release: v0.2.0
+> downloading mandor-cli-aarch64-apple-darwin.tar.xz
 > checksum verified
-> installed ~/.local/bin/sasori
+> installed ~/.local/bin/mandor
 > added ~/.local/bin to PATH in ~/.zshrc
 ! open a new terminal, or run: . ~/.zshrc
 
-ready. run 'sasori' to get started.
+ready. run 'mandor' to get started.
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SASORI_VERSION` | latest release | Tag to install, for example `v0.1.0` |
-| `SASORI_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\sasori\bin` on Windows | Where the binary goes |
-| `SASORI_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
-| `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Needed while the repository is private |
+| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.2.0` |
+| `MANDOR_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\mandor\bin` on Windows | Where the binary goes |
+| `MANDOR_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
+| `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Optional; only helps when the GitHub API rate limit is hit |
 
-**While the repository is private** the one-liners above can't download anything without a
-login. Use one of these instead:
+Other ways, once a release is out:
 
-- **Windows:** download `sasori-cli-x86_64-pc-windows-msvc.msi` from the
-  [latest release](https://github.com/kele-dev/sasori-cli/releases/latest) while signed in
-  to GitHub and run it. It installs `sasori.exe` and adds it to `PATH`.
-- **Any system with the GitHub CLI signed in** (`gh auth login`):
-
-  ```sh
-  gh api -H "Accept: application/vnd.github.raw" repos/kele-dev/sasori-cli/contents/install/install.sh | sh
-  ```
-
-  ```powershell
-  gh api -H "Accept: application/vnd.github.raw" repos/kele-dev/sasori-cli/contents/install/install.ps1 | Out-String | iex
-  ```
-
+- **Windows MSI:** download `mandor-cli-x86_64-pc-windows-msvc.msi` from the
+  [latest release](https://github.com/kele-dev/mandor-dev/releases/latest) and run it. It
+  installs `mandor.exe` and adds it to `PATH`.
 - **By hand:** download the `.zip` (Windows) or `.tar.xz` (macOS, Linux) for your system from
-  the release, unpack it and put `sasori` on your `PATH`. On macOS, run
-  `xattr -d com.apple.quarantine sasori` once, because a browser download of an unsigned
+  the release, unpack it and put `mandor` on your `PATH`. On macOS, run
+  `xattr -d com.apple.quarantine mandor` once, because a browser download of an unsigned
   binary is blocked.
 
 The binaries are not code-signed yet, so Windows SmartScreen may warn the first time the MSI
 runs ("More info", then "Run anyway").
 
-## Moving from Dalang
+## Moving from Dalang or Sasori
 
-This project was called Dalang CLI (`dalang`) up to v0.1.0. If you installed that version:
+If you installed Dalang CLI v0.1.0 (`dalang`) or built Sasori CLI (`sasori`) from source:
 
-1. **Install `sasori`** with the one-liner above. On Windows the new MSI removes the old
-   Dalang MSI install by itself.
-2. **Remove the old binary** if you used a one-line installer:
-   `rm ~/.local/bin/dalang` on macOS and Linux, or delete
-   `%LOCALAPPDATA%\Programs\dalang` and its entry in your user `PATH` on Windows.
+1. **Install `mandor`** as above. On Windows the `mandor-cli` MSI uses the same upgrade
+   code as the Dalang and Sasori MSIs, so installing it removes the old MSI install and its
+   `PATH` entry.
+2. **Remove the old binary** if you used a one-line installer or `cargo install`:
+   `rm ~/.local/bin/dalang` (or `sasori`) on macOS and Linux, or delete
+   `%LOCALAPPDATA%\Programs\dalang` (or `sasori`) and its entry in your user `PATH` on
+   Windows. After `cargo install`, run `cargo uninstall dalang-cli` (or `sasori-cli`).
 3. **Register the MCP server again** under the new name:
 
    ```sh
-   claude mcp remove dalang && claude mcp add sasori -- sasori mcp
-   codex mcp remove dalang && codex mcp add sasori -- sasori mcp
+   claude mcp remove dalang   # or: claude mcp remove sasori
+   claude mcp add mandor -- mandor mcp
+   codex mcp remove dalang    # or: codex mcp remove sasori
+   codex mcp add mandor -- mandor mcp
    ```
 
-4. **Rename your environment variables** from `DALANG_*` to `SASORI_*` (for example
-   `DALANG_EXPERIMENTAL` becomes `SASORI_EXPERIMENTAL`). The old names are not read.
-5. **Optional: keep your task history** by moving the old data folder to the new one before
-   the first `sasori` run. Otherwise you can delete it.
+4. **Rename your environment variables** from `DALANG_*` or `SASORI_*` to `MANDOR_*` (for
+   example `SASORI_EXPERIMENTAL` becomes `MANDOR_EXPERIMENTAL`). The old names are not read.
+5. **Your task history moves by itself.** The first time `mandor` runs without
+   `MANDOR_DATA_DIR`, it moves the Sasori data folder, or the Dalang one if there is no
+   Sasori folder, to the Mandor data folder. It only does this while the Mandor folder does
+   not exist yet, and if the move fails it leaves the old folder where it is.
 
-   | System | Old folder | New folder |
+   | System | Old folders | New folder |
    | --- | --- | --- |
-   | Windows | `%LOCALAPPDATA%\kele\dalang` | `%LOCALAPPDATA%\kele\sasori` |
-   | macOS | `~/Library/Application Support/dev.kele.dalang` | `~/Library/Application Support/dev.kele.sasori` |
-   | Linux | `~/.local/share/dalang` | `~/.local/share/sasori` |
+   | Windows | `%LOCALAPPDATA%\kele\sasori\data`, `%LOCALAPPDATA%\kele\dalang\data` | `%LOCALAPPDATA%\kele\mandor\data` |
+   | macOS | `~/Library/Application Support/dev.kele.sasori`, `.../dev.kele.dalang` | `~/Library/Application Support/dev.kele.mandor` |
+   | Linux | `~/.local/share/sasori`, `~/.local/share/dalang` | `~/.local/share/mandor` |
+
+6. **When the desktop app arrives (v0.2)** it comes as a per-user setup program
+   (`mandor-dev_<version>_x64-setup.exe`), not an MSI. If an old Dalang, Sasori or Mandor
+   CLI MSI is still installed, remove it first in **Settings > Apps > Installed apps**
+   (look for `dalang-cli`, `sasori-cli` or `mandor-cli`, then **Uninstall**), so two
+   copies of the command are not on your `PATH`.
 
 ## What it does now
 
-`sasori run` runs one read-only task (explore, review or research) on a worker CLI,
-supervises the process tree, and returns a normalized result. `sasori mcp` offers the same
+`mandor run` runs one read-only task (explore, review or research) on a worker CLI,
+supervises the process tree, and returns a normalized result. `mandor mcp` offers the same
 as MCP tools, so a main CLI (Claude Code, Codex or any MCP client) can hand a review to
 another CLI. Every task is recorded in `state.db`.
 
 ```sh
 export ANTHROPIC_API_KEY=...          # Anthropic Console key, for Claude Code workers
-sasori run --cli claude --kind review "Explain how auth works in this repo"
+mandor run --cli claude --kind review "Explain how auth works in this repo"
 
 export CODEX_API_KEY=...              # or OPENAI_API_KEY
-sasori run --cli codex --json "List the public functions in src/auth.rs" > result.json
+mandor run --cli codex --json "List the public functions in src/auth.rs" > result.json
 
 # Codex with your ChatGPT login (opt-in, personal use, 1 task at a time)
-sasori run --cli codex --auth subscription "Summarize the README"
+mandor run --cli codex --auth subscription "Summarize the README"
 ```
 
 | Flag | Default | Meaning |
@@ -139,62 +167,62 @@ sasori run --cli codex --auth subscription "Summarize the README"
 | `--idle-timeout` | `120` | Seconds without output before the worker is stopped |
 | `--grace` | `10` | Seconds between the soft stop and the hard kill |
 
-The goal can also come from stdin (`echo "..." | sasori run --cli codex`).
+The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 
 ### Other commands
 
 | Command | What it does |
 | --- | --- |
-| `sasori mcp` | MCP server on stdio with `sasori_workers`, `sasori_delegate`, `sasori_result`, `sasori_cancel` |
-| `sasori result <task_id> [--json]` | Status and result of a task, from any Sasori process |
-| `sasori cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
-| `sasori workers [--json]` | Installed worker CLIs, allowed login modes, tokens today. Never shows key values |
+| `mandor mcp` | MCP server on stdio with `mandor_workers`, `mandor_delegate`, `mandor_result`, `mandor_cancel` |
+| `mandor result <task_id> [--json]` | Status and result of a task, from any Mandor process |
+| `mandor cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
+| `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today. Never shows key values |
 
 ## Use it from your main CLI (MCP)
 
 ```sh
 # Claude Code as the main CLI
-claude mcp add sasori -- sasori mcp
+claude mcp add mandor -- mandor mcp
 
 # Codex as the main CLI
-codex mcp add sasori -- sasori mcp
+codex mcp add mandor -- mandor mcp
 ```
 
 The server needs the worker keys in its own environment (for example `CODEX_API_KEY` when
 Claude Code delegates to Codex, `ANTHROPIC_API_KEY` when Codex delegates to Claude Code).
 Check how your main CLI passes environment variables to MCP servers. Keys are never sent
-through MCP and never shown by `sasori_workers`.
+through MCP and never shown by `mandor_workers`.
 
 | Tool | Input | Notes |
 | --- | --- | --- |
-| `sasori_workers` | none | Call once per session |
-| `sasori_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs` | Returns the result, or a task id when it takes longer than `wait_secs` |
-| `sasori_result` | `task_id`, optional `wait_secs` | Works for tasks of other Sasori processes too |
-| `sasori_cancel` | `task_id` | Soft stop, then the whole process tree is killed |
+| `mandor_workers` | none | Call once per session |
+| `mandor_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_result` | `task_id`, optional `wait_secs` | Works for tasks of other Mandor processes too |
+| `mandor_cancel` | `task_id` | Soft stop, then the whole process tree is killed |
 
 At most 4 tasks run at once per server, 2 per CLI with an API key and 1 per CLI with a
 subscription; the rest wait as `queued`. The worker's summary comes back fenced and marked
 as data, because a worker can read files or pages that contain prompt injection. When the
-server is started from inside a worker (`SASORI_DEPTH` set), it refuses to delegate.
+server is started from inside a worker (`MANDOR_DEPTH` set), it refuses to delegate.
 
-For read-only tasks in a git repository, Sasori compares `git status` before and after the
+For read-only tasks in a git repository, Mandor compares `git status` before and after the
 run and adds a warning to the result when files changed. It only detects; it never undoes.
 
-Every task gets a folder in the data directory (`SASORI_DATA_DIR`, or the OS data folder:
-`%LOCALAPPDATA%\kele\sasori\data` on Windows, `~/Library/Application Support/dev.kele.sasori`
-on macOS, `~/.local/share/sasori` on Linux):
+Every task gets a folder in the data directory (`MANDOR_DATA_DIR`, or the OS data folder:
+`%LOCALAPPDATA%\kele\mandor\data` on Windows, `~/Library/Application Support/dev.kele.mandor`
+on macOS, `~/.local/share/mandor` on Linux):
 
 | File in `runs/<task_id>/` | Contents |
 | --- | --- |
-| `spec.json` | The task spec (`sasori.spec/v0`) |
-| `prompt.txt` | The prompt sent on stdin (`sasori.prompt/v0`) |
+| `spec.json` | The task spec (`mandor.spec/v0`) |
+| `prompt.txt` | The prompt sent on stdin (`mandor.prompt/v0`) |
 | `events.jsonl` | The CLI's stdout as is |
 | `stderr.log` | The CLI's stderr |
-| `result.json` | The normalized result (`sasori.result/v0`) |
+| `result.json` | The normalized result (`mandor.result/v0`) |
 
 `state.db` (SQLite, in the same data folder) indexes every task (`tasks`), its worker run
-(`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `sasori run`
-still works. A task whose owner process died is marked `orphaned` the next time Sasori starts.
+(`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `mandor run`
+still works. A task whose owner process died is marked `orphaned` the next time Mandor starts.
 
 ### Exit codes
 
@@ -203,38 +231,74 @@ still works. A task whose owner process died is marked `orphaned` the next time 
 | 0 | Done | |
 | 1 | The worker ran but failed | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked` |
 | 2 | Bad flags, input or config | `usage`, `config` |
-| 3 | Refused by a Sasori rule | `tos_denied`, `subscription_busy`, `recursion` |
+| 3 | Refused by a Mandor rule | `tos_denied`, `subscription_busy`, `recursion` |
 | 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` |
-| 5 | Sasori internal error | `io`, `internal`, `orphaned` |
+| 5 | Mandor internal error | `io`, `internal`, `orphaned` |
 | 124 | Time limit | `timeout_total`, `timeout_idle` |
 | 130 | Ctrl+C | `cancelled` |
 
 With `--json`, `result.json` is printed even on failure (except flag errors from the parser).
 
+## Desktop app (coming in v0.2)
+
+The full design lives in the project's architecture document. In short:
+
+- **Tauri 2** with a **Svelte 5 + TypeScript** interface in WebView2. The Rust crates in
+  this workspace (`mandor-runner`, `mandor-proc`, `mandor-adapters`, `mandor-store`) are its
+  engine, so the app holds the queue, the parallel limits, the process trees and `state.db`.
+- **Windows first.** A per-user NSIS setup program that needs no admin rights. The first
+  builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
+  comes later.
+- **A window in the style of a terminal coding agent:** one conversation, a prompt box at
+  the bottom, `/` commands, `@` mentions, folded tool steps, a worker panel and a status
+  line. Names, logo and colors are Mandor's own.
+- **Teams (Tim).** You pick one main agent and up to three helper agents, each with a CLI,
+  login mode, model and role (researcher, reviewer, tester, coder), per project folder.
+  The ToS table is checked when you build the team, not halfway through a task.
+- **A real Claude Code panel.** When your main agent is Claude Code on your own
+  subscription, the app shows the real Claude Code in an embedded terminal and you type in
+  it yourself. Mandor never types into it, never presses Enter for you, never reads its
+  screen for results and never offers a "sign in with Claude" button.
+- **API keys** go in Windows Credential Manager (environment variables still work).
+- **The `mandor` command and `mandor mcp` stay.** On Windows, `mandor mcp` forwards tool
+  calls to the running app over a local named pipe; without the app (macOS, Linux) it runs
+  tasks itself, as it does today.
+
+## Roadmap
+
+| Version | What |
+| --- | --- |
+| v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
+| v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, permission prompts, diffs in the conversation |
+| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex, `mandor mcp` over a named pipe, notifications |
+| v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
+| v1.0 | Signed setup program, updater, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
+
 ## Release binaries
 
 [dist](https://github.com/axodotdev/cargo-dist) (`dist-workspace.toml`,
-`.github/workflows/release.yml`) builds `sasori` for Linux (x86_64, arm64), macOS (Intel,
+`.github/workflows/release.yml`) builds `mandor` for Linux (x86_64, arm64), macOS (Intel,
 Apple silicon) and Windows (x86_64), plus a Windows MSI. The one-line installers live in
 `install/` and download from the GitHub Release.
 
 - Every pull request builds all five binaries and keeps them as workflow artifacts; no
   GitHub Release is made.
-- Pushing a version tag (`v0.1.0`, matching the version in `Cargo.toml`) builds them again
+- Pushing a version tag (for example `v0.2.0`, matching the version in `Cargo.toml`) builds them again
   and publishes a GitHub Release with the archives, checksums and installers. The release
   notes come from the matching section of `CHANGELOG.md`.
-- `install/install.sh` and `install/install.ps1` read the release from the GitHub API, so
-  without a token they only work once the repository is public. The MSI works from a
-  downloaded file. While the repository is private, `gh release download <tag> -R
-  kele-dev/sasori-cli` also works.
+- `install/install.sh` and `install/install.ps1` read the release from the GitHub API and
+  download the `mandor-cli-<target>` archive. `gh release download <tag> -R
+  kele-dev/mandor-dev` also works.
+- From v0.2 the Windows desktop app is built by the Tauri workflow on a Windows runner;
+  dist keeps building the `mandor` command for macOS and Linux.
 
 ## ToS policy
 
-The policy table is compiled into the binary (`crates/sasori-core/src/policy.rs`) and only
+The policy table is compiled into the binary (`crates/mandor-core/src/policy.rs`) and only
 changes with a release. Terms were last read on 2026-12-21. This is a reading of each
 provider's public terms, not legal advice.
 
-| CLI | API key | Subscription when Sasori starts it |
+| CLI | API key | Subscription when Mandor starts it |
 | --- | --- | --- |
 | Claude Code | Yes, always `--bare` + `ANTHROPIC_API_KEY` | No. Use your subscription in your own interactive Claude Code session instead |
 | Codex CLI | Yes (`CODEX_API_KEY`) | Opt-in, personal use, 1 task at a time |
@@ -242,10 +306,10 @@ provider's public terms, not legal advice.
 | OpenCode | Yes, the key of the model's provider | No |
 | omp | Yes, the key of the model's provider | No |
 
-- The login mode is decided by Sasori, never guessed: `api_key` unless you pass
-  `--auth subscription`. A missing key is an error (`auth_missing`); Sasori never falls
+- The login mode is decided by Mandor, never guessed: `api_key` unless you pass
+  `--auth subscription`. A missing key is an error (`auth_missing`); Mandor never falls
   back to a subscription login.
-- In subscription mode Sasori passes no key and the CLI uses its own saved login. Sasori
+- In subscription mode Mandor passes no key and the CLI uses its own saved login. Mandor
   cannot see which login that is, so the run is always treated as a subscription run.
 - Subscription mode is refused when the table is more than 90 days old, and when `CI` or
   `GITHUB_ACTIONS` is set.
@@ -257,14 +321,14 @@ provider's public terms, not legal advice.
 
 Antigravity (`agy`), OpenCode and omp are in, but off by default: their interfaces were
 read from docs and source code and have not run for real yet. Turn them on with
-`SASORI_EXPERIMENTAL=agy,opencode,omp` (or `all`) in the environment of `sasori mcp`, or
-`--experimental` on `sasori run`.
+`MANDOR_EXPERIMENTAL=agy,opencode,omp` (or `all`) in the environment of `mandor mcp`, or
+`--experimental` on `mandor run`.
 
-| CLI | Command | How Sasori keeps it within the rules |
+| CLI | Command | How Mandor keeps it within the rules |
 | --- | --- | --- |
-| Antigravity | `agy --input-format stream-json --output-format stream-json --sandbox`, prompt as one stdin event | Runs only with `--auth subscription` (its own login, never read by Sasori), 1 at a time, off in CI. No `--dangerously-skip-permissions`; headless mode refuses actions your settings do not allow |
-| OpenCode | `opencode run --format json --agent plan --model provider/model`, prompt on stdin | API key of the model's provider only (`anthropic`, `openai`, `google`, `openrouter`). `OPENCODE_DB=:memory:` and empty Sasori-owned config and XDG folders, so no saved login or login plugin is found. Never `--auto` |
-| omp | `omp --mode rpc --no-session --no-ui --no-tools --tools read,grep,find --approval-mode always-ask --model provider/model` | API key of the model's provider only. `PI_CODING_AGENT_DIR` and XDG folders point to empty Sasori-owned folders (omp keeps logins in agent.db there). Stdin stays open until omp's `prompt_result` |
+| Antigravity | `agy --input-format stream-json --output-format stream-json --sandbox`, prompt as one stdin event | Runs only with `--auth subscription` (its own login, never read by Mandor), 1 at a time, off in CI. No `--dangerously-skip-permissions`; headless mode refuses actions your settings do not allow |
+| OpenCode | `opencode run --format json --agent plan --model provider/model`, prompt on stdin | API key of the model's provider only (`anthropic`, `openai`, `google`, `openrouter`). `OPENCODE_DB=:memory:` and empty Mandor-owned config and XDG folders, so no saved login or login plugin is found. Never `--auto` |
+| omp | `omp --mode rpc --no-session --no-ui --no-tools --tools read,grep,find --approval-mode always-ask --model provider/model` | API key of the model's provider only. `PI_CODING_AGENT_DIR` and XDG folders point to empty Mandor-owned folders (omp keeps logins in agent.db there). Stdin stays open until omp's `prompt_result` |
 
 ## Process supervision
 
@@ -278,16 +342,20 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 
 | Crate | Role |
 | --- | --- |
-| `sasori-core` | Task spec, events, result, error kinds and exit codes, ToS policy, prompt template. No IO. |
-| `sasori-adapters` | One adapter per CLI (Claude Code, Codex, Antigravity, OpenCode, omp): build the command, decode the JSONL. No IO. |
-| `sasori-proc` | Spawn, watch, time limits, stop the process tree. |
-| `sasori-store` | `state.db`: task index, run log, token use. |
-| `sasori-runner` | The flow of one task, shared by `sasori run` and the MCP server. |
-| `sasori-mcp` | The MCP server (rmcp). |
-| `sasori-cli` | The `sasori` binary. |
-| `sasori-testkit` | Test worker and fake CLIs (not published). |
+| `mandor-core` | Task spec, events, result, error kinds and exit codes, ToS policy, prompt template. No IO. |
+| `mandor-adapters` | One adapter per CLI (Claude Code, Codex, Antigravity, OpenCode, omp): build the command, decode the JSONL. No IO. |
+| `mandor-proc` | Spawn, watch, time limits, stop the process tree. |
+| `mandor-store` | `state.db`: task index, run log, token use. |
+| `mandor-runner` | The flow of one task, shared by `mandor run` and the MCP server. |
+| `mandor-mcp` | The MCP server (rmcp). |
+| `mandor-cli` | The `mandor` binary. |
+| `mandor-testkit` | Test worker and fake CLIs. |
 
-Rust 1.89 or newer (rusqlite 0.44).
+None of the crates is published to crates.io (the name `mandor` there belongs to another
+project); Mandor ships as release binaries. The desktop app will be a new crate,
+`mandor-dev` (`mandor-dev.exe`), built on the same library crates.
+
+Rust 1.89 or newer (rusqlite 0.44). The desktop app will raise this to 1.94.
 
 ## Testing
 
