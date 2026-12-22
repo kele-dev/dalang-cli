@@ -9,7 +9,78 @@ CLI and model that can do each task. It is one Rust binary with three entry poin
 copies, stores or proxies any CLI's credentials, and it only uses a subscription login
 where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
-Status: **v0.1 in progress**. Nothing is released yet.
+Status: **v0.1.0**, the first release. Read-only tasks only; write tasks come in v0.2.
+
+## Install
+
+One line, no Rust or build tools needed. The installer picks the build for your system,
+checks its SHA-256, puts `dalang` on your `PATH` and needs no admin rights.
+
+```sh
+# macOS, Linux
+curl -fsSL https://raw.githubusercontent.com/kele-dev/dalang-cli/main/install/install.sh | sh
+```
+
+```powershell
+# Windows, PowerShell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/kele-dev/dalang-cli/main/install/install.ps1 | iex"
+```
+
+```bat
+:: Windows, cmd
+curl.exe -fsSL https://raw.githubusercontent.com/kele-dev/dalang-cli/main/install/install.ps1 -o "%TEMP%\dalang-install.ps1" && powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\dalang-install.ps1"
+```
+
+What it prints:
+
+```text
+       /\       dalang installer
+      /()\      one CLI holds the strings, the others play
+     / /\ \     github.com/kele-dev/dalang-cli
+    /_/||\_\
+       ||
+
+> detected macOS (aarch64-apple-darwin)
+> latest release: v0.1.0
+> downloading dalang-cli-aarch64-apple-darwin.tar.xz
+> checksum verified
+> installed ~/.local/bin/dalang
+> added ~/.local/bin to PATH in ~/.zshrc
+! open a new terminal, or run: . ~/.zshrc
+
+ready. run 'dalang' to get started.
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DALANG_VERSION` | latest release | Tag to install, for example `v0.1.0` |
+| `DALANG_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\dalang\bin` on Windows | Where the binary goes |
+| `DALANG_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
+| `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Needed while the repository is private |
+
+**While the repository is private** the one-liners above can't download anything without a
+login. Use one of these instead:
+
+- **Windows:** download `dalang-cli-x86_64-pc-windows-msvc.msi` from the
+  [latest release](https://github.com/kele-dev/dalang-cli/releases/latest) while signed in
+  to GitHub and run it. It installs `dalang.exe` and adds it to `PATH`.
+- **Any system with the GitHub CLI signed in** (`gh auth login`):
+
+  ```sh
+  gh api -H "Accept: application/vnd.github.raw" repos/kele-dev/dalang-cli/contents/install/install.sh | sh
+  ```
+
+  ```powershell
+  gh api -H "Accept: application/vnd.github.raw" repos/kele-dev/dalang-cli/contents/install/install.ps1 | Out-String | iex
+  ```
+
+- **By hand:** download the `.zip` (Windows) or `.tar.xz` (macOS, Linux) for your system from
+  the release, unpack it and put `dalang` on your `PATH`. On macOS, run
+  `xattr -d com.apple.quarantine dalang` once, because a browser download of an unsigned
+  binary is blocked.
+
+The binaries are not code-signed yet, so Windows SmartScreen may warn the first time the MSI
+runs ("More info", then "Run anyway").
 
 ## What it does now
 
@@ -118,15 +189,18 @@ With `--json`, `result.json` is printed even on failure (except flag errors from
 
 [dist](https://github.com/axodotdev/cargo-dist) (`dist-workspace.toml`,
 `.github/workflows/release.yml`) builds `dalang` for Linux (x86_64, arm64), macOS (Intel,
-Apple silicon) and Windows (x86_64), plus a shell and a PowerShell installer.
+Apple silicon) and Windows (x86_64), plus a Windows MSI. The one-line installers live in
+`install/` and download from the GitHub Release.
 
 - Every pull request builds all five binaries and keeps them as workflow artifacts; no
   GitHub Release is made.
 - Pushing a version tag (`v0.1.0`, matching the version in `Cargo.toml`) builds them again
-  and publishes a GitHub Release with the archives, checksums and installers.
-- The installers download from GitHub Releases, so they only work without a login once the
-  repository is public. While it is private, download a release with
-  `gh release download <tag> -R kele-dev/dalang-cli`.
+  and publishes a GitHub Release with the archives, checksums and installers. The release
+  notes come from the matching section of `CHANGELOG.md`.
+- `install/install.sh` and `install/install.ps1` read the release from the GitHub API, so
+  without a token they only work once the repository is public. The MSI works from a
+  downloaded file. While the repository is private, `gh release download <tag> -R
+  kele-dev/dalang-cli` also works.
 
 ## ToS policy
 

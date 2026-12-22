@@ -149,7 +149,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "dalang-adapters"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dalang-core",
  "serde_json",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "dalang-adapters",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-mcp"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dalang-core",
  "dalang-runner",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-proc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libc",
  "process-wrap",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-runner"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dalang-adapters",
  "dalang-core",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-store"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dalang-core",
  "rusqlite",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "dalang-testkit"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "dalang-adapters",
  "dalang-cli",
