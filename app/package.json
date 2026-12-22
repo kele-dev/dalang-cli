@@ -1,0 +1,26 @@
+{
+  "name": "mandor-dev-app",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The window of Mandor Dev (Tauri 2 + Svelte 5)",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "@tauri-apps/cli": "^2.13.1",
+    "@tsconfig/svelte": "^5.0.9",
+    "svelte": "^5.46.4",
+    "svelte-check": "^4.8.2",
+    "typescript": "~5.9.3",
+    "vite": "^8.0.0"
+  }
+}

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- The first build of the desktop app, **Mandor** (`mandor-dev.exe`, crate `mandor-dev` in
+  `app/`): a Tauri 2 window with a Svelte 5 + TypeScript interface, a sidebar (Percakapan,
+  Pekerja, Pengaturan) and a status line. The Pekerja page shows which worker CLIs are on
+  PATH and which login modes the ToS table allows, from the same check as
+  `mandor workers`. A tray icon opens the window or quits, and starting Mandor a second time
+  shows the running window. Windows gets a per-user NSIS setup program (no admin rights,
+  not code-signed yet); CI builds it on every pull request.
+
 ### Changed
 
 - The project is renamed to **Mandor Dev**. The app and the command are called Mandor and

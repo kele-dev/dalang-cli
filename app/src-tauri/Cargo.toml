@@ -1,0 +1,33 @@
+[package]
+name = "mandor-dev"
+description = "Mandor, the desktop app of Mandor Dev: one window to hand tasks to coding CLIs, within each provider's terms"
+version.workspace = true
+edition.workspace = true
+# Tauri 2.13 needs Rust 1.92; the CLI crates keep the workspace MSRV.
+rust-version = "1.92"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "mandor_dev"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mandor-core.workspace = true
+mandor-adapters.workspace = true
+mandor-runner.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+
+[lints]
+workspace = true
+
+[package.metadata.dist]
+dist = false
