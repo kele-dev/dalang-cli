@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 readme = "../../README.md"
-keywords = ["cli", "agents", "orchestrator", "claude-code", "codex"]
+keywords = ["cli", "agents", "orchestrator", "mcp", "codex"]
 categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
@@ -18,13 +18,17 @@ path = "src/main.rs"
 [dependencies]
 dalang-core.workspace = true
 dalang-adapters.workspace = true
-dalang-proc.workspace = true
+dalang-runner.workspace = true
+dalang-mcp.workspace = true
+dalang-store.workspace = true
 clap.workspace = true
-directories.workspace = true
-fd-lock.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "fs", "time", "macros"] }
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

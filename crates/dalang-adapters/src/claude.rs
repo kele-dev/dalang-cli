@@ -9,8 +9,8 @@ use dalang_core::event::CostSource;
 use dalang_core::{AgentEvent, AuthMode, CliId, DalangError, ErrorKind, TaskSpec, Usage};
 use serde_json::Value;
 
-use crate::env::{HostEnv, build_env};
-use crate::{Adapter, Decoder, SpawnSpec, parse_line, short, str_field, u64_field};
+use crate::env::build_env;
+use crate::{Adapter, BuildCtx, Decoder, SpawnSpec, parse_line, short, str_field, u64_field};
 
 pub const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
@@ -25,12 +25,21 @@ impl Adapter for ClaudeAdapter {
         CliId::Claude
     }
 
+    fn program(&self) -> &'static str {
+        "claude"
+    }
+
+    fn api_key_vars(&self) -> &'static [&'static str] {
+        &[API_KEY_VAR]
+    }
+
     fn build(
         &self,
         spec: &TaskSpec,
         prompt: &str,
-        host: &HostEnv,
+        ctx: &BuildCtx<'_>,
     ) -> Result<SpawnSpec, DalangError> {
+        let host = ctx.host;
         if spec.auth != AuthMode::ApiKey {
             return Err(DalangError::new(
                 ErrorKind::TosDenied,
@@ -78,10 +87,12 @@ impl Adapter for ClaudeAdapter {
         }
 
         Ok(SpawnSpec {
-            program: "claude",
+            program: self.program(),
             args,
             env: build_env(host, EXTRA_ALLOW, vec![(API_KEY_VAR.into(), key.into())]),
             stdin: prompt.as_bytes().to_vec(),
+            keep_stdin_open: false,
+            create_dirs: vec![],
         })
     }
 
@@ -207,6 +218,7 @@ fn decode_result(v: &Value) -> Vec<AgentEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HostEnv;
     use dalang_core::TaskKind;
 
     fn spec() -> TaskSpec {
@@ -219,7 +231,10 @@ mod tests {
             .build(
                 &spec(),
                 "p",
-                &HostEnv::from_pairs([("CLAUDE_CODE_OAUTH_TOKEN", "x")]),
+                &BuildCtx::new(
+                    &HostEnv::from_pairs([("CLAUDE_CODE_OAUTH_TOKEN", "x")]),
+                    std::path::Path::new("."),
+                ),
             )
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::AuthMissing);
@@ -235,7 +250,13 @@ mod tests {
         ]);
         let mut s = spec();
         s.model = Some("sonnet".into());
-        let sp = ClaudeAdapter.build(&s, "the prompt", &host).expect("build");
+        let sp = ClaudeAdapter
+            .build(
+                &s,
+                "the prompt",
+                &BuildCtx::new(&host, std::path::Path::new(".")),
+            )
+            .expect("build");
         assert_eq!(sp.program, "claude");
         assert_eq!(&sp.args[..2], ["--bare", "-p"]);
         assert!(
@@ -258,12 +279,18 @@ mod tests {
         let mut s = spec();
         s.auth = AuthMode::Subscription;
         assert_eq!(
-            ClaudeAdapter.build(&s, "p", &host).unwrap_err().kind,
+            ClaudeAdapter
+                .build(&s, "p", &BuildCtx::new(&host, std::path::Path::new(".")))
+                .unwrap_err()
+                .kind,
             ErrorKind::TosDenied
         );
         let s = dalang_core::spec::test_spec(CliId::Claude, TaskKind::Edit);
         assert_eq!(
-            ClaudeAdapter.build(&s, "p", &host).unwrap_err().kind,
+            ClaudeAdapter
+                .build(&s, "p", &BuildCtx::new(&host, std::path::Path::new(".")))
+                .unwrap_err()
+                .kind,
             ErrorKind::Usage
         );
     }

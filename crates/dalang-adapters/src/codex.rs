@@ -10,8 +10,8 @@ use dalang_core::{
 };
 use serde_json::Value;
 
-use crate::env::{HostEnv, build_env};
-use crate::{Adapter, Decoder, SpawnSpec, parse_line, short, str_field, u64_field};
+use crate::env::build_env;
+use crate::{Adapter, BuildCtx, Decoder, SpawnSpec, parse_line, short, str_field, u64_field};
 
 /// The variable `codex exec` reads a per-run API key from.
 pub const API_KEY_VAR: &str = "CODEX_API_KEY";
@@ -29,12 +29,21 @@ impl Adapter for CodexAdapter {
         CliId::Codex
     }
 
+    fn program(&self) -> &'static str {
+        "codex"
+    }
+
+    fn api_key_vars(&self) -> &'static [&'static str] {
+        &[API_KEY_VAR, OPENAI_KEY_VAR]
+    }
+
     fn build(
         &self,
         spec: &TaskSpec,
         prompt: &str,
-        host: &HostEnv,
+        ctx: &BuildCtx<'_>,
     ) -> Result<SpawnSpec, DalangError> {
+        let host = ctx.host;
         if !spec.kind.is_read_only() {
             return Err(DalangError::new(
                 ErrorKind::Usage,
@@ -81,10 +90,12 @@ impl Adapter for CodexAdapter {
         args.push("-".into());
 
         Ok(SpawnSpec {
-            program: "codex",
+            program: self.program(),
             args,
             env: build_env(host, EXTRA_ALLOW, set),
             stdin: prompt.as_bytes().to_vec(),
+            keep_stdin_open: false,
+            create_dirs: vec![],
         })
     }
 
@@ -238,6 +249,7 @@ fn other(ty: &str) -> AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HostEnv;
     use dalang_core::TaskKind;
 
     fn spec() -> TaskSpec {
@@ -248,7 +260,13 @@ mod tests {
     fn api_key_mode_passes_codex_api_key_from_either_var() {
         for var in [API_KEY_VAR, OPENAI_KEY_VAR] {
             let host = HostEnv::from_pairs([(var, "sk-test"), ("ANTHROPIC_API_KEY", "other")]);
-            let sp = CodexAdapter.build(&spec(), "p", &host).expect("build");
+            let sp = CodexAdapter
+                .build(
+                    &spec(),
+                    "p",
+                    &BuildCtx::new(&host, std::path::Path::new(".")),
+                )
+                .expect("build");
             assert!(
                 sp.env
                     .contains(&(API_KEY_VAR.to_string(), "sk-test".to_string()))
@@ -264,7 +282,11 @@ mod tests {
     #[test]
     fn api_key_mode_without_key_is_auth_missing() {
         let err = CodexAdapter
-            .build(&spec(), "p", &HostEnv::default())
+            .build(
+                &spec(),
+                "p",
+                &BuildCtx::new(&HostEnv::default(), std::path::Path::new(".")),
+            )
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::AuthMissing);
     }
@@ -274,7 +296,9 @@ mod tests {
         let host = HostEnv::from_pairs([(API_KEY_VAR, "sk-test"), ("CODEX_HOME", "/c")]);
         let mut s = spec();
         s.auth = AuthMode::Subscription;
-        let sp = CodexAdapter.build(&s, "p", &host).expect("build");
+        let sp = CodexAdapter
+            .build(&s, "p", &BuildCtx::new(&host, std::path::Path::new(".")))
+            .expect("build");
         assert!(sp.env.iter().all(|(k, _)| k != API_KEY_VAR));
         assert!(sp.env.iter().any(|(k, _)| k == "CODEX_HOME"));
     }
@@ -282,7 +306,13 @@ mod tests {
     #[test]
     fn command_is_read_only_and_prompt_goes_to_stdin() {
         let host = HostEnv::from_pairs([(API_KEY_VAR, "k")]);
-        let sp = CodexAdapter.build(&spec(), "do it", &host).expect("build");
+        let sp = CodexAdapter
+            .build(
+                &spec(),
+                "do it",
+                &BuildCtx::new(&host, std::path::Path::new(".")),
+            )
+            .expect("build");
         assert_eq!(sp.program, "codex");
         assert_eq!(sp.args.first().map(String::as_str), Some("exec"));
         assert!(sp.args.windows(2).any(|w| w == ["--sandbox", "read-only"]));

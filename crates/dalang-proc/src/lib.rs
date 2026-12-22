@@ -55,8 +55,11 @@ pub struct ProcSpec {
     /// The complete environment of the worker.
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
-    /// Written to stdin, which is then closed.
+    /// Written to stdin, which is then closed (see `keep_stdin_open`).
     pub stdin: Vec<u8>,
+    /// Keep stdin open after writing until `on_line` returns true or the run stops.
+    /// For workers that end their session when stdin closes (omp in RPC mode).
+    pub keep_stdin_open: bool,
     pub limits: Limits,
 }
 
@@ -89,8 +92,10 @@ pub fn resolve_program(name: &str, path_var: Option<&str>, cwd: &Path) -> Option
 }
 
 /// Runs the worker to the end. `on_line` gets every stdout line (without the newline)
-/// and whether it was cut at `max_line_bytes`. stderr is copied to `stderr_out`.
-/// The run stops when the worker exits, a limit is reached or `cancel` resolves.
+/// and whether it was cut at `max_line_bytes`; it returns true once the worker needs no
+/// more input, which closes stdin when `keep_stdin_open` is set. stderr is copied to
+/// `stderr_out`. The run stops when the worker exits, a limit is reached or `cancel`
+/// resolves.
 pub async fn run<F, W, C>(
     spec: ProcSpec,
     mut on_line: F,
@@ -98,7 +103,7 @@ pub async fn run<F, W, C>(
     cancel: C,
 ) -> io::Result<ProcOutcome>
 where
-    F: FnMut(&[u8], bool),
+    F: FnMut(&[u8], bool) -> bool,
     W: AsyncWrite + Unpin + Send + 'static,
     C: Future<Output = ()>,
 {
@@ -109,11 +114,19 @@ where
     let start = Instant::now();
     let activity = Arc::new(AtomicU64::new(0));
 
+    // Dropping or firing `close_tx` closes stdin when it is kept open.
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut close_tx = Some(close_tx);
     if let Some(mut stdin) = child.stdin().take() {
         let input = spec.stdin;
+        let keep_open = spec.keep_stdin_open;
         tokio::spawn(async move {
             // A worker that does not read stdin may close it early; that is not an error.
             let _ = stdin.write_all(&input).await;
+            let _ = stdin.flush().await;
+            if keep_open {
+                let _ = close_rx.await;
+            }
             let _ = stdin.shutdown().await;
         });
     }
@@ -147,7 +160,7 @@ where
             biased;
             _ = &mut cancel => break Stop::Cancelled,
             msg = rx.recv(), if stdout_open => match msg {
-                Some((line, cut)) => on_line(&line, cut),
+                Some((line, cut)) => feed(&mut on_line, &mut close_tx, &line, cut),
                 None => stdout_open = false,
             },
             res = child.wait() => {
@@ -166,13 +179,15 @@ where
 
     let mut hard_killed = false;
     if stop != Stop::Exited {
+        // Let a worker that waits on stdin see the end of its input too.
+        close_tx.take();
         soft_stop(child.as_ref());
         let grace_deadline = Instant::now() + limits.grace;
         loop {
             tokio::select! {
                 biased;
                 msg = rx.recv(), if stdout_open => match msg {
-                    Some((line, cut)) => on_line(&line, cut),
+                    Some((line, cut)) => feed(&mut on_line, &mut close_tx, &line, cut),
                     None => stdout_open = false,
                 },
                 res = child.wait() => {
@@ -204,7 +219,7 @@ where
         )
         .await
         {
-            Ok(Some((line, cut))) => on_line(&line, cut),
+            Ok(Some((line, cut))) => feed(&mut on_line, &mut close_tx, &line, cut),
             Ok(None) | Err(_) => stdout_open = false,
         }
     }
@@ -224,6 +239,18 @@ where
         pid,
         hard_killed,
     })
+}
+
+/// Passes one line on, and closes a kept-open stdin once `on_line` says input is done.
+fn feed<F: FnMut(&[u8], bool) -> bool>(
+    on_line: &mut F,
+    close_tx: &mut Option<tokio::sync::oneshot::Sender<()>>,
+    line: &[u8],
+    cut: bool,
+) {
+    if on_line(line, cut) {
+        close_tx.take();
+    }
 }
 
 /// Spawns, retrying briefly on "text file busy": on Linux an executable that was just
@@ -287,6 +314,42 @@ fn soft_stop(child: &dyn ChildWrapper) {
         unsafe {
             GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
         }
+    }
+}
+
+/// Whether a process with this id is running. Used to find tasks whose owner died; a
+/// reused pid can make a dead owner look alive, so callers also check a time limit.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists and may be signalled.
+    let r = unsafe { libc::kill(pid, 0) };
+    r == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: the handle is checked for null and closed; GetExitCodeProcess writes one u32.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        ok && code == STILL_ACTIVE as u32
     }
 }
 
