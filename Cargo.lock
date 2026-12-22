@@ -773,7 +773,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "sasori-adapters"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sasori-core",
  "serde_json",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "sasori-adapters",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rmcp",
  "sasori-core",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-proc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "process-wrap",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-runner"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "fd-lock",
@@ -848,7 +848,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rusqlite",
  "sasori-core",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "sasori-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fd-lock",
  "libc",

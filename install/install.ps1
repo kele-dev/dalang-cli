@@ -3,7 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.ps1 | iex"
 #
 # Settings (environment variables):
-#   SASORI_VERSION         tag to install, for example v0.1.0 (default: latest release)
+#   SASORI_VERSION         tag to install, for example v0.1.1 (default: latest release)
 #   SASORI_INSTALL_DIR     where to put sasori.exe (default: %LOCALAPPDATA%\Programs\sasori\bin)
 #   GITHUB_TOKEN           token for a private repository (also GH_TOKEN, or `gh auth token`)
 #   SASORI_NO_MODIFY_PATH  set to leave your user PATH alone

@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/kele-dev/sasori-cli/main/install/install.sh | sh
 #
 # Settings (environment variables):
-#   SASORI_VERSION      tag to install, for example v0.1.0 (default: latest release)
+#   SASORI_VERSION      tag to install, for example v0.1.1 (default: latest release)
 #   SASORI_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
 #   GITHUB_TOKEN        token for a private repository (also GH_TOKEN, or `gh auth token`)
 #   SASORI_NO_MODIFY_PATH  set to leave your shell profile alone

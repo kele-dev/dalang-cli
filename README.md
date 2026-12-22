@@ -9,7 +9,7 @@ CLI and model that can do each task. It is one Rust binary with three entry poin
 copies, stores or proxies any CLI's credentials, and it only uses a subscription login
 where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
-Status: **v0.1.0**, the first release. Read-only tasks only; write tasks come in v0.2.
+Status: **v0.1.1**, the first release under the name Sasori CLI. Read-only tasks only; write tasks come in v0.2.
 
 ## Install
 
@@ -40,7 +40,7 @@ What it prints:
  >=<(oooo)__/
 
 > detected macOS (aarch64-apple-darwin)
-> latest release: v0.1.0
+> latest release: v0.1.1
 > downloading sasori-cli-aarch64-apple-darwin.tar.xz
 > checksum verified
 > installed ~/.local/bin/sasori
@@ -52,7 +52,7 @@ ready. run 'sasori' to get started.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SASORI_VERSION` | latest release | Tag to install, for example `v0.1.0` |
+| `SASORI_VERSION` | latest release | Tag to install, for example `v0.1.1` |
 | `SASORI_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\sasori\bin` on Windows | Where the binary goes |
 | `SASORI_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Needed while the repository is private |
@@ -220,7 +220,7 @@ Apple silicon) and Windows (x86_64), plus a Windows MSI. The one-line installers
 
 - Every pull request builds all five binaries and keeps them as workflow artifacts; no
   GitHub Release is made.
-- Pushing a version tag (`v0.1.0`, matching the version in `Cargo.toml`) builds them again
+- Pushing a version tag (`v0.1.1`, matching the version in `Cargo.toml`) builds them again
   and publishes a GitHub Release with the archives, checksums and installers. The release
   notes come from the matching section of `CHANGELOG.md`.
 - `install/install.sh` and `install/install.ps1` read the release from the GitHub API, so

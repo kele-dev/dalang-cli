@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 - 2026-12-22
+
+First release under the new name **Sasori CLI**. It does the same work as Dalang CLI 0.1.0;
+only the names change. Prebuilt binaries for Windows (x86_64, with an MSI installer), macOS
+(Intel, Apple silicon) and Linux (x86_64, arm64), and the one-line installers
+(`install/install.sh`, `install/install.ps1`) now download `sasori-cli-<target>` archives
+and install `sasori`.
+
+If you used Dalang CLI 0.1.0, follow "Moving from Dalang" in the README: install `sasori`,
+remove the old `dalang` binary, re-register the MCP server as `sasori`, rename `DALANG_*`
+variables to `SASORI_*`, and move the data folder if you want to keep its history.
+
+Note that the installers can't install v0.1.0 any more (`SASORI_VERSION=v0.1.0`), because
+that release only has `dalang-cli-*` archives.
 
 ### Changed
 
