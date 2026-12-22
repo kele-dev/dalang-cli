@@ -3,7 +3,9 @@
 ## 0.1.0 - 2026-12-22
 
 First release. Prebuilt binaries for Windows (x86_64, with an MSI installer), macOS (Intel,
-Apple silicon) and Linux (x86_64, arm64).
+Apple silicon) and Linux (x86_64, arm64), and one-line installers for macOS, Linux and
+Windows (`install/install.sh`, `install/install.ps1`) that check the SHA-256 and put
+`dalang` on `PATH`.
 
 ### Added
 
