@@ -1,3 +1,3 @@
 {"type":"ready","protocolVersion":1,"supportedProtocolVersions":[1,2]}
-{"id":"dalang-1","type":"response","command":"prompt","success":true}
-{"type":"prompt_result","id":"dalang-1","agentInvoked":true,"status":"error","error":{"message":"401 Unauthorized: invalid x-api-key","provider":"anthropic","retryable":false},"sessionSettled":true}
+{"id":"sasori-1","type":"response","command":"prompt","success":true}
+{"type":"prompt_result","id":"sasori-1","agentInvoked":true,"status":"error","error":{"message":"401 Unauthorized: invalid x-api-key","provider":"anthropic","retryable":false},"sessionSettled":true}
