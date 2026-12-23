@@ -316,8 +316,12 @@ Apple silicon) and Windows (x86_64), plus a Windows MSI. The one-line installers
 - `install/install.sh` and `install/install.ps1` read the release from the GitHub API and
   download the `mandor-cli-<target>` archive. `gh release download <tag> -R
   kele-dev/mandor-dev` also works.
-- From v0.2 the Windows desktop app is built by the Tauri workflow on a Windows runner;
-  dist keeps building the `mandor` command for macOS and Linux.
+- The Windows desktop app is built by its own workflow, **App release**
+  (`.github/workflows/app-release.yml`), on the same version tag. It builds the per-user
+  NSIS setup program on a Windows runner, names it `mandor-dev_<version>_x64-setup.exe`,
+  and adds it with a `.sha256` file to the GitHub Release that dist creates. dist keeps
+  building the `mandor` command for every platform. The tag must match the version in
+  `Cargo.toml`, or the app workflow stops.
 
 ## ToS policy
 

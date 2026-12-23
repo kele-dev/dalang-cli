@@ -1,0 +1,74 @@
+# Builds the Windows desktop app (Mandor, mandor-dev.exe) when a version tag is pushed,
+# and adds its per-user NSIS setup program to the GitHub Release of that tag.
+#
+# The Release workflow (dist) creates that GitHub Release for the same tag. This workflow
+# builds in parallel and waits for the release to appear before uploading, so the two
+# stay independent. Pull requests build the same setup program in CI and keep it as a
+# workflow artifact.
+name: App release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-app:
+    name: Windows app setup program
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the window's packages
+        working-directory: app
+        run: npm ci
+      - name: Build the NSIS setup program
+        working-directory: app
+        run: npm run tauri -- build --bundles nsis -- --locked
+      - name: Check that the tag matches the app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          ls "target/release/bundle/nsis/Mandor_${version}_x64-setup.exe"
+      - name: Name it mandor-dev_<version>_x64-setup.exe
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          dst="mandor-dev_${version}_x64-setup.exe"
+          cp "target/release/bundle/nsis/Mandor_${version}_x64-setup.exe" "$dst"
+          sha256sum "$dst" > "$dst.sha256"
+          echo "ASSET=$dst" >> "$GITHUB_ENV"
+      - name: Keep it as a workflow artifact too
+        uses: actions/upload-artifact@v4
+        with:
+          name: mandor-dev-windows-installer-${{ github.ref_name }}
+          path: mandor-dev_*_x64-setup.exe*
+      - name: Wait for the GitHub Release and upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          # dist's Release workflow creates the release; give it up to 40 minutes.
+          for i in $(seq 1 80); do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+              exit 0
+            fi
+            echo "release $TAG not there yet ($i/80)"
+            sleep 30
+          done
+          echo "::error::No GitHub Release for $TAG after 40 minutes; the installer is in this run's artifacts"
+          exit 1

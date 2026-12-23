@@ -22,6 +22,9 @@
 - The conversation window: `@role` sends a read-only task to a helper, live folded steps,
   a worker panel, a per-agent queue, Esc to cancel, `/` commands, history per folder.
 - API keys in Windows Credential Manager; an environment variable still wins.
+- A release workflow for the desktop app: pushing a version tag also builds
+  `mandor-dev_<version>_x64-setup.exe` (per-user NSIS, unsigned) and adds it to the GitHub
+  Release.
 - `Runner::execute_observed` streams each worker event to a callback, and tasks started
   from the app are recorded with origin `app` in `state.db`.
 
