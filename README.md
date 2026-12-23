@@ -19,7 +19,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
 | | |
 | --- | --- |
-| Now | v0.3.0: safe writes (Tulis aman) in the Windows desktop app, the `mandor` command and the MCP server, a three-column window, approval cards for Codex, `mandor.json`, and update notices |
+| Now | v0.3.1: a new updater key, so update notices work from here on. v0.3.0: safe writes (Tulis aman) in the Windows desktop app, the `mandor` command and the MCP server, a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
 | Next | v0.4: the main CLI inside Mandor. See [Roadmap](#roadmap) |
 
@@ -44,8 +44,9 @@ Once installed, Mandor tells you when a newer version is out: it looks at the la
 GitHub Release when it starts and every six hours, and shows **Mandor x.y.z tersedia** with
 **Update sekarang** and **Nanti**. **Update sekarang** downloads the new setup program,
 checks its signature, installs it with a progress bar and opens Mandor again; your
-shortcuts, Tim and settings stay. **Pengaturan > Update** checks on demand. Versions
-before the first one with update notices (0.2.1 and older) must be updated by hand once.
+shortcuts, Tim and settings stay. **Pengaturan > Update** checks on demand. Update notices
+start with 0.3.1: 0.3.0 and older must be updated by hand once, by installing
+`mandor-dev_0.3.1_x64-setup.exe` or newer.
 
 ### The `mandor` command
 
@@ -76,7 +77,7 @@ What it prints:
     /|_-_|\
 
 > detected macOS (aarch64-apple-darwin)
-> latest release: v0.3.0
+> latest release: v0.3.1
 > downloading mandor-cli-aarch64-apple-darwin.tar.xz
 > checksum verified
 > installed ~/.local/bin/mandor
@@ -88,7 +89,7 @@ ready. run 'mandor' to get started.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.3.0` |
+| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.3.1` |
 | `MANDOR_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\mandor\bin` on Windows | Where the binary goes |
 | `MANDOR_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Optional; only helps when the GitHub API rate limit is hit |
