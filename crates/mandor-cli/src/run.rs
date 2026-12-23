@@ -46,6 +46,7 @@ pub(crate) async fn cmd_run(
         scope: args.scope.clone(),
         accept: args.accept.clone(),
         apply: args.apply.into(),
+        setup: args.setup.clone(),
     });
 
     let cancel = async {

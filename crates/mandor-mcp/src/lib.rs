@@ -633,6 +633,7 @@ impl MandorServer {
             scope: input.scope.unwrap_or_default(),
             accept: None,
             apply: input.apply.map_or(ApplyMode::Auto, Into::into),
+            setup: None,
         })
     }
 

@@ -15,6 +15,8 @@
 //! - `env`: prints the sorted names of its environment variables as JSON and exits 0.
 //! - `bigline N`: prints a line of N bytes, then `{"after":true}`, and exits 0.
 //! - `exit CODE`: exits with CODE.
+//! - `write PATH TEXT`: writes TEXT to PATH (relative to the current directory, folders
+//!   made as needed) and exits 0.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -98,6 +100,15 @@ fn main() {
             let _ = out.write_all(b"\n{\"after\":true}\n");
         }
         "exit" => std::process::exit(arg(1).parse().unwrap_or(1)),
+        "write" => {
+            let path = PathBuf::from(arg(1));
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if std::fs::write(&path, arg(2)).is_err() {
+                std::process::exit(1);
+            }
+        }
         other => {
             eprintln!("testworker: unknown mode {other:?}");
             std::process::exit(64);

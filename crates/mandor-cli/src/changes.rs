@@ -87,9 +87,10 @@ pub(crate) fn describe(task_id: &str, w: &WriteOutcome, out: &mut dyn Write) {
         };
         let _ = writeln!(out, "  {mark} {}{counts}{scope}", f.path);
     }
-    if let Some(a) = &w.accept {
+    for (label, a) in [("setup command", &w.setup), ("accept check", &w.accept)] {
+        let Some(a) = a else { continue };
         let verdict = if a.passed { "passed" } else { "failed" };
-        let _ = writeln!(out, "mandor: accept check `{}` {verdict}", a.command);
+        let _ = writeln!(out, "mandor: {label} `{}` {verdict}", a.command);
         if !a.passed && !a.output_tail.is_empty() {
             for line in a
                 .output_tail

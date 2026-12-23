@@ -92,6 +92,7 @@
     cli_not_found: "CLI-nya tidak ada di PATH. Pasang dulu, lalu cek di halaman Pekerja.",
     subscription_busy: "Tugas langganan lain untuk CLI ini sedang berjalan; batas ToS-nya satu tugas sekaligus.",
     accept_failed: "Cek gagal, jadi perubahannya ditahan. Lihat keluaran ceknya di bawah.",
+    setup_failed: "Perintah persiapan (/setup) gagal, jadi agen tidak dijalankan. Lihat keluarannya di bawah.",
     out_of_scope: "Pekerja mengubah file di luar scope, jadi perubahannya ditahan.",
   };
   function errorLine(e: { kind: string; message: string }): string {

@@ -125,6 +125,9 @@ pub(crate) struct Worktree {
     /// or `""` at the root.
     pub prefix: String,
     pub base: String,
+    /// What the worker's changes are compared with: `base`, or, after a setup command,
+    /// a tree of the worktree as setup left it, so its files are not the worker's work.
+    pub diff_base: String,
     /// The worktree folder.
     pub path: PathBuf,
 }
@@ -250,9 +253,31 @@ pub(crate) async fn create(
         git,
         repo_root,
         prefix,
+        diff_base: base.clone(),
         base,
         path,
     })
+}
+
+/// Takes the worktree as the setup command left it (installed packages, a changed
+/// lock file) as the point the worker's changes are compared with.
+pub(crate) async fn mark_setup(wt: &mut Worktree) -> Result<(), MandorError> {
+    let g = &wt.git;
+    g.must(
+        &wt.path,
+        &["add", "-A"],
+        "record what the setup command made",
+    )
+    .await?;
+    let tree = g
+        .must(
+            &wt.path,
+            &["write-tree"],
+            "record what the setup command made",
+        )
+        .await?;
+    wt.diff_base = text(&tree).trim().to_string();
+    Ok(())
 }
 
 /// The last 8 characters of the task id (the random part), lower case, to keep Windows
@@ -288,7 +313,7 @@ pub(crate) async fn collect(wt: &Worktree) -> Result<(Vec<u8>, Vec<Change>), Man
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-renames",
-                &wt.base,
+                &wt.diff_base,
                 "--",
             ],
             "write the patch",
@@ -303,7 +328,7 @@ pub(crate) async fn collect(wt: &Worktree) -> Result<(Vec<u8>, Vec<Change>), Man
                 "--name-status",
                 "-z",
                 "--no-renames",
-                &wt.base,
+                &wt.diff_base,
                 "--",
             ],
             "list the changed files",
@@ -318,7 +343,7 @@ pub(crate) async fn collect(wt: &Worktree) -> Result<(Vec<u8>, Vec<Change>), Man
                 "--numstat",
                 "-z",
                 "--no-renames",
-                &wt.base,
+                &wt.diff_base,
                 "--",
             ],
             "count the changed lines",

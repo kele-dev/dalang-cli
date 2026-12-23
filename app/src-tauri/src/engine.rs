@@ -66,6 +66,8 @@ pub(crate) struct TaskInfo {
 pub(crate) struct WriteOptions {
     pub mode: WriteMode,
     pub accept: Option<String>,
+    /// Run in the fresh worktree before the worker (`/setup`).
+    pub setup: Option<String>,
     /// From `@path` in the message.
     pub scope: Vec<String>,
 }
@@ -276,6 +278,7 @@ impl Engine {
                 helper.role.label()
             ));
         }
+        let setup = if writes { write.setup.clone() } else { None };
         let (scope, accept, apply) = if writes {
             let scope = mandor_core::scope::normalize_all(&write.scope)
                 .map_err(|e| format!("Scope tidak valid: {}", e.message))?;
@@ -314,6 +317,7 @@ impl Engine {
             scope: scope.clone(),
             accept: accept.clone(),
             apply: apply.unwrap_or_default(),
+            setup,
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),

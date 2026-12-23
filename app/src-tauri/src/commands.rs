@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mandor_core::CliId;
 use mandor_core::WorkerResult;
 use mandor_core::policy::POLICY_CHECKED_ON;
+use mandor_core::project_file::{self, ProjectFile};
 use mandor_core::team::{self, Team, TeamIssue, Template};
 use mandor_core::write::WriteOutcome;
 use mandor_runner::Action;
@@ -230,6 +231,7 @@ pub(crate) fn start_task(
         let write = WriteOptions {
             mode: p.write_mode,
             accept: p.accept.clone(),
+            setup: p.setup.clone(),
             scope: scope.unwrap_or_default(),
         };
         (team, write)
@@ -249,6 +251,131 @@ pub(crate) fn set_project_write(
 ) -> Result<Project, String> {
     let mut c = state.config_mut();
     c.set_project_write(&path, mode, accept)?;
+    state.save(&c)?;
+    c.project(&path)
+        .cloned()
+        .ok_or_else(|| "folder hilang".into())
+}
+
+/// Sets the setup command of a folder (`/setup`), run before the worker of a task that
+/// writes.
+#[tauri::command]
+pub(crate) fn set_project_setup(
+    state: State<'_, AppState>,
+    path: String,
+    setup: Option<String>,
+) -> Result<Project, String> {
+    let mut c = state.config_mut();
+    c.set_project_setup(&path, setup)?;
+    state.save(&c)?;
+    c.project(&path)
+        .cloned()
+        .ok_or_else(|| "folder hilang".into())
+}
+
+/// What a folder's `mandor.json` suggests, for the question in the conversation.
+#[derive(Debug, Serialize)]
+pub(crate) struct ProjectFileView {
+    setup: Option<String>,
+    check: Option<String>,
+    mode: Option<String>,
+    /// Why the file cannot be used; the user can only ignore it then.
+    error: Option<String>,
+    fingerprint: String,
+}
+
+/// Reads the folder's `mandor.json`. Nothing in it is used until the user answers.
+fn read_project_file(folder: &str) -> Option<Result<ProjectFile, String>> {
+    let path = PathBuf::from(folder).join(project_file::FILE_NAME);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if meta.len() > project_file::MAX_BYTES {
+        return Some(Err(format!(
+            "lebih besar dari {} KB",
+            project_file::MAX_BYTES / 1024
+        )));
+    }
+    Some(match std::fs::read_to_string(&path) {
+        Ok(text) => ProjectFile::parse(&text),
+        Err(e) => Err(format!("tidak bisa dibaca ({e})")),
+    })
+}
+
+fn fingerprint_of(read: &Result<ProjectFile, String>) -> String {
+    match read {
+        Ok(f) => f.fingerprint(),
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+/// The folder's `mandor.json` when it suggests something the user has not answered yet.
+#[tauri::command]
+pub(crate) fn project_file_suggestion(
+    state: State<'_, AppState>,
+    path: String,
+) -> Option<ProjectFileView> {
+    let read = read_project_file(&path)?;
+    let fingerprint = fingerprint_of(&read);
+    let c = state.config();
+    let p = c.project(&path)?;
+    if p.mandor_json_seen.as_deref() == Some(fingerprint.as_str()) {
+        return None;
+    }
+    match read {
+        Ok(f) => {
+            let mode_now = serde_json::to_value(p.write_mode)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string));
+            let same =
+                |want: &Option<String>, have: &Option<String>| want.is_none() || want == have;
+            if f.is_empty()
+                || (same(&f.setup, &p.setup)
+                    && same(&f.check, &p.accept)
+                    && same(&f.mode, &mode_now))
+            {
+                return None;
+            }
+            Some(ProjectFileView {
+                setup: f.setup,
+                check: f.check,
+                mode: f.mode,
+                error: None,
+                fingerprint,
+            })
+        }
+        Err(error) => Some(ProjectFileView {
+            setup: None,
+            check: None,
+            mode: None,
+            error: Some(error),
+            fingerprint,
+        }),
+    }
+}
+
+/// The user's answer to the folder's `mandor.json`: use its suggestions, or ignore this
+/// version of the file. The file is read again, and a file that changed since the
+/// question was shown is not used.
+#[tauri::command]
+pub(crate) fn answer_project_file(
+    state: State<'_, AppState>,
+    path: String,
+    fingerprint: String,
+    use_it: bool,
+) -> Result<Project, String> {
+    let read = read_project_file(&path).ok_or("mandor.json sudah tidak ada")?;
+    if fingerprint_of(&read) != fingerprint {
+        return Err("mandor.json berubah sejak ditampilkan. Lihat lagi isinya dulu".into());
+    }
+    let file = match (&read, use_it) {
+        (Ok(f), true) => Some(f),
+        (Err(e), true) => return Err(format!("mandor.json tidak bisa dipakai: {e}")),
+        (_, false) => None,
+    };
+    let mut c = state.config_mut();
+    c.answer_project_file(&path, fingerprint, file)?;
     state.save(&c)?;
     c.project(&path)
         .cloned()

@@ -11,6 +11,7 @@
     type WriteMode,
   } from "./api";
   import { store } from "./store.svelte";
+  import ProjectFileBanner from "./ProjectFileBanner.svelte";
   import TaskBlock from "./TaskBlock.svelte";
   import UndoList from "./UndoList.svelte";
 
@@ -46,6 +47,7 @@
     { name: "undo", help: "Daftar perubahan yang bisa di-undo (juga Esc dua kali)" },
     { name: "diff", help: "Buka diff tugas terakhir yang mengubah file di panel kanan" },
     { name: "cek", args: "<perintah>", help: "Perintah cek untuk tugas yang menulis, misalnya /cek npm test (/cek hapus menghapusnya)" },
+    { name: "setup", args: "<perintah>", help: "Persiapan di salinan repo sebelum agen menulis, misalnya /setup npm ci (/setup hapus menghapusnya)" },
     { name: "izin", help: "Ganti mode tulis (juga Shift+Tab)" },
     { name: "usage", help: "Pemakaian token per model (mulai v0.5)" },
   ];
@@ -192,6 +194,28 @@
           store
             .setWrite(writeMode, arg)
             .then(() => note([`Perintah cek: ${arg}. Mandor menjalankannya sendiri di worktree, tanpa API key-mu, maksimal 10 menit.`]))
+            .catch((e) => note([errorText(e)], true));
+        }
+        break;
+      }
+      case "setup": {
+        const setup = store.project?.setup ?? null;
+        if (!arg) {
+          note([
+            setup
+              ? `Persiapan folder ini: ${setup}. Dijalankan di salinan repo sebelum penulis kode atau penguji mulai; file yang dibuatnya tidak ikut di diff.`
+              : "Folder ini belum punya perintah persiapan. Contoh: /setup npm ci",
+          ]);
+        } else if (arg.toLowerCase() === "hapus") {
+          void store.setSetup(null).then(() => note(["Perintah persiapan dihapus"]));
+        } else {
+          store
+            .setSetup(arg)
+            .then(() =>
+              note([
+                `Persiapan: ${arg}. Mandor menjalankannya di salinan repo sebelum agen menulis, tanpa API key-mu, maksimal 10 menit. Kalau gagal, tugasnya berhenti.`,
+              ]),
+            )
             .catch((e) => note([errorText(e)], true));
         }
         break;
@@ -441,6 +465,7 @@
 
     <div class="transcript" bind:this={scroller}>
       <div class="column">
+      <ProjectFileBanner />
       {#if !store.entries.length && !notes.length}
         <div class="hint muted">
           {#if store.team}
