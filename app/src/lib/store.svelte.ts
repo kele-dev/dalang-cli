@@ -7,10 +7,13 @@ import {
   type AgentEvent,
   type AppInfo,
   type Counts,
+  type ChangeAction,
   type Project,
   type TaskInfo,
   type Team,
   type TeamsView,
+  type WriteMode,
+  type WriteOutcome,
 } from "./api";
 
 export interface Entry {
@@ -49,6 +52,10 @@ class AppStore {
   counts: Counts = $state({ running: 0, queued: 0, paused: false });
   entries: Entry[] = $state([]);
   tasks: Record<string, TaskView> = $state({});
+  /** The newest record of each task's changes, after Terapkan, Buang or Undo. */
+  changes: Record<string, WriteOutcome> = $state({});
+  /** The undo list is open (/undo, or Esc twice). */
+  showUndo = $state(false);
   showFirstRun = $state(false);
   confirmQuit = $state(false);
   /** A Tim to open in the editor (id, or "new:<template>"). */
@@ -162,9 +169,9 @@ class AppStore {
     await this.loadProjects();
   }
 
-  async send(mention: string, goal: string) {
+  async send(mention: string, goal: string, scope: string[] = []) {
     if (!this.current) throw new Error("Buka folder proyek dulu");
-    const info = await api.startTask(this.current, mention, goal);
+    const info = await api.startTask(this.current, mention, goal, scope);
     this.onTask(info);
     this.entries = [
       ...this.entries,
@@ -176,6 +183,39 @@ class AppStore {
 
   cancel(taskId: string) {
     return api.cancelTask(taskId);
+  }
+
+  /** Sets the write mode and the check command of the open folder. */
+  async setWrite(mode: WriteMode, accept: string | null) {
+    if (!this.current) return;
+    const p = await api.setProjectWrite(this.current, mode, accept);
+    this.projects = this.projects.map((x) => (x.path === p.path ? p : x));
+  }
+
+  /** The record of a task's changes: the newest one known. */
+  writeOf(taskId: string): WriteOutcome | null {
+    return this.changes[taskId] ?? this.tasks[taskId]?.info?.result?.write ?? null;
+  }
+
+  /** Terapkan, Buang or Undo. Throws the message to show when it fails. */
+  async act(taskId: string, action: ChangeAction) {
+    try {
+      this.changes[taskId] = await api.changeAction(taskId, action);
+    } catch (e) {
+      // The record may have changed (a conflict is saved); read it again.
+      const view = await api.taskChanges(taskId).catch(() => null);
+      if (view) this.changes[taskId] = view.write;
+      throw e;
+    }
+  }
+
+  /** Tasks of this folder whose changes are applied, newest first, for the undo list. */
+  async undoable(): Promise<[string, WriteOutcome][]> {
+    const ids = this.entries.map((e) => e.task_id);
+    if (!ids.length) return [];
+    const list = await api.changesFor(ids);
+    for (const [id, w] of list) this.changes[id] = w;
+    return list.filter(([, w]) => w.state === "applied");
   }
 
   cancelAllRunning() {

@@ -24,6 +24,12 @@
 - Error kinds `accept_failed` and `out_of_scope` (exit code 1).
 - Tim: the roles Penguji and Penulis kode can be used, with Claude Code or Codex, and a
   template with both.
+- The desktop app runs the writing roles. Changes show under the task's answer with a diff
+  per file and the buttons Terapkan, Buang and Undo, with the accept check's output. `@folder`
+  and `@file` in a message to Penulis kode or Penguji become its scope. Each folder has a
+  write mode (Shift+Tab or `/izin`): tulis otomatis dengan undo, tulis dengan persetujuan, or
+  baca saja. `/cek <command>` sets the folder's check command, `/diff` opens the newest diff,
+  and Esc twice or `/undo` lists the changes that can be undone.
 - Update notices in the desktop app. Mandor checks the latest GitHub Release when it starts
   and every six hours; when a newer version is out it shows **Mandor x.y.z tersedia** with
   **Update sekarang** (download, check the signature, install with a progress bar, open

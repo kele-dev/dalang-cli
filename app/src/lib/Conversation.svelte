@@ -1,8 +1,18 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { authLabel, CLI_NAMES, errorText, roleLabel } from "./api";
+  import {
+    authLabel,
+    CLI_NAMES,
+    errorText,
+    roleLabel,
+    roleWrites,
+    WRITE_MODES,
+    writeModeLabel,
+    type WriteMode,
+  } from "./api";
   import { store } from "./store.svelte";
   import TaskBlock from "./TaskBlock.svelte";
+  import UndoList from "./UndoList.svelte";
 
   let { onPickFolder }: { onPickFolder: () => void } = $props();
 
@@ -17,6 +27,11 @@
   let searching = $state(false);
   let box: HTMLTextAreaElement | undefined = $state();
   let scroller: HTMLDivElement | undefined = $state();
+  let lastEsc = 0;
+  /** The task whose diff /diff opened. */
+  let diffFor: string | null = $state(null);
+
+  const writeMode = $derived<WriteMode>(store.project?.write_mode ?? "auto");
 
   const mentions = $derived(store.team ? store.mentionsOf(store.team.id) : []);
   const live = $derived(store.liveForProject());
@@ -31,7 +46,10 @@
     { name: "tim", help: "Buka halaman Tim" },
     { name: "config", help: "Buka Pengaturan" },
     { name: "clear", help: "Kosongkan percakapan folder ini (tugas tetap tercatat)" },
-    { name: "undo", help: "Daftar undo per tugas (mulai v0.3)" },
+    { name: "undo", help: "Daftar perubahan yang bisa di-undo (juga Esc dua kali)" },
+    { name: "diff", help: "Buka diff tugas terakhir yang mengubah file" },
+    { name: "cek", args: "<perintah>", help: "Perintah cek untuk tugas yang menulis, misalnya /cek npm test (/cek hapus menghapusnya)" },
+    { name: "izin", help: "Ganti mode tulis (juga Shift+Tab)" },
     { name: "usage", help: "Pemakaian token per model (mulai v0.5)" },
   ];
 
@@ -91,8 +109,9 @@
       case "help":
         note([
           "Kirim tugas: @peran lalu tugasnya, misalnya @reviewer cek perubahan di src/auth",
+          "Penulis kode dan penguji bekerja di salinan repo (worktree). Tambah @folder atau @file untuk membatasi scope, misalnya @penulis @src/auth perbaiki login",
           ...COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""}: ${c.help}`),
-          "Enter mengirim, Shift+Enter baris baru, Esc membatalkan tugas terakhir yang berjalan",
+          "Enter mengirim, Shift+Enter baris baru, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
           "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap, Ctrl+T: panel pekerja, Ctrl+B: sidebar",
         ]);
         break;
@@ -149,7 +168,38 @@
         notes = [];
         break;
       case "undo":
-        note(["Undo datang bersama tugas yang menulis file di v0.3. Tugas di versi ini hanya membaca."]);
+        store.showUndo = true;
+        break;
+      case "diff": {
+        const last = [...store.entries].reverse().find((e) => store.writeOf(e.task_id)?.files.length);
+        if (last) {
+          diffFor = last.task_id;
+          void scrollDown();
+        } else {
+          note(["Belum ada tugas yang mengubah file di percakapan ini"]);
+        }
+        break;
+      }
+      case "cek": {
+        const accept = store.project?.accept ?? null;
+        if (!arg) {
+          note([
+            accept
+              ? `Perintah cek folder ini: ${accept}. Dijalankan di worktree setelah penulis kode atau penguji selesai.`
+              : "Folder ini belum punya perintah cek. Contoh: /cek npm test",
+          ]);
+        } else if (arg.toLowerCase() === "hapus") {
+          void store.setWrite(writeMode, null).then(() => note(["Perintah cek dihapus"]));
+        } else {
+          store
+            .setWrite(writeMode, arg)
+            .then(() => note([`Perintah cek: ${arg}. Mandor menjalankannya sendiri di worktree, tanpa API key-mu, maksimal 10 menit.`]))
+            .catch((e) => note([errorText(e)], true));
+        }
+        break;
+      }
+      case "izin":
+        cycleMode();
         break;
       case "usage":
         note(["Halaman Pemakaian datang di v0.5. Token hari ini per CLI ada di halaman Pekerja."]);
@@ -179,8 +229,17 @@
       note([`Sebut agennya dulu, misalnya @${mentions[0] ?? "reviewer"} ${line}, atau pilih agen bawaan dengan /pakai`], true);
       return;
     }
+    // For roles that write, @folder and @file in the message become the scope.
+    const helper = store.team?.helpers[mentions.indexOf(mention.toLowerCase())];
+    const scope: string[] = [];
+    if (helper && roleWrites(helper.role)) {
+      for (const s of goal.matchAll(/(?:^|\s)@([^\s@]+)/g)) {
+        const p = s[1] ?? "";
+        if (p && !mentions.includes(p.toLowerCase())) scope.push(p);
+      }
+    }
     try {
-      await store.send(mention, goal);
+      await store.send(mention, goal, scope);
       text = "";
       historyPos = -1;
       void scrollDown();
@@ -224,12 +283,28 @@
       void submit();
       return;
     }
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      cycleMode();
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       if (searching) {
         searching = false;
         return;
       }
+      if (store.showUndo) {
+        store.showUndo = false;
+        return;
+      }
+      const now = Date.now();
+      if (now - lastEsc < 600) {
+        lastEsc = 0;
+        store.showUndo = true;
+        return;
+      }
+      lastEsc = now;
       const newest = [...live].reverse().find((t) => t.phase === "running") ?? live[live.length - 1];
       if (newest) void store.cancel(newest.task_id);
       return;
@@ -256,6 +331,15 @@
     }
   }
 
+  function cycleMode() {
+    const order = WRITE_MODES.map((m) => m.id);
+    const next = order[(order.indexOf(writeMode) + 1) % order.length] ?? "auto";
+    store
+      .setWrite(next, store.project?.accept ?? null)
+      .then(() => note([`Mode: ${writeModeLabel(next)}. ${WRITE_MODES.find((m) => m.id === next)?.help ?? ""}`]))
+      .catch((err) => note([errorText(err)], true));
+  }
+
   function onGlobalKey(e: KeyboardEvent) {
     if (!e.ctrlKey) return;
     const k = e.key.toLowerCase();
@@ -274,6 +358,8 @@
     notes = [];
     defaultAgent = null;
     historyPos = -1;
+    diffFor = null;
+    store.showUndo = false;
     void scrollDown();
   });
 
@@ -315,7 +401,10 @@
       {:else}
         <button class="small" onclick={() => { store.view = "teams"; store.editTeam = "new:claude-codex"; }}>Susun Tim</button>
       {/if}
-      <button class="small right" title="Lupakan folder ini dari daftar" onclick={() => store.current && store.forgetProject(store.current)}>Lupakan folder</button>
+      <button class="small mode right" title="Mode tulis (Shift+Tab)" onclick={cycleMode}>
+        {writeModeLabel(writeMode)}
+      </button>
+      <button class="small" title="Lupakan folder ini dari daftar" onclick={() => store.current && store.forgetProject(store.current)}>Lupakan folder</button>
     </div>
 
     <div class="transcript" bind:this={scroller}>
@@ -324,14 +413,15 @@
           {#if store.team}
             Tulis <code>@{mentions[0]}</code> lalu tugasnya, misalnya
             <code>@{mentions[0]} review perubahan terakhir di folder ini</code>. Ketik <code>/help</code> untuk perintah.
-            Di versi ini semua peran hanya membaca.
+            Penulis kode dan penguji bekerja di salinan repo, lalu perubahannya tampil sebagai diff yang bisa kamu
+            terapkan, buang atau undo.
           {:else}
             Pilih Tim untuk folder ini di atas, atau susun yang baru.
           {/if}
         </div>
       {/if}
       {#each store.entries as entry (entry.task_id)}
-        <TaskBlock {entry} {expandAll} />
+        <TaskBlock {entry} {expandAll} openDiff={entry.task_id === diffFor} />
       {/each}
       {#each notes as n (n.id)}
         <div class={["note", { bad: n.error }]}>
@@ -339,6 +429,8 @@
         </div>
       {/each}
     </div>
+
+    {#if store.showUndo}<UndoList />{/if}
 
     {#if showPanel && live.length}
       <div class="panel">
@@ -383,7 +475,8 @@
 
 <style>
   .empty { max-width: 560px; margin: 64px auto; padding: 0 16px; }
-  .conv { display: grid; grid-template-rows: auto 1fr auto auto; height: 100%; min-height: 0; }
+  .conv { display: grid; grid-template-rows: auto 1fr auto auto auto; height: 100%; min-height: 0; }
+  .mode { color: var(--accent); }
   .teambar {
     display: flex;
     gap: 12px;

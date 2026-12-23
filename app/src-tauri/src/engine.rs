@@ -1,5 +1,8 @@
-//! The task engine of the app: it starts read-only tasks on a Tim's helper agents,
-//! streams their events to the window, queues messages for a busy agent, and cancels.
+//! The task engine of the app: it starts tasks on a Tim's helper agents, streams their
+//! events to the window, queues messages for a busy agent, and cancels. Tasks of the
+//! Penulis kode and Penguji roles write in their own worktree ("Tulis aman", see
+//! `mandor-runner`); the folder's write mode decides whether their changes are applied
+//! by themselves or wait for the user.
 //!
 //! Each helper agent runs one task at a time; a message sent while it is busy waits in
 //! its queue. The tray can pause the queue. The ToS checks happen twice: the Tim is
@@ -13,14 +16,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use mandor_adapters::HostEnv;
 use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
-use mandor_core::{AgentEvent, Timeouts, WorkerResult, Ymd};
+use mandor_core::{AgentEvent, ApplyMode, Timeouts, WorkerResult, Ymd};
 use mandor_runner::{Runner, TaskRequest};
 use mandor_store::Origin;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
 
-use crate::config::Settings;
+use crate::config::{Settings, WriteMode};
 
 /// Event names the window listens to.
 pub(crate) const EVENT_TASK: &str = "mandor://task";
@@ -49,8 +52,22 @@ pub(crate) struct TaskInfo {
     pub model: Option<String>,
     pub kind: String,
     pub goal: String,
+    /// Tasks that write: the paths they may change (empty: the whole folder).
+    pub scope: Vec<String>,
+    /// Tasks that write: `auto` or `manual`.
+    pub apply: Option<&'static str>,
+    pub accept: Option<String>,
     pub phase: Phase,
     pub result: Option<WorkerResult>,
+}
+
+/// How a task that writes should run, from the folder's settings and the message.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WriteOptions {
+    pub mode: WriteMode,
+    pub accept: Option<String>,
+    /// From `@path` in the message.
+    pub scope: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -189,7 +206,7 @@ impl Engine {
         team: &Team,
         mention: &str,
         goal: String,
-        allow_experimental: bool,
+        write: WriteOptions,
     ) -> Result<TaskInfo, String> {
         let goal = goal.trim().to_string();
         if goal.is_empty() {
@@ -227,14 +244,24 @@ impl Engine {
             .helpers
             .get(index)
             .ok_or_else(|| "agen tidak ditemukan".to_string())?;
-        if helper.role.writes() {
+        let writes = helper.role.writes();
+        if writes && write.mode == WriteMode::ReadOnly {
             return Err(format!(
-                "Peran {} butuh layar diff, terapkan dan undo di app, yang datang di update app berikutnya. \
-                 Untuk sekarang pakai perintah mandor run --kind {}",
-                helper.role.label(),
-                helper.role.task_kind()
+                "Folder ini dalam mode baca saja, jadi tugas untuk {} tidak dikirim. Tekan Shift+Tab untuk mengganti mode",
+                helper.role.label()
             ));
         }
+        let (scope, accept, apply) = if writes {
+            let scope = mandor_core::scope::normalize_all(&write.scope)
+                .map_err(|e| format!("Scope tidak valid: {}", e.message))?;
+            let apply = match write.mode {
+                WriteMode::Auto => ApplyMode::Auto,
+                _ => ApplyMode::Manual,
+            };
+            (scope, write.accept.clone(), Some(apply))
+        } else {
+            (vec![], None, None)
+        };
         let mention = team::helper_mentions(team)
             .get(index)
             .cloned()
@@ -256,10 +283,12 @@ impl Engine {
             cwd: Some(project.clone()),
             timeouts: Timeouts::default(),
             origin: Origin::App,
-            allow_experimental,
-            scope: vec![],
-            accept: None,
-            apply: mandor_core::ApplyMode::Auto,
+            // Experimental adapters run only when turned on in Settings, which sets
+            // MANDOR_EXPERIMENTAL for the runner; a task cannot turn them on by itself.
+            allow_experimental: false,
+            scope: scope.clone(),
+            accept: accept.clone(),
+            apply: apply.unwrap_or_default(),
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),
@@ -272,6 +301,9 @@ impl Engine {
             model: task.spec().model.clone(),
             kind: task.spec().kind.as_str().to_string(),
             goal,
+            scope: task.spec().scope.clone(),
+            apply: apply.map(ApplyMode::as_str),
+            accept,
             phase: Phase::Queued,
             result: None,
         };
@@ -373,6 +405,26 @@ impl Engine {
         let row = runner.task_row(task_id)?;
         Some((row.state.as_str().to_string(), runner.load_result(task_id)))
     }
+}
+
+/// The message of a failed apply, undo or discard, in Indonesian for the window. The
+/// runner's English text follows in brackets.
+pub(crate) fn explain_change_error(e: &mandor_core::MandorError) -> String {
+    let m = &e.message;
+    let plain = if m.starts_with("cannot undo") {
+        "Undo tidak bisa: file-nya sudah berubah lagi sejak diterapkan. Tidak ada yang diubah."
+    } else if m.starts_with("cannot apply") {
+        "Belum bisa diterapkan: foldermu berubah di tempat yang sama. Tidak ada yang ditimpa."
+    } else if m.contains("outside the scope") {
+        "Ada file di luar scope. Pilih Terapkan semua kalau kamu tetap mau."
+    } else if m.contains("undo them first") {
+        "Perubahan ini sudah diterapkan. Undo dulu sebelum membuangnya."
+    } else if m.contains("another apply or undo") {
+        "Masih ada terapkan atau undo lain yang berjalan. Coba lagi sebentar."
+    } else {
+        return m.clone();
+    };
+    format!("{plain} ({m})")
 }
 
 /// The environment the runner sees: Mandor's own, plus stored API keys and the

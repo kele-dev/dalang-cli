@@ -111,7 +111,7 @@
         <select bind:value={h.role}>
           {#each ROLES as r (r.id)}
             <option value={r.id} disabled={!r.available}>
-              {r.label}{r.available ? "" : ` (mulai ${r.since})`}
+              {r.label}{r.available ? (r.writes ? " (menulis, Claude Code atau Codex)" : "") : ` (mulai ${r.since})`}
             </option>
           {/each}
         </select>

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { authLabel, CLI_NAMES, type AgentEvent, type CliId } from "./api";
+  import Changes from "./Changes.svelte";
   import { store, type Entry } from "./store.svelte";
 
-  let { entry, expandAll }: { entry: Entry; expandAll: boolean } = $props();
+  let { entry, expandAll, openDiff = false }: { entry: Entry; expandAll: boolean; openDiff?: boolean } =
+    $props();
 
   let open = $state(false);
   const view = $derived(store.tasks[entry.task_id]);
@@ -11,6 +13,7 @@
   const phase = $derived(info?.phase ?? (view?.state === "queued" || view?.state === "running" ? view.state : "done"));
   const status = $derived(result?.status ?? view?.state ?? "?");
   const showSteps = $derived(open || expandAll);
+  const write = $derived(store.writeOf(entry.task_id));
 
   const STATUS: Record<string, string> = {
     queued: "antre",
@@ -55,6 +58,8 @@
     auth_missing: "API key belum ada. Simpan di Pengaturan, atau set di environment.",
     cli_not_found: "CLI-nya tidak ada di PATH. Pasang dulu, lalu cek di halaman Pekerja.",
     subscription_busy: "Tugas langganan lain untuk CLI ini sedang berjalan; batas ToS-nya satu tugas sekaligus.",
+    accept_failed: "Cek gagal, jadi perubahannya ditahan. Lihat keluaran ceknya di bawah.",
+    out_of_scope: "Pekerja mengubah file di luar scope, jadi perubahannya ditahan.",
   };
   function errorLine(e: { kind: string; message: string }): string {
     const plain = ERRORS[e.kind];
@@ -131,6 +136,7 @@
       <div class="final">{answer()}</div>
     {/if}
     {#each result.warnings as w (w)}<div class="warn">⚠ {w}</div>{/each}
+    {#if write}<Changes taskId={entry.task_id} {write} {openDiff} />{/if}
     <div class="muted meta">
       {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()} · {tokens()}{/if}
     </div>

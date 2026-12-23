@@ -14,12 +14,31 @@ export const CLI_NAMES: Record<CliId, string> = {
 };
 export const ALL_CLIS: CliId[] = ["claude", "codex", "agy", "opencode", "omp"];
 
-export const ROLES: { id: Role; label: string; mention: string; available: boolean; since: string }[] = [
-  { id: "researcher", label: "Peneliti", mention: "peneliti", available: true, since: "v0.2" },
-  { id: "reviewer", label: "Reviewer", mention: "reviewer", available: true, since: "v0.2" },
-  { id: "tester", label: "Penguji", mention: "penguji", available: false, since: "v0.3" },
-  { id: "coder", label: "Penulis kode", mention: "penulis", available: false, since: "v0.3" },
+export const ROLES: {
+  id: Role;
+  label: string;
+  mention: string;
+  available: boolean;
+  since: string;
+  writes: boolean;
+}[] = [
+  { id: "researcher", label: "Peneliti", mention: "peneliti", available: true, since: "v0.2", writes: false },
+  { id: "reviewer", label: "Reviewer", mention: "reviewer", available: true, since: "v0.2", writes: false },
+  { id: "tester", label: "Penguji", mention: "penguji", available: true, since: "v0.3", writes: true },
+  { id: "coder", label: "Penulis kode", mention: "penulis", available: true, since: "v0.3", writes: true },
 ];
+/** Roles that write run on Claude Code or Codex only. */
+export const WRITE_CLIS: CliId[] = ["claude", "codex"];
+export const roleWrites = (r: Role) => ROLES.find((x) => x.id === r)?.writes ?? false;
+
+/** What tasks that write may do in a folder (Shift+Tab). */
+export type WriteMode = "read_only" | "approve" | "auto";
+export const WRITE_MODES: { id: WriteMode; label: string; help: string }[] = [
+  { id: "auto", label: "tulis otomatis dengan undo", help: "Perubahan diterapkan kalau scope bersih dan cek lulus; bisa di-undo" },
+  { id: "approve", label: "tulis dengan persetujuan", help: "Perubahan menunggu kamu menekan Terapkan atau Buang" },
+  { id: "read_only", label: "baca saja", help: "Tugas untuk Penulis kode dan Penguji tidak dikirim" },
+];
+export const writeModeLabel = (m: WriteMode) => WRITE_MODES.find((x) => x.id === m)?.label ?? m;
 export const roleLabel = (r: Role) => ROLES.find((x) => x.id === r)?.label ?? r;
 export const authLabel = (m: AuthMode | string) => (m === "api_key" ? "API key" : "Langganan");
 
@@ -120,7 +139,52 @@ export interface Project {
   path: string;
   team_id: string | null;
   last_opened_unix: number;
+  write_mode: WriteMode;
+  accept: string | null;
 }
+
+export type ApplyState = "no_changes" | "pending" | "applied" | "conflict" | "discarded" | "undone";
+export type HoldReason = "manual_mode" | "test_task" | "worker_failed" | "accept_failed" | "out_of_scope";
+
+export interface FileDiff {
+  path: string;
+  change: "added" | "modified" | "deleted";
+  in_scope: boolean;
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface AcceptOutcome {
+  command: string;
+  passed: boolean;
+  exit_code: number | null;
+  timed_out: boolean;
+  duration_ms: number;
+  output_tail: string;
+}
+
+export interface WriteOutcome {
+  apply_mode: "auto" | "manual";
+  state: ApplyState;
+  held?: HoldReason | null;
+  scope: string[];
+  base: string;
+  repo_root: string;
+  prefix: string;
+  files: FileDiff[];
+  accept?: AcceptOutcome | null;
+  updated_at?: string | null;
+  note?: string | null;
+}
+
+export interface ChangesView {
+  task_id: string;
+  write: WriteOutcome;
+  patch: string;
+  patch_cut: boolean;
+}
+
+export type ChangeAction = "apply" | "apply_force" | "undo" | "discard";
 
 export interface Usage {
   input_tokens: number | null;
@@ -147,6 +211,7 @@ export interface WorkerResult {
   warnings: string[];
   usage: Usage;
   duration_ms: number;
+  write?: WriteOutcome | null;
 }
 
 export type AgentEvent =
@@ -174,6 +239,9 @@ export interface TaskInfo {
   model: string | null;
   kind: string;
   goal: string;
+  scope?: string[];
+  apply?: "auto" | "manual" | null;
+  accept?: string | null;
   phase: Phase;
   result: WorkerResult | null;
 }
@@ -211,8 +279,14 @@ export const api = {
   setProjectTeam: (path: string, teamId: string | null) =>
     invoke<void>("set_project_team", { path, teamId }),
   forgetProject: (path: string) => invoke<void>("forget_project", { path }),
-  startTask: (project: string, mention: string, goal: string) =>
-    invoke<TaskInfo>("start_task", { project, mention, goal }),
+  startTask: (project: string, mention: string, goal: string, scope: string[]) =>
+    invoke<TaskInfo>("start_task", { project, mention, goal, scope }),
+  setProjectWrite: (path: string, mode: WriteMode, accept: string | null) =>
+    invoke<Project>("set_project_write", { path, mode, accept }),
+  taskChanges: (taskId: string) => invoke<ChangesView | null>("task_changes", { taskId }),
+  changesFor: (taskIds: string[]) => invoke<[string, WriteOutcome][]>("changes_for", { taskIds }),
+  changeAction: (taskId: string, action: ChangeAction) =>
+    invoke<WriteOutcome>("change_action", { taskId, action }),
   cancelTask: (taskId: string) => invoke<boolean>("cancel_task", { taskId }),
   liveTasks: () => invoke<TaskInfo[]>("live_tasks"),
   counts: () => invoke<Counts>("counts"),
