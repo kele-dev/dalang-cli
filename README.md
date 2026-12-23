@@ -445,6 +445,11 @@ The same session is what steering a running worker and a clean interrupt will bu
   **Tolak**. The task waits for your answer; the idle limit is held while it waits, the total
   limit is not. The sidebar marks the task *Butuh izin*. A request still open when the turn
   ends is withdrawn.
+- **Messages to a running task:** in the window, Ctrl+Enter adds your message to the agent's
+  running turn (`turn/steer`), for example "pakai tabel yang sudah ada". Enter still sends a
+  new task, which waits in the agent's queue. The conversation shows the message under the
+  task as *disisipkan* (or *ditolak* with Codex's reason). Other workers cannot take one, and
+  the window says so.
 - **`mandor run` and `mandor mcp`** run with approval policy `never`: nobody is there to
   answer, so Codex stays in the sandbox and asks for nothing; any request it still sends is
   declined.

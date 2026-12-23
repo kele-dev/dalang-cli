@@ -22,6 +22,8 @@
 //! 4. `turn/start` (id 4) with the prompt.
 //! 5. `turn/completed` ends the run: stdin closes and the server exits.
 //!
+//! While the turn runs, a message from the user can be added to it (`turn/steer`).
+//!
 //! Any other request from the server is declined (approvals nobody can answer) or
 //! answered with an error, so a run never waits on an answer nobody can give.
 
@@ -42,6 +44,8 @@ const ID_INITIALIZE: u64 = 1;
 const ID_LOGIN: u64 = 2;
 const ID_THREAD: u64 = 3;
 const ID_TURN: u64 = 4;
+/// Steering requests count up from here.
+const ID_STEER_FIRST: u64 = 100;
 
 /// Whether Codex workers run through `codex app-server`.
 pub fn enabled(host: &HostEnv) -> bool {
@@ -102,6 +106,10 @@ pub struct AppServerDecoder {
     pending: HashMap<String, Value>,
     /// Answers sent, until the server says the request is resolved.
     answered: HashMap<String, ApprovalDecision>,
+    turn_id: Option<String>,
+    next_steer: u64,
+    /// Steering messages sent, by request id, until the server answers.
+    steers: HashMap<u64, String>,
 }
 
 impl std::fmt::Debug for AppServerDecoder {
@@ -133,6 +141,9 @@ impl AppServerDecoder {
             interactive,
             pending: HashMap::new(),
             answered: HashMap::new(),
+            turn_id: None,
+            next_steer: ID_STEER_FIRST,
+            steers: HashMap::new(),
         }
     }
 
@@ -163,6 +174,16 @@ impl AppServerDecoder {
     }
 
     fn on_response(&mut self, id: u64, v: &Value) -> Vec<AgentEvent> {
+        if let Some(text) = self.steers.remove(&id) {
+            let message = v
+                .get("error")
+                .map(|e| str_field(e, "message").unwrap_or_else(|| e.to_string()));
+            return vec![AgentEvent::Steered {
+                text,
+                accepted: message.is_none(),
+                message,
+            }];
+        }
         if let Some(err) = v.get("error") {
             let what = match id {
                 ID_INITIALIZE => "initialize",
@@ -215,6 +236,9 @@ impl AppServerDecoder {
             }
             (ID_TURN, Phase::StartingTurn) => {
                 self.phase = Phase::Running;
+                if let Some(id) = result.get("turn").and_then(|t| str_field(t, "id")) {
+                    self.turn_id = Some(id);
+                }
                 vec![]
             }
             _ => vec![other("response")],
@@ -496,6 +520,24 @@ impl Decoder for AppServerDecoder {
     fn waiting_for_user(&self) -> bool {
         !self.pending.is_empty()
     }
+
+    fn steer(&mut self, text: &str) -> bool {
+        let (Phase::Running, Some(thread), Some(turn)) =
+            (self.phase, self.thread_id.clone(), self.turn_id.clone())
+        else {
+            return false;
+        };
+        let id = self.next_steer;
+        self.next_steer += 1;
+        self.steers.insert(id, text.to_string());
+        let input = json!([{ "type": "text", "text": text, "text_elements": [] }]);
+        self.request(
+            id,
+            "turn/steer",
+            json!({ "threadId": thread, "input": input, "expectedTurnId": turn }),
+        );
+        true
+    }
 }
 
 fn other(ty: &str) -> AgentEvent {
@@ -702,6 +744,43 @@ mod tests {
             }
         );
         assert!(!d.waiting_for_user());
+    }
+
+    #[test]
+    fn a_message_can_be_added_to_the_running_turn() {
+        let mut d = decoder(None);
+        assert!(!d.steer("too early"));
+        d.feed(br#"{"id":1,"result":{}}"#);
+        d.feed(br#"{"id":3,"result":{"thread":{"id":"t1"}}}"#);
+        d.feed(br#"{"id":4,"result":{"turn":{"id":"u1","status":"inProgress"}}}"#);
+        d.take_writes();
+        assert!(d.steer("pakai tabel yang sudah ada"));
+        let w = writes(&mut d);
+        assert_eq!(w[0]["method"], "turn/steer");
+        assert_eq!(w[0]["id"], 100);
+        assert_eq!(w[0]["params"]["expectedTurnId"], "u1");
+        assert_eq!(
+            w[0]["params"]["input"][0]["text"],
+            "pakai tabel yang sudah ada"
+        );
+        let ev = d.feed(br#"{"id":100,"result":{"turnId":"u1"}}"#);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::Steered {
+                text: "pakai tabel yang sudah ada".into(),
+                accepted: true,
+                message: None
+            }]
+        );
+        assert!(d.steer("lagi"));
+        let ev = d.feed(br#"{"id":101,"error":{"code":-32600,"message":"no active turn"}}"#);
+        assert!(
+            matches!(&ev[0], AgentEvent::Steered { accepted: false, message: Some(m), .. } if m == "no active turn")
+        );
+        // The run goes on: a refused steer is not a failure.
+        assert!(!d.input_done());
+        d.feed(br#"{"method":"turn/completed","params":{"turn":{"status":"completed"}}}"#);
+        assert!(!d.steer("after the end"));
     }
 
     #[test]

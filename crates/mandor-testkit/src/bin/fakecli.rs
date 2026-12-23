@@ -15,7 +15,8 @@
 //! Its record then also lists the methods it got and the `thread/start` params; the API
 //! key is recorded only as `"<key>"`. With `"approval": "COMMAND"`, it first asks to run
 //! COMMAND (`item/commandExecution/requestApproval`), waits for the answer, records its
-//! decision and sends `serverRequest/resolved`.
+//! decision and sends `serverRequest/resolved`. `turn/steer` is answered and its text
+//! recorded under `steers`.
 //!
 //! It writes `<name>.record.json` with its arguments, the names (not the values) of its
 //! environment variables, its working directory and its stdin, then prints the fixture.
@@ -114,6 +115,7 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
     let mut thread_params = Value::Null;
     let mut login_key_given = false;
     let mut decision = Value::Null;
+    let mut steers = Vec::new();
     let approval = config
         .get("approval")
         .and_then(Value::as_str)
@@ -161,6 +163,10 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
                     "result": { "thread": { "id": "t-fake", "model": "gpt-fake" } },
                 }));
             }
+            "turn/steer" => {
+                steers.push(msg["params"]["input"][0]["text"].clone());
+                say(json!({ "id": id, "result": { "turnId": "u-fake" } }));
+            }
             "turn/start" => {
                 say(json!({
                     "id": id,
@@ -197,6 +203,7 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
         "thread_params": thread_params,
         "login_key": if login_key_given { "<key>" } else { "" },
         "decision": decision,
+        "steers": steers,
     });
     let _ = std::fs::write(dir.join(format!("{name}.record.json")), record.to_string());
 }

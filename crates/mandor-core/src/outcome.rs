@@ -56,6 +56,7 @@ impl Decoded {
             | AgentEvent::ToolResult { .. }
             | AgentEvent::ApprovalRequest { .. }
             | AgentEvent::ApprovalResolved { .. }
+            | AgentEvent::Steered { .. }
             | AgentEvent::Other { .. } => {}
         }
     }

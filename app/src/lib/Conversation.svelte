@@ -108,6 +108,7 @@
           "Kirim tugas: @peran lalu tugasnya, misalnya @reviewer cek perubahan di src/auth",
           "Penulis kode dan penguji bekerja di salinan repo (worktree). Tambah @folder atau @file untuk membatasi scope, misalnya @penulis @src/auth perbaiki login",
           ...COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""}: ${c.help}`),
+          "Ctrl+Enter menyisipkan pesan ke tugas agen yang sedang berjalan (Codex lewat app-server); Enter biasa memasukkannya ke antrean",
           "Enter mengirim, Shift+Enter baris baru, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
           "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap",
           "Ctrl+B: sidebar, Ctrl+J: panel kanan, Ctrl+Shift+D: Diff, Ctrl+T: Pekerja",
@@ -206,7 +207,12 @@
     }
   }
 
-  async function submit() {
+  /**
+   * Enter sends a new task (it waits in the agent's queue while the agent is busy).
+   * Ctrl+Enter adds the message to the agent's running task instead, where the worker
+   * can take one (Codex through the app server).
+   */
+  async function submit(steer = false) {
     const line = text.trim();
     if (!line) return;
     searching = false;
@@ -224,6 +230,28 @@
     }
     if (!mention) {
       note([`Sebut agennya dulu, misalnya @${mentions[0] ?? "reviewer"} ${line}, atau pilih agen bawaan dengan /pakai`], true);
+      return;
+    }
+    if (steer) {
+      const name = mention.toLowerCase();
+      const running = live.find((t) => t.agent === name && t.phase === "running");
+      if (!running) {
+        note([`@${name} tidak sedang bekerja di folder ini. Tekan Enter untuk mengirimnya sebagai tugas baru.`], true);
+        return;
+      }
+      try {
+        if (await store.steer(running.task_id, goal)) {
+          text = "";
+          historyPos = -1;
+          void scrollDown();
+        } else {
+          note([
+            `@${name} tidak bisa menerima pesan sisipan. Hanya Codex lewat app-server (Pengaturan > Codex) yang bisa. Tekan Enter untuk memasukkannya ke antrean.`,
+          ], true);
+        }
+      } catch (e) {
+        note([errorText(e)], true);
+      }
       return;
     }
     // For roles that write, @folder and @file in the message become the scope.
@@ -277,7 +305,7 @@
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void submit();
+      void submit(e.ctrlKey);
       return;
     }
     if (e.key === "Tab" && e.shiftKey) {

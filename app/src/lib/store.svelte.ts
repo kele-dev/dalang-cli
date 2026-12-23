@@ -287,6 +287,11 @@ class AppStore {
     this.pushHistory(`@${info.agent} ${goal}`);
   }
 
+  /** Adds a message to a running task. False when its worker cannot take one. */
+  steer(taskId: string, text: string): Promise<boolean> {
+    return api.steerTask(taskId, text);
+  }
+
   cancel(taskId: string) {
     return api.cancelTask(taskId);
   }
