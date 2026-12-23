@@ -1,0 +1,60 @@
+// Writes latest.json, the file the Mandor app reads to learn about a new version.
+//
+//   node .github/scripts/updater-manifest.mjs <version> <tag> <setup.exe name> <setup.exe.sig path> <out>
+//
+// The app (tauri-plugin-updater) reads `version`, `notes`, `pub_date` and, for Windows,
+// `platforms.windows-x86_64-nsis` (with `windows-x86_64` as a fallback key). `signature`
+// is the text of the .sig file that `tauri build` writes when it signs the setup program.
+// The notes are the version's section of CHANGELOG.md, without the download lines that
+// only make sense on the release page.
+import { readFileSync, writeFileSync } from "node:fs";
+
+const [version, tag, exeName, sigPath, out] = process.argv.slice(2);
+if (!version || !tag || !exeName || !sigPath || !out) {
+  console.error("usage: updater-manifest.mjs <version> <tag> <setup.exe name> <setup.exe.sig path> <out>");
+  process.exit(2);
+}
+if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
+  console.error(`not a version: ${version}`);
+  process.exit(2);
+}
+
+const repo = process.env.GITHUB_REPOSITORY ?? "kele-dev/mandor-dev";
+const signature = readFileSync(sigPath, "utf8").trim();
+if (!signature) {
+  console.error(`empty signature file: ${sigPath}`);
+  process.exit(1);
+}
+
+function changelogNotes(v) {
+  let text;
+  try {
+    text = readFileSync("CHANGELOG.md", "utf8");
+  } catch {
+    return "";
+  }
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith(`## ${v} `) || l === `## ${v}`);
+  if (start < 0) return "";
+  const end = lines.findIndex((l, i) => i > start && l.startsWith("## "));
+  return lines
+    .slice(start + 1, end < 0 ? undefined : end)
+    .filter((l) => !/^Unduh app Windows:|^File `mandor-cli-/.test(l))
+    .join("\n")
+    .trim()
+    .slice(0, 4000);
+}
+
+const url = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(exeName)}`;
+const entry = { signature, url };
+const manifest = {
+  version,
+  notes: changelogNotes(version),
+  pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+  platforms: {
+    "windows-x86_64-nsis": entry,
+    "windows-x86_64": entry,
+  },
+};
+writeFileSync(out, JSON.stringify(manifest, null, 2) + "\n");
+console.log(`wrote ${out} for ${version}: ${url}`);
