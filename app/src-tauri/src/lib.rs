@@ -4,13 +4,15 @@
 //! CLI) hands tasks to it, and it runs the workers with the same crates as the CLI
 //! (`mandor-runner`, `mandor-adapters`, `mandor-core`). This crate holds the window's
 //! commands, the task engine, the app's settings and Tim (`app.json`), API keys in
-//! Credential Manager, the tray, and update notices (`updater`).
+//! Credential Manager, the tray, update notices (`updater`) and the terminal panel
+//! (`terminal`).
 
 mod commands;
 mod config;
 mod detect;
 mod engine;
 mod keys;
+mod terminal;
 mod tray;
 mod updater;
 
@@ -18,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 use config::AppConfig;
 use engine::Engine;
@@ -27,6 +29,8 @@ use engine::Engine;
 #[derive(Debug)]
 pub(crate) struct AppState {
     pub engine: Arc<Engine>,
+    /// Open terminal panels (the folder's main agent, typed in by the user).
+    pub terms: terminal::TermHub,
     config: Mutex<AppConfig>,
     data_dir: Option<PathBuf>,
     /// Why `app.json` could not be read, if it could not.
@@ -46,6 +50,7 @@ impl AppState {
         };
         Self {
             engine: Arc::new(Engine::new(&config.settings)),
+            terms: terminal::TermHub::default(),
             config: Mutex::new(config),
             data_dir,
             config_warning,
@@ -88,12 +93,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window hides it to the tray while tasks run (closing must not
-            // kill workers) or when "tetap di tray" is on; otherwise the app quits.
+            // Closing the window hides it to the tray while tasks or terminal sessions
+            // run (closing must not kill them) or when "tetap di tray" is on; otherwise
+            // the app quits.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
                 let keep = state.config().settings.keep_in_tray;
-                if keep || state.engine.active() > 0 {
+                if keep || state.engine.active() > 0 || state.terms.live() > 0 {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -134,11 +140,20 @@ pub fn run() {
             commands::experimental_clis,
             updater::update_check,
             updater::update_install,
+            terminal::terminal_open,
+            terminal::terminal_input,
+            terminal::terminal_resize,
+            terminal::terminal_close,
         ])
         .build(tauri::generate_context!());
 
     match app {
-        Ok(app) => app.run(|_app, _event| {}),
+        Ok(app) => app.run(|app, event| {
+            // The user's terminal sessions end with the app, not after it.
+            if let RunEvent::Exit = event {
+                app.state::<AppState>().terms.close_all();
+            }
+        }),
         Err(e) => {
             eprintln!("Mandor could not start: {e}");
             std::process::exit(1);

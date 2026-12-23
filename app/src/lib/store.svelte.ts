@@ -109,6 +109,8 @@ class AppStore {
   changes: Record<string, WriteOutcome> = $state({});
   /** The undo list is open (/undo, or Esc twice). */
   showUndo = $state(false);
+  /** What the middle column shows: the conversation or the main agent's terminal. */
+  centerTab: "chat" | "terminal" = $state("chat");
   /** The open folder's mandor.json, while the user has not answered it. */
   projectFile: ProjectFileSuggestion | null = $state(null);
   showFirstRun = $state(false);

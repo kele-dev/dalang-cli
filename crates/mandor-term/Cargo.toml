@@ -1,0 +1,22 @@
+[package]
+name = "mandor-term"
+description = "The terminal panel of Mandor: the user's own Claude Code or Codex in a pseudo-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+mandor-adapters.workspace = true
+mandor-core.workspace = true
+mandor-proc.workspace = true
+portable-pty = "0.9"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

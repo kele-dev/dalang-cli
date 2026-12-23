@@ -347,10 +347,17 @@ Windows setup program on every pull request (see Testing). The design in short:
 - **Windows first.** A per-user NSIS setup program that needs no admin rights. The first
   builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
   comes later.
-- **A real Claude Code panel (v0.4).** When your main agent is Claude Code on your own
-  subscription, the app will show the real Claude Code in an embedded terminal and you type
-  in it yourself. Mandor never types into it, never presses Enter for you, never reads its
-  screen for results and never offers a "sign in with Claude" button.
+- **A real terminal for the main agent (v0.4, first part in Unreleased).** The **Terminal**
+  tab next to **Percakapan** (or Ctrl+`) runs the main agent of the folder's Tim, Claude
+  Code or Codex, in a pseudo-terminal (ConPTY) in the folder, and you type in it yourself.
+  It is the CLI's own program with its own login: with a subscription login Mandor removes
+  that CLI's API key variables from the session, with an API key login it passes the key
+  from your environment or Credential Manager, and it adds no flags. Mandor never types
+  into it, never presses Enter for you, never reads its screen for results and never
+  offers a "sign in with Claude" button. The only thing sent to the program is what you
+  type or paste (and the terminal's standard replies to the program's own queries, as in
+  any terminal). Ctrl+C copies when text is selected, Ctrl+V pastes. Closing the window
+  while a terminal runs hides Mandor to the tray; quitting ends the session.
 - **The `mandor` command and `mandor mcp` stay.** From v0.4, `mandor mcp` forwards tool
   calls to the running app over a local named pipe on Windows; without the app (macOS,
   Linux) it runs tasks itself, as it does today.
@@ -538,6 +545,7 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 | `mandor-store` | `state.db`: task index, run log, token use. |
 | `mandor-runner` | The flow of one task, shared by `mandor run`, the MCP server and the app, including worktrees, the accept check, apply and undo. |
 | `mandor-mcp` | The MCP server (rmcp). |
+| `mandor-term` | The terminal panel: the main agent's CLI in a pseudo-terminal (ConPTY on Windows), with the session's environment. |
 | `mandor-cli` | The `mandor` binary. |
 | `mandor-testkit` | Test worker and fake CLIs. |
 | `mandor-dev` (`app/src-tauri`) | The desktop app (`mandor-dev.exe`): Tauri 2 window, tray and the commands the window calls. The window itself is Svelte 5 + TypeScript in `app/src`. |

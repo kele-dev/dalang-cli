@@ -14,6 +14,7 @@
   import RightPanel from "./lib/RightPanel.svelte";
   import Icon from "./lib/ui/Icon.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
+  import { fromTerminal } from "./lib/termstate.svelte";
 
   /** Below this window width the right panel floats over the conversation. */
   const MIN_CENTER = 480;
@@ -54,6 +55,17 @@
 
   function onKey(e: KeyboardEvent) {
     if (!e.ctrlKey || e.altKey) return;
+    // Ctrl+` switches between the conversation and the terminal, also from inside it.
+    if (e.code === "Backquote" && !e.shiftKey) {
+      e.preventDefault();
+      if (store.current && store.team) {
+        store.view = "conversation";
+        store.centerTab = store.centerTab === "terminal" ? "chat" : "terminal";
+      }
+      return;
+    }
+    // Every other key typed in the terminal belongs to the program running there.
+    if (fromTerminal(e)) return;
     const k = e.key.toLowerCase();
     if (k === "b" && !e.shiftKey) {
       e.preventDefault();
