@@ -26,6 +26,20 @@ pub(crate) struct Settings {
     pub experimental: Vec<CliId>,
 }
 
+/// What tasks that write may do in a folder (Shift+Tab in the conversation).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WriteMode {
+    /// Baca saja: tasks for the Penulis kode and Penguji roles are refused.
+    ReadOnly,
+    /// Tulis dengan persetujuan: changes wait for Terapkan or Buang.
+    Approve,
+    /// Tulis otomatis dengan undo: an edit is applied when its scope is clean and the
+    /// check passes.
+    #[default]
+    Auto,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
     pub path: String,
@@ -34,6 +48,11 @@ pub(crate) struct Project {
     pub team_id: Option<String>,
     #[serde(default)]
     pub last_opened_unix: i64,
+    #[serde(default)]
+    pub write_mode: WriteMode,
+    /// The check command for tasks that write in this folder (`/cek`), typed by the user.
+    #[serde(default)]
+    pub accept: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,6 +150,8 @@ impl AppConfig {
                 path: path.to_string(),
                 team_id: None,
                 last_opened_unix: now_unix,
+                write_mode: WriteMode::default(),
+                accept: None,
             },
         };
         project.last_opened_unix = now_unix;
@@ -143,6 +164,33 @@ impl AppConfig {
         if let Some(p) = self.projects.iter_mut().find(|p| same_path(&p.path, path)) {
             p.team_id = team_id;
         }
+    }
+
+    pub fn project(&self, path: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| same_path(&p.path, path))
+    }
+
+    /// Sets how tasks that write work in a folder. An empty check command clears it.
+    pub fn set_project_write(
+        &mut self,
+        path: &str,
+        mode: WriteMode,
+        accept: Option<String>,
+    ) -> Result<(), String> {
+        let accept = accept
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        if let Some(a) = &accept {
+            mandor_core::spec::validate_accept(a).map_err(|e| e.message)?;
+        }
+        let p = self
+            .projects
+            .iter_mut()
+            .find(|p| same_path(&p.path, path))
+            .ok_or("Buka folder proyeknya dulu")?;
+        p.write_mode = mode;
+        p.accept = accept;
+        Ok(())
     }
 
     pub fn forget_project(&mut self, path: &str) {
@@ -245,6 +293,30 @@ mod tests {
         assert_eq!(c.projects[0].team_id, None);
         c.forget_project("/b");
         assert_eq!(c.projects.len(), 1);
+    }
+
+    #[test]
+    fn write_settings_per_folder() {
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        assert_eq!(c.projects[0].write_mode, WriteMode::Auto);
+        c.set_project_write("/a", WriteMode::Approve, Some("  cargo test ".into()))
+            .expect("set");
+        assert_eq!(c.projects[0].accept.as_deref(), Some("cargo test"));
+        assert!(
+            c.set_project_write("/a", WriteMode::Auto, Some("a\nb".into()))
+                .is_err()
+        );
+        c.set_project_write("/a", WriteMode::ReadOnly, Some(" ".into()))
+            .expect("clear");
+        assert_eq!(c.projects[0].accept, None);
+        assert!(c.set_project_write("/nope", WriteMode::Auto, None).is_err());
+        // Folders saved by 0.2 load with the defaults.
+        let old: Project =
+            serde_json::from_str(r#"{"path":"/x","team_id":null,"last_opened_unix":1}"#)
+                .expect("old project");
+        assert_eq!(old.write_mode, WriteMode::Auto);
+        assert_eq!(old.accept, None);
     }
 
     #[test]

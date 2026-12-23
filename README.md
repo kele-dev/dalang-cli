@@ -329,9 +329,9 @@ Windows setup program on every pull request (see Testing). The design in short:
   only checks that a key is set; for Codex and Claude Code it only checks that the CLI's own
   login file exists. It never opens a credential.
 - **Tim (team).** One main agent (Claude Code or Codex) and up to three helper agents, each
-  with a CLI, login mode, model and role. Roles in v0.2 are read-only: Peneliti (research)
-  and Reviewer (review); Penguji (tester) and Penulis kode (coder) come with safe writes in
-  v0.3. Ready-made templates help. The ToS table is checked while you put the Tim together,
+  with a CLI, login mode, model and role: Peneliti (research) and Reviewer (review) read;
+  Penguji (tester) and Penulis kode (coder) write, on Claude Code or Codex only, through
+  [safe writes](#safe-writes-tulis-aman). Ready-made templates help. The ToS table is checked while you put the Tim together,
   and a Tim that breaks a rule cannot be saved:
   - a Claude subscription only as the main agent, which you use yourself in the real Claude
     Code (v0.4); never as a helper Mandor starts (use an API key, or Claude Code's own
@@ -347,7 +347,17 @@ Windows setup program on every pull request (see Testing). The design in short:
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
   step, Ctrl+T hides the worker panel. A message for a busy agent waits in its queue.
   Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/tim`,
-  `/config`, `/clear`. The main agent joins the conversation in v0.4.
+  `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/izin`. The main agent joins the
+  conversation in v0.4.
+- **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
+  edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
+  The task's changes show under its answer as a list of files with a diff per file and the
+  buttons **Terapkan** (apply), **Buang** (discard) and **Undo**. Each folder has a write
+  mode, switched with Shift+Tab or `/izin`: *tulis otomatis dengan undo* (default: an edit is
+  applied when its scope is clean and the check passes), *tulis dengan persetujuan* (changes
+  wait for Terapkan) or *baca saja* (tasks for the writing roles are not sent). `/cek npm
+  test` sets the folder's check command, which Mandor runs in the worktree without your API
+  keys. Esc twice or `/undo` lists the applied changes of the conversation, newest first.
 - **API keys** can be stored in Windows Credential Manager (service `dev.kele.mandor`, one
   entry per variable). A variable already set in the environment wins. The window never
   shows a stored key.
@@ -360,7 +370,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | Version | What |
 | --- | --- |
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
-| v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, permission prompts, diffs in the conversation |
+| v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation (being built) |
 | v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex, `mandor mcp` over a named pipe, notifications |
 | v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
 | v1.0 | Signed setup program, updater, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |

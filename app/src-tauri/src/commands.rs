@@ -9,14 +9,16 @@ use mandor_core::CliId;
 use mandor_core::WorkerResult;
 use mandor_core::policy::POLICY_CHECKED_ON;
 use mandor_core::team::{self, Team, TeamIssue, Template};
+use mandor_core::write::WriteOutcome;
+use mandor_runner::Action;
 use mandor_runner::WorkersReport;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::AppState;
-use crate::config::{self, Project, Settings};
+use crate::config::{self, Project, Settings, WriteMode};
 use crate::detect::{self, Detection};
-use crate::engine::{self, Counts, TaskInfo};
+use crate::engine::{self, Counts, TaskInfo, WriteOptions};
 use crate::keys::{self, KeyStatus};
 
 #[derive(Debug, Serialize)]
@@ -207,8 +209,9 @@ pub(crate) fn start_task(
     project: String,
     mention: String,
     goal: String,
+    scope: Option<Vec<String>>,
 ) -> Result<TaskInfo, String> {
-    let team = {
+    let (team, write) = {
         let c = state.config();
         let p = c
             .projects
@@ -219,15 +222,127 @@ pub(crate) fn start_task(
             .team_id
             .clone()
             .ok_or("Folder ini belum punya Tim. Pilih atau susun Tim dulu")?;
-        c.team(&team_id)
+        let team = c
+            .team(&team_id)
             .cloned()
-            .ok_or("Tim folder ini sudah dihapus")?
+            .ok_or("Tim folder ini sudah dihapus")?;
+        let write = WriteOptions {
+            mode: p.write_mode,
+            accept: p.accept.clone(),
+            scope: scope.unwrap_or_default(),
+        };
+        (team, write)
     };
-    // Experimental adapters run only when turned on in Settings, which sets
-    // MANDOR_EXPERIMENTAL for the runner; a task cannot turn them on by itself.
     state
         .engine
-        .submit(&app, PathBuf::from(project), &team, &mention, goal, false)
+        .submit(&app, PathBuf::from(project), &team, &mention, goal, write)
+}
+
+/// Sets the write mode (Shift+Tab) and the check command (`/cek`) of a folder.
+#[tauri::command]
+pub(crate) fn set_project_write(
+    state: State<'_, AppState>,
+    path: String,
+    mode: WriteMode,
+    accept: Option<String>,
+) -> Result<Project, String> {
+    let mut c = state.config_mut();
+    c.set_project_write(&path, mode, accept)?;
+    state.save(&c)?;
+    c.project(&path)
+        .cloned()
+        .ok_or_else(|| "folder hilang".into())
+}
+
+/// Largest patch sent to the window, in bytes; a bigger one is cut with a note.
+const MAX_PATCH_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ChangesView {
+    task_id: String,
+    write: WriteOutcome,
+    /// The git patch, cut at 512 KB.
+    patch: String,
+    patch_cut: bool,
+}
+
+/// The changes of a task that wrote, with its patch for the diff view.
+#[tauri::command]
+pub(crate) async fn task_changes(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<Option<ChangesView>, String> {
+    let runner = state.engine.runner();
+    tauri::async_runtime::spawn_blocking(move || {
+        let write = runner.write_record(&task_id)?;
+        let mut patch = runner.patch_text(&task_id).unwrap_or_default();
+        let patch_cut = patch.len() > MAX_PATCH_BYTES;
+        if patch_cut {
+            let mut end = MAX_PATCH_BYTES;
+            while !patch.is_char_boundary(end) {
+                end -= 1;
+            }
+            patch.truncate(end);
+        }
+        Some(ChangesView {
+            task_id,
+            write,
+            patch,
+            patch_cut,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The change records of several tasks (for the undo list), newest first.
+#[tauri::command]
+pub(crate) async fn changes_for(
+    state: State<'_, AppState>,
+    task_ids: Vec<String>,
+) -> Result<Vec<(String, WriteOutcome)>, String> {
+    let runner = state.engine.runner();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out: Vec<(String, WriteOutcome)> = task_ids
+            .into_iter()
+            .take(200)
+            .filter_map(|id| runner.write_record(&id).map(|w| (id, w)))
+            .collect();
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Terapkan, Buang or Undo on a task's changes. `action` is `apply`, `apply_force`,
+/// `undo` or `discard`.
+#[tauri::command]
+pub(crate) async fn change_action(
+    state: State<'_, AppState>,
+    task_id: String,
+    action: String,
+) -> Result<WriteOutcome, String> {
+    let action = match action.as_str() {
+        "apply" => Action::Apply { force: false },
+        "apply_force" => Action::Apply { force: true },
+        "undo" => Action::Undo,
+        "discard" => Action::Discard,
+        other => return Err(format!("aksi {other} tidak dikenal")),
+    };
+    if state
+        .engine
+        .live_tasks()
+        .iter()
+        .any(|t| t.task_id == task_id)
+    {
+        return Err("Tugas ini masih berjalan".into());
+    }
+    let runner = state.engine.runner();
+    runner
+        .act_on_changes(&task_id, action)
+        .await
+        .map_err(|e| crate::engine::explain_change_error(&e))
 }
 
 #[tauri::command]
