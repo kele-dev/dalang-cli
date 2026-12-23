@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, errorText, type CliId, type KeyStatus } from "./api";
   import { store } from "./store.svelte";
+  import { updater } from "./updater.svelte";
 
   let keys: KeyStatus[] = $state([]);
   let drafts: Record<string, string> = $state({});
@@ -139,6 +140,30 @@
   </dl>
   <p class="muted">Folder data dipakai bersama oleh app dan perintah <code>mandor</code>. Tim disimpan di sana, bukan di repo.</p>
   <button onclick={() => (store.showFirstRun = true)}>Tampilkan lagi pemeriksaan awal</button>
+
+  <h2>Update</h2>
+  <p class="muted">
+    Mandor mengecek rilis terbaru di GitHub saat dibuka dan setiap 6 jam. Kalau ada versi baru,
+    muncul pemberitahuan di atas jendela dengan tombol Update sekarang atau Nanti. Mandor hanya mau
+    memasang update yang ditandatangani dengan kunci rilis Mandor.
+  </p>
+  <div class="update-row">
+    <button onclick={() => updater.check()} disabled={updater.checking || updater.installing}>
+      {updater.checking ? "Mengecek…" : "Cek update sekarang"}
+    </button>
+    {#if updater.last?.state === "up_to_date"}
+      <span class="ok">Kamu sudah memakai versi terbaru ({updater.last.current}).</span>
+    {:else if updater.last?.state === "available"}
+      <span class="ok">Mandor {updater.last.version} tersedia.</span>
+      {#if updater.dismissed === updater.last.version}
+        <button class="small primary" onclick={() => (updater.dismissed = null)}>Tampilkan</button>
+      {/if}
+    {:else if updater.last?.state === "off"}
+      <span class="muted">{updater.last.reason}</span>
+    {:else if updater.last?.state === "failed"}
+      <span class="bad">{updater.last.message}</span>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -150,4 +175,5 @@
   dl { display: grid; grid-template-columns: 160px 1fr; gap: 6px 16px; }
   dt { color: var(--muted); }
   dd { margin: 0; word-break: break-all; }
+  .update-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 </style>
