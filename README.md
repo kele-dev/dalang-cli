@@ -4,10 +4,10 @@
 other coding CLIs: Claude Code, Codex CLI, Antigravity CLI, OpenCode and omp. You, or your
 main CLI, give the orders; the other CLIs do the work, each within its provider's terms.
 
-Today Mandor is a command, `mandor`, with an MCP server (`mandor mcp`) that runs read-only
-tasks. Next it becomes a **Windows desktop app** (v0.2), with the same Rust core as its
-engine. The repository, packages and installers are called `mandor-dev`; the app and the
-command are called Mandor and `mandor`.
+Mandor is a **Windows desktop app** (from v0.2) and a command, `mandor`, with an MCP
+server (`mandor mcp`), both running read-only tasks on the same Rust core. The
+repository, packages and installers are called `mandor-dev`; the app and the command are
+called Mandor and `mandor`.
 
 **Rule number one: Mandor never breaks a provider's terms of service.** It never reads,
 copies, stores or proxies any CLI's credentials, and it only uses a subscription login
@@ -17,31 +17,28 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
 | | |
 | --- | --- |
-| Now | `mandor` command and MCP server, read-only tasks (explore, review, research), Windows, macOS and Linux |
-| Last release | v0.1.0, published under the earlier name Dalang CLI (`dalang`). No release carries the Mandor name yet |
-| Next | v0.2: the Windows desktop app. See [Roadmap](#roadmap) |
+| Now | v0.2.0: the Windows desktop app (Tim, project folders, read-only tasks) and the `mandor` command and MCP server for Windows, macOS and Linux |
+| Earlier | v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
+| Next | v0.3: safe writes. See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
 
 ## Install
 
-**Until the first Mandor release is out**, the one-line installers below find only the
-Dalang v0.1.0 release, which has no `mandor` build, so they stop with "has no mandor build".
-Build from source instead (Rust 1.89 or newer):
+### Desktop app (Windows)
 
-```sh
-git clone https://github.com/kele-dev/mandor-dev
-cd mandor-dev
-cargo install --path crates/mandor-cli
-```
+Download `mandor-dev_<version>_x64-setup.exe` from the
+[latest release](https://github.com/kele-dev/mandor-dev/releases/latest) and run it. It
+installs Mandor for your Windows user only, so it needs no admin rights and no Rust. It is
+not code-signed yet, so SmartScreen warns the first time: choose **More info**, then
+**Run anyway**. Mandor uses the worker CLIs you already have installed (Claude Code, Codex
+and so on); it does not install them.
 
-On Windows, building from source also needs the Visual Studio C++ Build Tools. The desktop
-app (v0.2) will come with a normal installer, so you won't need Rust at all.
+### The `mandor` command
 
-Once a Mandor release is published: one line, no Rust or build tools needed. The installer
-picks the build for your system, checks its SHA-256, puts `mandor` on your `PATH` and needs
-no admin rights.
+One line, no Rust or build tools needed. The installer picks the build for your system,
+checks its SHA-256, puts `mandor` on your `PATH` and needs no admin rights.
 
 ```sh
 # macOS, Linux
@@ -84,7 +81,7 @@ ready. run 'mandor' to get started.
 | `MANDOR_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Optional; only helps when the GitHub API rate limit is hit |
 
-Other ways, once a release is out:
+Other ways:
 
 - **Windows MSI:** download `mandor-cli-x86_64-pc-windows-msvc.msi` from the
   [latest release](https://github.com/kele-dev/mandor-dev/releases/latest) and run it. It
@@ -96,6 +93,15 @@ Other ways, once a release is out:
 
 The binaries are not code-signed yet, so Windows SmartScreen may warn the first time the MSI
 runs ("More info", then "Run anyway").
+
+To build from source instead (Rust 1.89 or newer; on Windows also the Visual Studio C++
+Build Tools):
+
+```sh
+git clone https://github.com/kele-dev/mandor-dev
+cd mandor-dev
+cargo install --path crates/mandor-cli
+```
 
 ## Moving from Dalang or Sasori
 

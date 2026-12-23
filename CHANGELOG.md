@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-23
+
+The first release under the name Mandor Dev, and the first build of the Windows desktop
+app. The setup program is `mandor-dev_0.2.0_x64-setup.exe` (per user, no admin rights,
+not code-signed yet, so SmartScreen warns). The `mandor` command keeps shipping for
+Windows, macOS and Linux.
 
 ### Added
 
