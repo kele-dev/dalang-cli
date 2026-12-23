@@ -25,12 +25,21 @@
 - Tim: the roles Penguji and Penulis kode can be used, with Claude Code or Codex, and a
   template with both.
 
+## 0.2.1 - 2026-12-23
+
+Unduh app Windows: **`mandor-dev_0.2.1_x64-setup.exe`** (di bagian **Assets** di bawah).
+File `mandor-cli-*.msi` adalah perintah `mandor` untuk terminal, bukan app-nya.
+
+A fix for the Windows setup program. Safe writes ("Tulis aman") come in 0.3.0.
+
 ### Fixed
 
 - The Windows setup program now always puts a **Mandor** shortcut on the desktop, next to
   the Start menu entry. Before, the desktop shortcut was only made when the box on the
   last page of the setup program stayed ticked. Installing with `/NS` still makes no
   shortcuts.
+- The README says which download is the app (`mandor-dev_<version>_x64-setup.exe`) and
+  which is the `mandor` command (`mandor-cli-*.msi`).
 
 ## 0.2.0 - 2026-12-23
 
