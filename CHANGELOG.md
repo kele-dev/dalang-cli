@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The Windows setup program now always puts a **Mandor** shortcut on the desktop, next to
+  the Start menu entry. Before, the desktop shortcut was only made when the box on the
+  last page of the setup program stayed ticked. Installing with `/NS` still makes no
+  shortcuts.
+
 ## 0.2.0 - 2026-12-23
 
 The first release under the name Mandor Dev, and the first build of the Windows desktop

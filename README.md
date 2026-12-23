@@ -32,7 +32,8 @@ Download `mandor-dev_<version>_x64-setup.exe` from the
 [latest release](https://github.com/kele-dev/mandor-dev/releases/latest) and run it. It
 installs Mandor for your Windows user only, so it needs no admin rights and no Rust. It is
 not code-signed yet, so SmartScreen warns the first time: choose **More info**, then
-**Run anyway**. Mandor uses the worker CLIs you already have installed (Claude Code, Codex
+**Run anyway**. Afterwards, open **Mandor** from the Start menu or from the desktop
+shortcut. The app itself is `%LOCALAPPDATA%\Mandor\mandor-dev.exe`. Mandor uses the worker CLIs you already have installed (Claude Code, Codex
 and so on); it does not install them.
 
 ### The `mandor` command
