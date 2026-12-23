@@ -26,7 +26,8 @@ pub enum Role {
     Researcher,
     /// Reviewer: review, read only.
     Reviewer,
-    /// Penguji: runs tests in its own worktree (v0.3).
+    /// Penguji: runs tests in its own worktree; its changes are never applied by
+    /// themselves (v0.3).
     Tester,
     /// Penulis kode: edits code in a worktree with a path scope (v0.3).
     Coder,
@@ -74,9 +75,16 @@ impl Role {
         if self.writes() { "v0.3" } else { "v0.2" }
     }
 
-    /// Whether this build can run the role.
+    /// Whether this build can run the role. Every role can since v0.3.
     pub fn available(self) -> bool {
-        !self.writes()
+        true
+    }
+
+    /// Whether a helper on `cli` can take this role. Roles that write need a CLI that
+    /// Mandor can confine to a worktree: Claude Code (`acceptEdits`) or Codex
+    /// (`workspace-write` sandbox).
+    pub fn runs_on(self, cli: CliId) -> bool {
+        !self.writes() || matches!(cli, CliId::Claude | CliId::Codex)
     }
 }
 
@@ -177,7 +185,7 @@ pub fn check_team(team: &Team, ctx: PolicyCtx) -> Vec<TeamIssue> {
         issues.push(TeamIssue::error(
             Slot::Team,
             "Tim belum punya agen pembantu",
-            "Tambah minimal satu agen dengan peran Peneliti atau Reviewer",
+            "Tambah minimal satu agen pembantu, misalnya Reviewer atau Penulis kode",
         ));
     }
     if team.helpers.len() > MAX_HELPERS {
@@ -277,6 +285,16 @@ fn check_helper(
                 helper.role.since()
             ),
             "Pilih Peneliti atau Reviewer untuk sekarang",
+        ));
+    } else if !helper.role.runs_on(agent.cli) {
+        issues.push(TeamIssue::error(
+            slot,
+            format!(
+                "Peran {} belum bisa dijalankan {}",
+                helper.role.label(),
+                agent.cli.display_name()
+            ),
+            "Pilih Claude Code atau Codex untuk peran yang mengubah file",
         ));
     }
     check_model(slot, agent, issues);
@@ -418,8 +436,7 @@ fn team(name: &str, main: AgentSpec, helpers: Vec<Helper>) -> Team {
     }
 }
 
-/// Templates for the Tim editor. They use read-only roles only; the tester and coder
-/// roles join the templates in v0.3.
+/// Templates for the Tim editor.
 pub fn templates() -> Vec<Template> {
     use AuthMode::{ApiKey, Subscription};
     use CliId::{Claude, Codex};
@@ -455,6 +472,20 @@ pub fn templates() -> Vec<Template> {
                 "Codex + Claude",
                 agent(Codex, Subscription),
                 vec![helper(Role::Reviewer, Claude, ApiKey)],
+            ),
+        },
+        Template {
+            id: "claude-coder-tester",
+            name: "Claude utama + Codex penulis kode + Claude penguji",
+            description: "Codex (API key) mengubah kode di worktree, Claude Code (API key) menjalankan tes, Codex lain mereview",
+            team: team(
+                "Penulis + penguji",
+                agent(Claude, Subscription),
+                vec![
+                    helper(Role::Coder, Codex, ApiKey),
+                    helper(Role::Tester, Claude, ApiKey),
+                    helper(Role::Reviewer, Codex, ApiKey),
+                ],
             ),
         },
         Template {
@@ -688,18 +719,25 @@ mod tests {
     }
 
     #[test]
-    fn write_roles_wait_for_v0_3() {
+    fn write_roles_need_claude_or_codex() {
         let t = team(
             "x",
             agent(CliId::Claude, AuthMode::ApiKey),
             vec![
                 helper(Role::Tester, CliId::Codex, AuthMode::ApiKey),
-                helper(Role::Coder, CliId::Codex, AuthMode::ApiKey),
+                helper(Role::Coder, CliId::Claude, AuthMode::ApiKey),
             ],
         );
+        assert!(errors(&t).is_empty(), "{:?}", errors(&t));
+        let mut h = helper(Role::Coder, CliId::Opencode, AuthMode::ApiKey);
+        h.agent.model = Some("anthropic/claude-sonnet".into());
+        let t = team("x", agent(CliId::Claude, AuthMode::ApiKey), vec![h]);
         let errs = errors(&t);
-        assert_eq!(errs.len(), 2);
-        assert!(errs[0].1.contains("v0.3"));
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].1.contains("Penulis kode"), "{errs:?}");
+        assert!(Role::Coder.runs_on(CliId::Codex));
+        assert!(!Role::Tester.runs_on(CliId::Agy));
+        assert!(Role::Reviewer.runs_on(CliId::Agy));
     }
 
     #[test]

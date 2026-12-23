@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
-fn the_binary_answers_initialize_and_lists_four_tools() {
+fn the_binary_answers_initialize_and_lists_its_tools() {
     let data = tempfile::tempdir().expect("tempdir");
     let mut child = Command::new(env!("CARGO_BIN_EXE_mandor"))
         .arg("mcp")
@@ -63,7 +63,7 @@ fn the_binary_answers_initialize_and_lists_four_tools() {
     );
     let list = wait_for(2);
     let tools = list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 4, "{list}");
+    assert_eq!(tools.len(), 7, "{list}");
 
     drop(stdin);
     let deadline = Instant::now() + Duration::from_secs(30);

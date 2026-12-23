@@ -13,10 +13,21 @@ const BLOCK_OPEN: &str = "<mandor-result>";
 const BLOCK_CLOSE: &str = "</mandor-result>";
 
 fn kind_rule(kind: TaskKind) -> &'static str {
-    if kind.is_read_only() {
-        "Read-only task: do not create, modify or delete any file."
-    } else {
-        "You may change files only inside the scope. Run the acceptance check before you finish."
+    match kind {
+        TaskKind::Explore | TaskKind::Review | TaskKind::Research => {
+            "Read-only task: do not create, modify or delete any file."
+        }
+        TaskKind::Edit => {
+            "Edit task: you work in a private copy of the repository. Change files only \
+             inside the scope and do not commit. When you stop, Mandor runs the acceptance \
+             check and shows your changes to the user, who decides whether to keep them."
+        }
+        TaskKind::Test => {
+            "Test task: run the tests the goal asks for and report what passed and what \
+             failed, with the failing names. You work in a private copy of the repository; \
+             change files only inside the scope (for example to add a test) and do not \
+             commit. Your changes are not applied to the user's folder by themselves."
+        }
     }
 }
 
@@ -167,6 +178,7 @@ mod tests {
             cwd: "/repo".into(),
             scope: vec![],
             accept: None,
+            apply: crate::write::ApplyMode::Auto,
             timeouts: Timeouts::default(),
             prompt_version: PROMPT_VERSION.into(),
         }
@@ -191,7 +203,10 @@ mod tests {
     #[test]
     fn edit_kind_gets_the_write_rule() {
         let p = render(&spec("fix", TaskKind::Edit));
-        assert!(p.contains("You may change files only inside the scope."));
+        assert!(p.contains("Edit task: you work in a private copy"));
+        assert!(p.contains("inside the scope and do not commit"));
+        let t = render(&spec("run the tests", TaskKind::Test));
+        assert!(t.contains("not applied to the user's folder by themselves"));
     }
 
     #[test]

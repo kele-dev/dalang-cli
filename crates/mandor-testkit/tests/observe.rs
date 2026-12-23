@@ -67,6 +67,9 @@ async fn events_reach_the_observer_and_the_result() {
         timeouts: Timeouts::default(),
         origin: Origin::App,
         allow_experimental: false,
+        scope: vec![],
+        accept: None,
+        apply: mandor_core::ApplyMode::Auto,
     });
     let id = task.task_id().to_string();
 

@@ -1,0 +1,455 @@
+//! Git worktrees for tasks that write ("Tulis aman").
+//!
+//! A task that writes never touches the user's folder directly. Mandor makes a detached
+//! git worktree under `<data>/wt/<id>` from a snapshot of the user's work (`HEAD`, or
+//! `git stash create` when tracked files have uncommitted changes), the worker runs
+//! there, and Mandor collects the changes as a binary patch. The worktree is removed as
+//! soon as the patch is saved; applying and undoing work from the patch.
+//!
+//! Every git command runs with `core.hooksPath` pointed at an empty folder and
+//! `core.fsmonitor` off, so a repository's own config cannot make Mandor run a program,
+//! and with `core.longpaths` on for deep paths on Windows. No branch is created, so the
+//! user's repository keeps no trace of the task once the worktree is gone.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use mandor_adapters::HostEnv;
+use mandor_core::write::ChangeKind;
+use mandor_core::{ErrorKind, MandorError};
+
+/// Longest time one git command may take.
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Folder under the data directory that holds the worktrees.
+pub const WORKTREES_DIR: &str = "wt";
+
+/// A git binary and the safe settings Mandor uses with it.
+#[derive(Debug, Clone)]
+pub(crate) struct Git {
+    program: PathBuf,
+    no_hooks: PathBuf,
+}
+
+/// The output of one git command.
+pub(crate) struct GitOut {
+    pub ok: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl Git {
+    pub(crate) fn find(host: &HostEnv, cwd: &Path, data_dir: &Path) -> Result<Self, MandorError> {
+        let program =
+            mandor_proc::resolve_program("git", host.get("PATH"), cwd).ok_or_else(|| {
+                MandorError::new(
+                    ErrorKind::CliNotFound,
+                    "tasks that write need git on PATH; install git first",
+                )
+            })?;
+        Ok(Self {
+            program,
+            no_hooks: data_dir.join("nohooks"),
+        })
+    }
+
+    pub(crate) async fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitOut, MandorError> {
+        self.run_os(cwd, args.iter().map(OsString::from).collect())
+            .await
+    }
+
+    pub(crate) async fn run_os(
+        &self,
+        cwd: &Path,
+        args: Vec<OsString>,
+    ) -> Result<GitOut, MandorError> {
+        let mut hooks = OsString::from("core.hooksPath=");
+        hooks.push(self.no_hooks.as_os_str());
+        let mut cmd = tokio::process::Command::new(&self.program);
+        cmd.arg("-c")
+            .arg(hooks)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.longpaths=true",
+                "-c",
+                "core.quotepath=false",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| MandorError::new(ErrorKind::Io, "git took too long and was stopped"))?
+            .map_err(|e| MandorError::new(ErrorKind::Io, format!("cannot run git: {e}")))?;
+        Ok(GitOut {
+            ok: out.status.success(),
+            stdout: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
+    }
+
+    /// Like [`Git::run`], but a failure becomes an error that names `what`.
+    pub(crate) async fn must(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        what: &str,
+    ) -> Result<Vec<u8>, MandorError> {
+        let out = self.run(cwd, args).await?;
+        if out.ok {
+            Ok(out.stdout)
+        } else {
+            Err(MandorError::new(
+                ErrorKind::Io,
+                format!("git could not {what}: {}", first_line(&out.stderr)),
+            ))
+        }
+    }
+}
+
+/// A worktree made for one task.
+#[derive(Debug, Clone)]
+pub(crate) struct Worktree {
+    pub git: Git,
+    /// Root of the user's repository.
+    pub repo_root: PathBuf,
+    /// The task's working directory inside the repository, with `/` and a trailing `/`,
+    /// or `""` at the root.
+    pub prefix: String,
+    pub base: String,
+    /// The worktree folder.
+    pub path: PathBuf,
+}
+
+impl Worktree {
+    /// The working directory of the worker inside the worktree.
+    pub fn worker_cwd(&self) -> PathBuf {
+        let mut p = self.path.clone();
+        for seg in self.prefix.split('/').filter(|s| !s.is_empty()) {
+            p.push(seg);
+        }
+        p
+    }
+}
+
+/// Where a task's folder sits in its repository.
+#[derive(Debug, Clone)]
+pub(crate) struct Located {
+    pub git: Git,
+    pub repo_root: PathBuf,
+    pub prefix: String,
+}
+
+/// Finds the repository that holds `cwd`.
+pub(crate) async fn locate(
+    host: &HostEnv,
+    data_dir: &Path,
+    cwd: &Path,
+) -> Result<Located, MandorError> {
+    let git = Git::find(host, cwd, data_dir)?;
+    let top = git.run(cwd, &["rev-parse", "--show-toplevel"]).await?;
+    if !top.ok {
+        return Err(MandorError::new(
+            ErrorKind::Usage,
+            format!(
+                "{} is not inside a git repository; tasks that write need one (run git init and make a first commit)",
+                cwd.display()
+            ),
+        ));
+    }
+    let repo_root = PathBuf::from(text(&top.stdout).trim());
+    let prefix = text(
+        &git.must(
+            cwd,
+            &["rev-parse", "--show-prefix"],
+            "read the folder inside the repository",
+        )
+        .await?,
+    )
+    .trim()
+    .to_string();
+    Ok(Located {
+        git,
+        repo_root,
+        prefix,
+    })
+}
+
+/// Makes the worktree for `task_id`.
+pub(crate) async fn create(
+    located: Located,
+    data_dir: &Path,
+    task_id: &str,
+) -> Result<Worktree, MandorError> {
+    let Located {
+        git,
+        repo_root,
+        prefix,
+    } = located;
+    let head = git
+        .run(
+            &repo_root,
+            &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+        )
+        .await?;
+    if !head.ok {
+        return Err(MandorError::new(
+            ErrorKind::Usage,
+            "the repository has no commit yet; make a first commit before a task writes",
+        ));
+    }
+    let head = text(&head.stdout).trim().to_string();
+    // A snapshot of uncommitted changes to tracked files, without touching the folder,
+    // the index or the stash list. Empty output means there is nothing uncommitted.
+    let stash = git
+        .must(
+            &repo_root,
+            &["stash", "create"],
+            "take a snapshot of your uncommitted changes",
+        )
+        .await?;
+    let stash = text(&stash).trim().to_string();
+    let base = if stash.is_empty() { head } else { stash };
+
+    let dir = data_dir.join(WORKTREES_DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        MandorError::new(
+            ErrorKind::Io,
+            format!("cannot create {}: {e}", dir.display()),
+        )
+    })?;
+    let path = dir.join(short_id(task_id));
+    if path.exists() {
+        return Err(MandorError::new(
+            ErrorKind::Internal,
+            format!("worktree folder {} already exists", path.display()),
+        ));
+    }
+    let mut args: Vec<OsString> = ["worktree", "add", "--detach", "--quiet"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.push(path.clone().into_os_string());
+    args.push(OsString::from(&base));
+    let out = git.run_os(&repo_root, args).await?;
+    if !out.ok {
+        return Err(MandorError::new(
+            ErrorKind::Io,
+            format!("git could not make a worktree: {}", first_line(&out.stderr)),
+        ));
+    }
+    Ok(Worktree {
+        git,
+        repo_root,
+        prefix,
+        base,
+        path,
+    })
+}
+
+/// The last 8 characters of the task id (the random part), lower case, to keep Windows
+/// paths short.
+fn short_id(task_id: &str) -> String {
+    let n = task_id.len();
+    task_id[n.saturating_sub(8)..].to_ascii_lowercase()
+}
+
+/// One changed file, by repository path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub path: String,
+    pub change: ChangeKind,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+/// Stages everything in the worktree (ignored files stay out) and returns the patch
+/// against the base and the list of changed files.
+pub(crate) async fn collect(wt: &Worktree) -> Result<(Vec<u8>, Vec<Change>), MandorError> {
+    let g = &wt.git;
+    g.must(&wt.path, &["add", "-A"], "collect the worker's changes")
+        .await?;
+    let patch = g
+        .must(
+            &wt.path,
+            &[
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                &wt.base,
+                "--",
+            ],
+            "write the patch",
+        )
+        .await?;
+    let status = g
+        .must(
+            &wt.path,
+            &[
+                "diff",
+                "--cached",
+                "--name-status",
+                "-z",
+                "--no-renames",
+                &wt.base,
+                "--",
+            ],
+            "list the changed files",
+        )
+        .await?;
+    let numstat = g
+        .must(
+            &wt.path,
+            &[
+                "diff",
+                "--cached",
+                "--numstat",
+                "-z",
+                "--no-renames",
+                &wt.base,
+                "--",
+            ],
+            "count the changed lines",
+        )
+        .await?;
+    let mut changes = parse_name_status(&status);
+    let counts = parse_numstat(&numstat);
+    for c in &mut changes {
+        if let Some((_, a, d)) = counts.iter().find(|(p, _, _)| *p == c.path) {
+            c.additions = *a;
+            c.deletions = *d;
+        }
+    }
+    Ok((patch, changes))
+}
+
+fn parse_name_status(raw: &[u8]) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut it = raw.split(|b| *b == 0).filter(|s| !s.is_empty());
+    while let (Some(code), Some(path)) = (it.next(), it.next()) {
+        let change = match code.first() {
+            Some(b'A') => ChangeKind::Added,
+            Some(b'D') => ChangeKind::Deleted,
+            _ => ChangeKind::Modified,
+        };
+        out.push(Change {
+            path: text(path),
+            change,
+            additions: None,
+            deletions: None,
+        });
+    }
+    out
+}
+
+/// `--numstat -z` without renames: `ADDED\tDELETED\tPATH\0`, with `-` for binary files.
+fn parse_numstat(raw: &[u8]) -> Vec<(String, Option<u64>, Option<u64>)> {
+    raw.split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .filter_map(|rec| {
+            let rec = text(rec);
+            let mut parts = rec.splitn(3, '\t');
+            let a = parts.next()?.parse().ok();
+            let d = parts.next()?.parse().ok();
+            Some((parts.next()?.to_string(), a, d))
+        })
+        .collect()
+}
+
+/// Removes the worktree folder and git's record of it. Best effort: a folder that
+/// cannot be removed now is pruned the next time.
+pub(crate) async fn remove(wt: &Worktree) {
+    let mut args: Vec<OsString> = ["worktree", "remove", "--force"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.push(wt.path.clone().into_os_string());
+    let _ = wt.git.run_os(&wt.repo_root, args).await;
+    if wt.path.exists() {
+        let _ = std::fs::remove_dir_all(&wt.path);
+    }
+    let _ = wt.git.run(&wt.repo_root, &["worktree", "prune"]).await;
+}
+
+/// Applies `patch_file` to the repository at `repo_root` (only the working tree, never the
+/// index), or takes it back out with `reverse`. It checks first, so a patch that does not
+/// fit changes nothing.
+pub(crate) async fn apply_patch(
+    git: &Git,
+    repo_root: &Path,
+    patch_file: &Path,
+    reverse: bool,
+) -> Result<(), String> {
+    let mut base: Vec<OsString> = vec!["apply".into(), "--whitespace=nowarn".into()];
+    if reverse {
+        base.push("--reverse".into());
+    }
+    let mut check = base.clone();
+    check.push("--check".into());
+    check.push(patch_file.as_os_str().to_os_string());
+    let out = git.run_os(repo_root, check).await.map_err(|e| e.message)?;
+    if !out.ok {
+        return Err(first_lines(&out.stderr, 3));
+    }
+    let mut run = base;
+    run.push(patch_file.as_os_str().to_os_string());
+    let out = git.run_os(repo_root, run).await.map_err(|e| e.message)?;
+    if out.ok {
+        Ok(())
+    } else {
+        Err(first_lines(&out.stderr, 3))
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("unknown error")
+}
+
+fn first_lines(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.lines().take(n).collect();
+    if lines.is_empty() {
+        "git refused the patch".to_string()
+    } else {
+        lines.join("; ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_git_lists() {
+        let ns = b"M\0src/a.rs\0A\0new file.txt\0D\0old.bin\0";
+        let c = parse_name_status(ns);
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0].change, ChangeKind::Modified);
+        assert_eq!(c[1].path, "new file.txt");
+        assert_eq!(c[2].change, ChangeKind::Deleted);
+        let num = parse_numstat(b"3\t1\tsrc/a.rs\0-\t-\told.bin\0");
+        assert_eq!(num[0], ("src/a.rs".into(), Some(3), Some(1)));
+        assert_eq!(num[1], ("old.bin".into(), None, None));
+    }
+
+    #[test]
+    fn short_ids_are_the_random_tail() {
+        assert_eq!(short_id("01JG7Q2M8Z3V5W9K4T6R1B0CDE"), "6r1b0cde");
+        assert_eq!(short_id("AB"), "ab");
+    }
+}

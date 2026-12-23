@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ErrorKind, MandorError};
 use crate::event::Usage;
 use crate::spec::{AuthMode, CliId};
+use crate::write::WriteOutcome;
 
 pub const RESULT_SCHEMA: &str = "mandor.result/v0";
 
@@ -75,6 +76,9 @@ pub struct WorkerResult {
     pub started_at: String,
     pub finished_at: String,
     pub duration_ms: u64,
+    /// For tasks that write: their changes and where those stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<WriteOutcome>,
 }
 
 impl WorkerResult {

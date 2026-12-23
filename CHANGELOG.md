@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- **Safe writes (Tulis aman)** in the engine, the `mandor` command and the MCP server.
+  Tasks of kind `edit` (role Penulis kode) and `test` (role Penguji) run on Claude Code
+  (`acceptEdits`) or Codex (`workspace-write` sandbox) in their own git worktree, made from
+  `HEAD` or a snapshot of your uncommitted changes. Mandor collects the changes as a patch,
+  checks them against the task's path scope, runs your accept command in the worktree, and
+  removes the worktree. An edit in `auto` mode is then applied to your files with undo; in
+  `manual` mode, after a failed check, outside the scope, or from a test task, the changes
+  wait. A change that no longer fits your folder overwrites nothing.
+- `mandor run --kind edit|test`, `--scope`, `--accept` and `--apply auto|manual`.
+- `mandor diff`, `mandor apply [--force]`, `mandor undo` and `mandor discard`.
+- MCP: `mandor_delegate` takes `edit` and `test` with `scope` and `apply`;
+  new tools `mandor_fanout` (2 to 4 tasks at once, write scopes must not overlap),
+  `mandor_apply` and `mandor_discard`. MCP tasks get no accept command, and undo stays
+  with you.
+- Tasks that write in the same repository wait for each other when their scopes overlap.
+- `write.json`, `changes.patch` and the accept logs in each task's run folder, and a
+  `write` part in `result.json`.
+- Error kinds `accept_failed` and `out_of_scope` (exit code 1).
+- Tim: the roles Penguji and Penulis kode can be used, with Claude Code or Codex, and a
+  template with both.
+
 ### Fixed
 
 - The Windows setup program now always puts a **Mandor** shortcut on the desktop, next to

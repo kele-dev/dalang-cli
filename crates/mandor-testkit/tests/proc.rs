@@ -31,6 +31,7 @@ fn spec(args: &[&str], limits: Limits, cwd: &Path) -> ProcSpec {
         cwd: cwd.to_path_buf(),
         stdin: Vec::new(),
         keep_stdin_open: false,
+        shell_command: None,
         limits,
     }
 }

@@ -23,7 +23,10 @@ pub(crate) fn cmd_result(
         return NOT_FOUND;
     }
     let runner = Runner::new(host);
-    if let Some(r) = runner.load_result(&args.task_id) {
+    if let Some(mut r) = runner.load_result(&args.task_id) {
+        if let Some(w) = runner.write_record(&args.task_id) {
+            r.write = Some(w);
+        }
         let dir = runner.run_dir_of(&args.task_id);
         crate::run::report(&r, dir.as_deref(), args.json, stdout, stderr);
         return r.exit_code();

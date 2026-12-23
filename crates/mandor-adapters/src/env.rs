@@ -63,6 +63,16 @@ impl HostEnv {
     pub fn remove(&mut self, name: &str) {
         self.vars.retain(|(k, _)| !names_equal(k, name));
     }
+
+    /// Every variable, the last value of each name.
+    pub fn vars(&self) -> Vec<(&str, &str)> {
+        let mut out: Vec<(&str, &str)> = Vec::new();
+        for (k, v) in &self.vars {
+            out.retain(|(ok, _)| !names_equal(ok, k));
+            out.push((k.as_str(), v.as_str()));
+        }
+        out
+    }
 }
 
 fn names_equal(a: &str, b: &str) -> bool {
@@ -166,6 +176,37 @@ pub fn build_env(
     out
 }
 
+/// The environment of the acceptance check (the user's own command, which may run code
+/// the worker wrote): the host environment without login tokens, keys and secrets, plus
+/// `MANDOR_DEPTH=1`. Build tools keep their own variables (for example `JAVA_HOME`).
+pub fn build_check_env(host: &HostEnv) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = host
+        .vars()
+        .into_iter()
+        .filter(|(k, _)| !is_secret_name(k))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    out.retain(|(k, _)| !names_equal(k, DEPTH_VAR));
+    out.push((DEPTH_VAR.to_string(), "1".to_string()));
+    out
+}
+
+/// Names that look like they hold a credential.
+fn is_secret_name(name: &str) -> bool {
+    if NEVER_PASS.iter().any(|n| names_equal(n, name)) {
+        return true;
+    }
+    let up = name.to_ascii_uppercase();
+    up.ends_with("_KEY")
+        || up.ends_with("_KEYS")
+        || up.contains("TOKEN")
+        || up.contains("SECRET")
+        || up.contains("PASSWORD")
+        || up.contains("PASSWD")
+        || up.contains("CREDENTIAL")
+        || up.ends_with("_AUTH")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,6 +239,40 @@ mod tests {
         );
         assert!(env.iter().all(|(k, _)| k != "ANTHROPIC_AUTH_TOKEN"));
         assert_eq!(env, vec![("MANDOR_DEPTH".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn check_env_drops_secrets_and_keeps_tools() {
+        let host = HostEnv::from_pairs([
+            ("PATH", "/bin"),
+            ("JAVA_HOME", "/jdk"),
+            ("OPENAI_API_KEY", "sk"),
+            ("ANTHROPIC_API_KEY", "sk"),
+            ("GITHUB_TOKEN", "t"),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "o"),
+            ("DB_PASSWORD", "p"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+            ("MANDOR_DEPTH", "0"),
+        ]);
+        let env = build_check_env(&host);
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"PATH"));
+        assert!(names.contains(&"JAVA_HOME"));
+        for gone in [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GITHUB_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "DB_PASSWORD",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            assert!(!names.contains(&gone), "{gone}");
+        }
+        assert_eq!(
+            env.last(),
+            Some(&("MANDOR_DEPTH".to_string(), "1".to_string()))
+        );
+        assert_eq!(names.iter().filter(|n| **n == "MANDOR_DEPTH").count(), 1);
     }
 
     #[test]

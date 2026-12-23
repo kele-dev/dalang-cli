@@ -43,6 +43,9 @@ pub(crate) async fn cmd_run(
         },
         origin: Origin::Run,
         allow_experimental: args.experimental,
+        scope: args.scope.clone(),
+        accept: args.accept.clone(),
+        apply: args.apply.into(),
     });
 
     let cancel = async {
@@ -96,6 +99,9 @@ pub(crate) fn report(
     }
     for w in &r.warnings {
         let _ = writeln!(stderr, "mandor: warning: {w}");
+    }
+    if let Some(w) = &r.write {
+        crate::changes::describe(&r.task_id, w, stderr);
     }
     let line = match &r.error {
         None => {

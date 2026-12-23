@@ -4,6 +4,10 @@
 //! in bare mode Claude Code does not use the claude.ai login, the Console login or
 //! `CLAUDE_CODE_OAUTH_TOKEN`, and it skips the project's hooks and MCP servers.
 //! Read-only tasks run in `dontAsk` mode, which denies every call that would need approval.
+//! Tasks that write (`edit`, `test`) run in `acceptEdits` mode inside their own git
+//! worktree: file edits in the worktree are accepted, and anything else that would need
+//! approval (shell commands, files outside the worktree) is refused because nobody is there
+//! to answer. Mandor runs the acceptance check itself afterwards.
 
 use mandor_core::event::CostSource;
 use mandor_core::{AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, Usage};
@@ -46,15 +50,6 @@ impl Adapter for ClaudeAdapter {
                 "Claude Code: a worker started by Mandor only runs with an API key",
             ));
         }
-        if !spec.kind.is_read_only() {
-            return Err(MandorError::new(
-                ErrorKind::Usage,
-                format!(
-                    "task kind {} is not supported in v0.0 (read-only only)",
-                    spec.kind
-                ),
-            ));
-        }
         let key = host.non_empty(API_KEY_VAR).ok_or_else(|| {
             MandorError::new(
                 ErrorKind::AuthMissing,
@@ -72,15 +67,24 @@ impl Adapter for ClaudeAdapter {
             "stream-json",
             "--verbose",
             "--permission-mode",
-            "dontAsk",
-            "--permission-prompts",
-            "none",
-            "--disallowedTools",
-            "Edit,Write,NotebookEdit",
         ]
         .into_iter()
         .map(String::from)
         .collect();
+        if spec.kind.is_read_only() {
+            args.extend(
+                [
+                    "dontAsk",
+                    "--permission-prompts",
+                    "none",
+                    "--disallowedTools",
+                    "Edit,Write,NotebookEdit",
+                ]
+                .map(String::from),
+            );
+        } else {
+            args.extend(["acceptEdits", "--permission-prompts", "none"].map(String::from));
+        }
         if let Some(model) = &spec.model {
             args.push("--model".into());
             args.push(model.clone());
@@ -274,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_subscription_and_write_kinds() {
+    fn refuses_subscription() {
         let host = HostEnv::from_pairs([("ANTHROPIC_API_KEY", "k")]);
         let mut s = spec();
         s.auth = AuthMode::Subscription;
@@ -285,14 +289,34 @@ mod tests {
                 .kind,
             ErrorKind::TosDenied
         );
-        let s = mandor_core::spec::test_spec(CliId::Claude, TaskKind::Edit);
-        assert_eq!(
-            ClaudeAdapter
+    }
+
+    #[test]
+    fn write_kinds_accept_edits_only() {
+        let host = HostEnv::from_pairs([("ANTHROPIC_API_KEY", "k")]);
+        for kind in [TaskKind::Edit, TaskKind::Test] {
+            let s = mandor_core::spec::test_spec(CliId::Claude, kind);
+            let sp = ClaudeAdapter
                 .build(&s, "p", &BuildCtx::new(&host, std::path::Path::new(".")))
-                .unwrap_err()
-                .kind,
-            ErrorKind::Usage
-        );
+                .expect("build");
+            assert!(
+                sp.args
+                    .windows(2)
+                    .any(|w| w == ["--permission-mode", "acceptEdits"])
+            );
+            assert!(
+                sp.args
+                    .windows(2)
+                    .any(|w| w == ["--permission-prompts", "none"])
+            );
+            assert!(
+                !sp.args
+                    .iter()
+                    .any(|a| a.contains("dangerously") || a == "bypassPermissions")
+            );
+            assert!(!sp.args.iter().any(|a| a == "--disallowedTools"));
+            assert!(sp.args.contains(&"--bare".to_string()));
+        }
     }
 
     #[test]

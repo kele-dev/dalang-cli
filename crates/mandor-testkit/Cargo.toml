@@ -39,6 +39,7 @@ rmcp = { workspace = true, features = ["client", "server", "transport-async-rw"]
 mandor-proc.workspace = true
 fd-lock.workspace = true
 tempfile.workspace = true
+which.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }
 
 [lints]

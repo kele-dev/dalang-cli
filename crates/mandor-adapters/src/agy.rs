@@ -54,7 +54,7 @@ impl Adapter for AgyAdapter {
             return Err(MandorError::new(
                 ErrorKind::Usage,
                 format!(
-                    "task kind {} is not supported yet (read-only only)",
+                    "task kind {} needs Claude Code or Codex; this adapter runs read-only tasks only",
                     spec.kind
                 ),
             ));
