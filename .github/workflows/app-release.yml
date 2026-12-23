@@ -5,6 +5,13 @@
 # builds in parallel and waits for the release to appear before uploading, so the two
 # stay independent. Pull requests build the same setup program in CI and keep it as a
 # workflow artifact.
+#
+# Update notices: when the repository has the secret TAURI_SIGNING_PRIVATE_KEY (and, if
+# the key has one, TAURI_SIGNING_PRIVATE_KEY_PASSWORD) and tauri.conf.json has the
+# matching public key, the setup program is signed and the release also gets its .sig
+# file and latest.json, which installed copies of Mandor read to offer the update.
+# Without the secret or the public key the release still goes out, without update
+# files, and the run says so in a warning.
 name: App release
 
 on:
@@ -23,6 +30,8 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,9 +43,31 @@ jobs:
       - name: Install the window's packages
         working-directory: app
         run: npm ci
+      - name: Decide whether to sign the update
+        shell: bash
+        run: |
+          set -euo pipefail
+          pubkey="$(node -p 'require("./app/src-tauri/tauri.conf.json").plugins?.updater?.pubkey ?? ""')"
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: this release has no update files, so installed copies of Mandor will not be offered it."
+            echo "SIGN_UPDATE=0" >> "$GITHUB_ENV"
+          elif [ -z "${pubkey}" ]; then
+            echo "::warning::tauri.conf.json has no updater public key (plugins > updater > pubkey): this release has no update files."
+            echo "SIGN_UPDATE=0" >> "$GITHUB_ENV"
+          else
+            echo "SIGN_UPDATE=1" >> "$GITHUB_ENV"
+          fi
       - name: Build the NSIS setup program
         working-directory: app
-        run: npm run tauri -- build --bundles nsis -- --locked
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$SIGN_UPDATE" = 1 ]; then
+            # Signs the setup program for the updater (writes a .sig next to it).
+            npm run tauri -- build --bundles nsis --config src-tauri/tauri.updater.conf.json -- --locked
+          else
+            npm run tauri -- build --bundles nsis -- --locked
+          fi
       - name: Check that the tag matches the app version
         shell: bash
         run: |
@@ -52,11 +83,23 @@ jobs:
           cp "target/release/bundle/nsis/Mandor_${version}_x64-setup.exe" "$dst"
           sha256sum "$dst" > "$dst.sha256"
           echo "ASSET=$dst" >> "$GITHUB_ENV"
+      - name: Write latest.json for update notices
+        if: env.SIGN_UPDATE == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          # The signature covers the file's bytes, so it stays valid under the new name.
+          cp "target/release/bundle/nsis/Mandor_${version}_x64-setup.exe.sig" "$ASSET.sig"
+          node .github/scripts/updater-manifest.mjs "$version" "$TAG" "$ASSET" "$ASSET.sig" latest.json
+          cat latest.json
       - name: Keep it as a workflow artifact too
         uses: actions/upload-artifact@v4
         with:
           name: mandor-dev-windows-installer-${{ github.ref_name }}
-          path: mandor-dev_*_x64-setup.exe*
+          path: |
+            mandor-dev_*_x64-setup.exe*
+            latest.json
       - name: Wait for the GitHub Release and upload
         shell: bash
         run: |
@@ -64,7 +107,15 @@ jobs:
           # dist's Release workflow creates the release; give it up to 40 minutes.
           for i in $(seq 1 80); do
             if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+              files=("$ASSET" "$ASSET.sha256")
+              if [ "$SIGN_UPDATE" = 1 ]; then
+                # latest.json goes last, so it never points at a setup program that is
+                # not uploaded yet.
+                files+=("$ASSET.sig" latest.json)
+              fi
+              for f in "${files[@]}"; do
+                gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY" --clobber
+              done
               exit 0
             fi
             echo "release $TAG not there yet ($i/80)"

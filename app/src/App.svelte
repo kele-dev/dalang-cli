@@ -13,6 +13,7 @@
   import Sidebar from "./lib/Sidebar.svelte";
   import RightPanel from "./lib/RightPanel.svelte";
   import Icon from "./lib/ui/Icon.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
 
   /** Below this window width the right panel floats over the conversation. */
   const MIN_CENTER = 480;
@@ -105,6 +106,7 @@
       {/if}
     </header>
     <section class="content">
+      <UpdateBanner />
       {#if store.error}
         <div class="banner bad">
           <span>{store.error}</span>
