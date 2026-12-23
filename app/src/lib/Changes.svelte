@@ -1,26 +1,27 @@
 <script lang="ts">
-  // The changes of a task that wrote: files with their diff, the accept check, and the
-  // buttons Terapkan, Buang and Undo.
-  import { api, errorText, type ChangeAction, type HoldReason, type WriteOutcome } from "./api";
+  // The "file berubah" card under a task that wrote: how many files and lines changed, a
+  // compact folder tree, the accept check, and Terapkan, Buang and Undo. The diff itself
+  // opens in the right panel.
+  import type { FileDiff, HoldReason, WriteOutcome } from "./api";
+  import ChangeActions from "./ChangeActions.svelte";
   import { store } from "./store.svelte";
+  import { diffStat, fileTree } from "./tasks";
+  import Badge from "./ui/Badge.svelte";
+  import Icon from "./ui/Icon.svelte";
 
-  let { taskId, write, openDiff = false }: { taskId: string; write: WriteOutcome; openDiff?: boolean } =
-    $props();
+  let { taskId, write }: { taskId: string; write: WriteOutcome } = $props();
 
-  let showDiff = $state(false);
-  let patch: string | null = $state(null);
-  let patchCut = $state(false);
-  let busy = $state(false);
-  let error: string | null = $state(null);
-  let openFiles: Record<string, boolean> = $state({});
+  /** Rows of the tree shown before "lainnya". */
+  const TREE_ROWS = 8;
+  let showAll = $state(false);
 
-  const STATE: Record<string, string> = {
-    no_changes: "tidak ada file yang diubah",
-    pending: "menunggu kamu",
-    applied: "sudah diterapkan ke foldermu",
-    conflict: "belum bisa diterapkan",
-    discarded: "dibuang",
-    undone: "dibatalkan dengan undo",
+  const STATE: Record<string, { label: string; tone: "ok" | "warn" | "bad" | "muted" }> = {
+    no_changes: { label: "tidak ada file yang diubah", tone: "muted" },
+    pending: { label: "menunggu kamu", tone: "warn" },
+    applied: { label: "sudah diterapkan", tone: "ok" },
+    conflict: { label: "belum bisa diterapkan", tone: "bad" },
+    discarded: { label: "dibuang", tone: "muted" },
+    undone: { label: "dibatalkan dengan undo", tone: "muted" },
   };
 
   const HELD: Record<HoldReason, string> = {
@@ -31,135 +32,73 @@
     out_of_scope: "Ada file yang diubah di luar scope, jadi perubahannya ditahan.",
   };
 
-  const outside = $derived(write.files.filter((f) => !f.in_scope));
-  const canApply = $derived(["pending", "conflict", "undone"].includes(write.state));
-  const canDiscard = $derived(canApply);
-  const canUndo = $derived(write.state === "applied");
+  const stat = $derived(diffStat(write.files));
+  const tree = $derived(fileTree(write.files));
+  const rows = $derived(showAll ? tree : tree.slice(0, TREE_ROWS));
+  const badge = $derived(STATE[write.state] ?? { label: write.state, tone: "muted" as const });
+  const focused = $derived(store.panelOpen && store.panelTab === "diff" && store.focusTask === taskId);
 
-  $effect(() => {
-    if (openDiff && !showDiff) void toggleDiff();
-  });
-
-  async function toggleDiff() {
-    showDiff = !showDiff;
-    if (showDiff && patch === null) {
-      try {
-        const v = await api.taskChanges(taskId);
-        patch = v?.patch ?? "";
-        patchCut = v?.patch_cut ?? false;
-      } catch (e) {
-        error = errorText(e);
-      }
-    }
-  }
-
-  /** The patch split per file, keyed by the path after "b/" (or "a/" for a delete). */
-  const perFile = $derived.by(() => {
-    const map: Record<string, string[]> = {};
-    if (!patch) return map;
-    let current: string | null = null;
-    for (const line of patch.split("\n")) {
-      const head = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-      if (head) {
-        current = head[2] ?? head[1] ?? null;
-        if (current) map[current] = [];
-        continue;
-      }
-      if (current && !/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity|old mode|new mode)/.test(line)) {
-        map[current]!.push(line);
-      }
-    }
-    return map;
-  });
-
-  function lineClass(l: string): string {
-    if (l.startsWith("+")) return "add";
-    if (l.startsWith("-")) return "del";
-    if (l.startsWith("@@")) return "hunk";
-    return "";
-  }
-
-  async function run(action: ChangeAction) {
-    if (action === "apply_force") {
-      const ok = window.confirm(
-        `${outside.length} file ada di luar scope:\n${outside.map((f) => f.path).join("\n")}\n\nTetap terapkan semua?`,
-      );
-      if (!ok) return;
-    }
-    if (action === "discard" && !window.confirm("Buang perubahan ini? Patch-nya tetap tersimpan di folder data Mandor.")) {
-      return;
-    }
-    busy = true;
-    error = null;
-    try {
-      await store.act(taskId, action);
-    } catch (e) {
-      error = errorText(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  function changeMark(c: string) {
+  function changeMark(c: FileDiff["change"]) {
     return c === "added" ? "A" : c === "deleted" ? "D" : "M";
   }
 </script>
 
+{#snippet fileRow(f: FileDiff, name: string, depth: number)}
+  <button class="file" style:padding-left="{depth * 14 + 4}px" onclick={() => store.openDiff(taskId, f.path)} title={f.path}>
+    <span class={["mark", f.change]}>{changeMark(f.change)}</span>
+    <span class="name">{name}</span>
+    {#if !f.in_scope}<span class="bad">di luar scope</span>{/if}
+    <span class="spacer"></span>
+    {#if f.additions != null}
+      <span class="add">+{f.additions}</span><span class="del">−{f.deletions}</span>
+    {:else}
+      <span class="muted">biner</span>
+    {/if}
+  </button>
+{/snippet}
+
 {#if write.files.length || write.accept}
-  <div class="changes">
+  <div class={["card", { focused }]}>
     <div class="row">
-      <strong>Perubahan</strong>
-      <span class={["badge", write.state]}>{STATE[write.state] ?? write.state}</span>
-      {#if write.files.length}
-        <button class="small link" onclick={toggleDiff}>{showDiff ? "Sembunyikan diff" : "Lihat diff"}</button>
+      <strong>{stat.files ? `${stat.files} file berubah` : "Tidak ada file berubah"}</strong>
+      {#if stat.files}
+        <span class="mono stat"><span class="add">+{stat.additions}</span><span class="del">−{stat.deletions}</span></span>
       {/if}
-      <span class="actions">
-        {#if canApply}
-          {#if outside.length}
-            <button class="small" disabled={busy} onclick={() => run("apply_force")}>Terapkan semua</button>
-          {:else}
-            <button class="small primary" disabled={busy} onclick={() => run("apply")}>Terapkan</button>
-          {/if}
-        {/if}
-        {#if canDiscard}
-          <button class="small danger" disabled={busy} onclick={() => run("discard")}>Buang</button>
-        {/if}
-        {#if canUndo}
-          <button class="small" disabled={busy} onclick={() => run("undo")}>Undo</button>
-        {/if}
-      </span>
+      <Badge tone={badge.tone}>{badge.label}</Badge>
+      <span class="spacer"></span>
+      {#if stat.files}
+        <button class="small ghost open" onclick={() => store.openDiff(taskId)} title="Buka diff di panel kanan">
+          <Icon name="diff" size={14} /> Buka diff
+        </button>
+      {/if}
+      <ChangeActions {taskId} {write} />
     </div>
 
-    {#if write.held && write.state === "pending"}<div class="muted">{HELD[write.held]}</div>{/if}
+    {#if write.held && write.state === "pending"}<div class="muted line">{HELD[write.held]}</div>{/if}
     {#if write.state === "conflict"}
-      <div class="warn">
+      <div class="warn line">
         Foldermu berubah di tempat yang sama sejak tugas ini mulai, jadi tidak ada yang ditimpa. Rapikan
         dulu bagian yang bentrok, lalu tekan Terapkan lagi, atau Buang.
       </div>
     {/if}
-    {#if write.scope.length}<div class="muted small">Scope: <code>{write.scope.join(", ")}</code></div>{/if}
+    {#if write.scope.length}<div class="muted line">Scope: <code>{write.scope.join(", ")}</code></div>{/if}
 
-    {#if write.files.length}
-      <div class="files mono">
-        {#each write.files as f (f.path)}
-          <div>
-            <button class="file" onclick={() => { if (!showDiff) void toggleDiff(); openFiles[f.path] = !openFiles[f.path]; }}>
-              <span class={["mark", f.change]}>{changeMark(f.change)}</span>
-              <span>{f.path}</span>
-              {#if f.additions != null}
-                <span class="add">+{f.additions}</span><span class="del">-{f.deletions}</span>
-              {:else}
-                <span class="muted">biner</span>
-              {/if}
-              {#if !f.in_scope}<span class="bad">di luar scope</span>{/if}
-            </button>
-            {#if showDiff && (openFiles[f.path] ?? write.files.length <= 3) && perFile[f.path]}
-              <pre class="diff">{#each perFile[f.path] ?? [] as l, i (i)}<span class={lineClass(l)}>{l}
-</span>{/each}</pre>
-            {/if}
-          </div>
+    {#if tree.length}
+      <div class="tree mono">
+        {#each rows as r, i (i)}
+          {#if r.file}
+            {@render fileRow(r.file, r.name, r.depth)}
+          {:else}
+            <div class="dir muted" style:padding-left="{r.depth * 14 + 4}px">
+              <Icon name="folder" size={13} />{r.name}
+            </div>
+          {/if}
         {/each}
-        {#if showDiff && patchCut}<div class="muted small">Diff dipotong di 512 KB. Lihat semuanya dengan <code>mandor diff {taskId}</code>.</div>{/if}
+        {#if tree.length > TREE_ROWS}
+          <button class="small ghost more" onclick={() => (showAll = !showAll)}>
+            {showAll ? "Ringkas" : `${tree.length - TREE_ROWS} baris lainnya`}
+          </button>
+        {/if}
       </div>
     {/if}
 
@@ -174,43 +113,56 @@
       </details>
     {/if}
 
-    {#if write.note && write.state !== "conflict"}<div class="muted small">{write.note}</div>{/if}
-    {#if error}<div class="bad">{error}</div>{/if}
+    {#if write.note && write.state !== "conflict"}<div class="muted line">{write.note}</div>{/if}
   </div>
 {/if}
 
 <style>
-  .changes { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+  .card {
+    margin: 10px 0 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+  }
+  .card.focused { border-color: var(--accent); }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .actions { margin-left: auto; display: flex; gap: 6px; }
-  .badge { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--muted); }
-  .badge.applied { color: var(--ok); border-color: var(--ok); }
-  .badge.pending { color: var(--warn); border-color: var(--warn); }
-  .badge.conflict { color: var(--bad); border-color: var(--bad); }
-  .files { margin-top: 6px; font-size: 12px; }
-  .file { display: flex; gap: 8px; width: 100%; text-align: left; background: transparent; border: none; padding: 2px 0; }
-  .mark { width: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  .stat { font-size: var(--text-sm); }
+  .open { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); }
+  .line { margin-top: 6px; font-size: var(--text-sm); }
+  .tree { margin-top: 8px; font-size: var(--text-xs); border-top: 1px solid var(--line); padding-top: 6px; }
+  .file, .dir { display: flex; gap: 8px; align-items: center; width: 100%; min-height: 22px; }
+  .file {
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding-top: 0;
+    padding-bottom: 0;
+    padding-right: 4px;
+  }
+  .file:hover:not(:disabled) { background: var(--panel-2); border-color: transparent; }
+  .dir { gap: 5px; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mark { width: 12px; color: var(--muted); flex: none; }
   .mark.added { color: var(--ok); }
   .mark.deleted { color: var(--bad); }
   .add { color: var(--ok); }
-  .del { color: var(--bad); }
-  .hunk { color: var(--accent); }
-  .diff {
-    margin: 2px 0 8px 20px;
-    padding: 6px 8px;
-    background: var(--panel-2);
-    border-radius: 6px;
-    overflow: auto;
-    max-height: 420px;
-    font-size: 12px;
-    line-height: 1.45;
-  }
-  .diff span { display: block; white-space: pre; }
-  .accept { margin-top: 6px; font-size: 13px; }
+  .del { color: var(--bad); margin-left: 6px; }
+  .more { margin-top: 2px; color: var(--muted); }
+  .accept { margin-top: 8px; font-size: var(--text-sm); }
   .accept summary { cursor: pointer; }
   .accept summary.ok { color: var(--ok); }
   .accept summary.bad { color: var(--bad); }
-  .tail { margin: 4px 0; padding: 6px 8px; background: var(--panel-2); border-radius: 6px; overflow: auto; max-height: 260px; font-size: 12px; white-space: pre-wrap; }
-  .small { font-size: 12px; padding: 2px 8px; }
-  .link { background: transparent; border-color: transparent; color: var(--accent); }
+  .tail {
+    margin: 4px 0;
+    padding: 6px 8px;
+    background: var(--panel-2);
+    border-radius: var(--radius-sm);
+    overflow: auto;
+    max-height: 260px;
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
 </style>

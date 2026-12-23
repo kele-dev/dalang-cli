@@ -3,8 +3,7 @@
   import Changes from "./Changes.svelte";
   import { store, type Entry } from "./store.svelte";
 
-  let { entry, expandAll, openDiff = false }: { entry: Entry; expandAll: boolean; openDiff?: boolean } =
-    $props();
+  let { entry, expandAll }: { entry: Entry; expandAll: boolean } = $props();
 
   let open = $state(false);
   const view = $derived(store.tasks[entry.task_id]);
@@ -86,9 +85,9 @@
   const cliName = $derived(info ? (CLI_NAMES[info.cli as CliId] ?? info.cli_name) : "");
 </script>
 
+<div class={["block", { focused: store.focusTask === entry.task_id }]} data-task={entry.task_id}>
 <div class="you">
-  <span class="prompt">›</span>
-  <span><code>@{entry.agent}</code> {entry.goal}</span>
+  <div class="bubble"><code>@{entry.agent}</code> {entry.goal}</div>
 </div>
 
 <div class={["task", phase]}>
@@ -136,16 +135,27 @@
       <div class="final">{answer()}</div>
     {/if}
     {#each result.warnings as w (w)}<div class="warn">⚠ {w}</div>{/each}
-    {#if write}<Changes taskId={entry.task_id} {write} {openDiff} />{/if}
+    {#if write}<Changes taskId={entry.task_id} {write} />{/if}
     <div class="muted meta">
       {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()} · {tokens()}{/if}
     </div>
   {/if}
 </div>
+</div>
 
 <style>
-  .you { display: flex; gap: 8px; margin: 16px 0 6px; white-space: pre-wrap; }
-  .prompt { color: var(--accent); font-weight: 700; }
+  .block { scroll-margin-top: 12px; border-radius: var(--radius); }
+  .you { display: flex; justify-content: flex-end; margin: 20px 0 8px; }
+  .bubble {
+    max-width: 85%;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 12px 12px 4px 12px;
+    padding: 6px 12px;
+  }
+  .focused .bubble { border-color: var(--accent); }
   .task { border-left: 2px solid var(--line); padding: 2px 0 2px 12px; margin-left: 4px; }
   .task.running { border-color: var(--accent); }
   .head { display: flex; gap: 8px; align-items: center; }

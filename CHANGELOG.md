@@ -30,6 +30,24 @@
   write mode (Shift+Tab or `/izin`): tulis otomatis dengan undo, tulis dengan persetujuan, or
   baca saja. `/cek <command>` sets the folder's check command, `/diff` opens the newest diff,
   and Esc twice or `/undo` lists the changes that can be undone.
+- The window has three columns. The sidebar lists each folder's tasks with their status
+  (Menunggu kamu, Jalan, Antre, Selesai, Gagal); tasks that wait for you or run stay on top
+  and finished ones fold under Selesai. A search box filters the tasks, and Tim, Pekerja and
+  Pengaturan moved to the bottom of the sidebar. The conversation sits in the middle at a
+  readable width. The right panel shows **Diff** or **Pekerja**, can be resized, and opens
+  with Ctrl+J (Ctrl+Shift+D for Diff, Ctrl+T for Pekerja).
+- A task that changed files ends with a card: "3 file berubah +71 −2", a compact folder
+  tree, the check's result, Terapkan, Buang, Undo and **Buka diff**.
+- The diff in the right panel is drawn by `@pierre/diffs` (Apache-2.0): syntax colors for
+  26 languages (others as plain text), one or two columns, wrapped lines, and collapsed
+  unchanged lines. It loads the first time a diff opens.
+- `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window
+  (`npm run notices`).
+
+### Changed
+
+- The worker strip under the conversation moved to the Pekerja tab of the right panel;
+  Ctrl+T now opens that tab.
 
 ### Fixed
 

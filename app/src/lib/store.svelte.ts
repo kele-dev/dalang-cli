@@ -31,6 +31,43 @@ export interface TaskView {
 }
 
 export type View = "conversation" | "teams" | "workers" | "settings";
+export type PanelTab = "diff" | "workers";
+
+interface UiPrefs {
+  sidebar: boolean;
+  panel: boolean;
+  tab: PanelTab;
+  width: number;
+}
+const UI_KEY = "mandor.ui";
+export const PANEL_MIN = 320;
+export const PANEL_MAX = 900;
+/** Tasks per folder whose state the sidebar reads when the app starts. */
+const SIDEBAR_SNAPSHOT = 30;
+
+function loadUi(): UiPrefs {
+  const d: UiPrefs = { sidebar: true, panel: false, tab: "diff", width: 420 };
+  try {
+    const v = JSON.parse(localStorage.getItem(UI_KEY) ?? "{}") as Partial<UiPrefs>;
+    return {
+      sidebar: typeof v.sidebar === "boolean" ? v.sidebar : d.sidebar,
+      panel: typeof v.panel === "boolean" ? v.panel : d.panel,
+      tab: v.tab === "workers" ? "workers" : "diff",
+      width: typeof v.width === "number" ? Math.min(PANEL_MAX, Math.max(PANEL_MIN, v.width)) : d.width,
+    };
+  } catch {
+    return d;
+  }
+}
+
+function readEntries(project: string): Entry[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(convKey(project)) ?? "[]") as unknown;
+    return Array.isArray(v) ? (v as Entry[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 const MAX_ENTRIES = 200;
 const MAX_STEPS = 2000;
@@ -42,6 +79,8 @@ function historyKey(project: string) {
   return `mandor.history.${project}`;
 }
 
+const UI = loadUi();
+
 class AppStore {
   info: AppInfo | null = $state(null);
   error: string | null = $state(null);
@@ -51,6 +90,18 @@ class AppStore {
   current: string | null = $state(null);
   counts: Counts = $state({ running: 0, queued: 0, paused: false });
   entries: Entry[] = $state([]);
+  /** The conversation of every folder in the list, for the sidebar. */
+  allEntries: Record<string, Entry[]> = $state({});
+  /** The task picked in the sidebar or with "Buka diff"; the Diff panel shows it. */
+  focusTask: string | null = $state(null);
+  /** The Diff panel scrolls to this file once, then clears it. */
+  focusFile: string | null = $state(null);
+  /** The conversation scrolls to this task once, then clears it. */
+  scrollTo: string | null = $state(null);
+  sidebarOpen = $state(UI.sidebar);
+  panelOpen = $state(UI.panel);
+  panelTab: PanelTab = $state(UI.tab);
+  panelWidth = $state(UI.width);
   tasks: Record<string, TaskView> = $state({});
   /** The newest record of each task's changes, after Terapkan, Buang or Undo. */
   changes: Record<string, WriteOutcome> = $state({});
@@ -82,6 +133,10 @@ class AppStore {
       this.counts = await api.counts();
       for (const t of await api.liveTasks()) this.onTask(t);
       if (this.projects[0]) await this.selectProject(this.projects[0].path);
+      // The sidebar shows the state of the newest tasks of the other folders too.
+      for (const p of this.projects) {
+        if (p.path !== this.current) await this.loadSnapshots(p.path, (this.allEntries[p.path] ?? []).slice(-SIDEBAR_SNAPSHOT));
+      }
     } catch (e) {
       this.error = errorText(e);
     }
@@ -102,6 +157,15 @@ class AppStore {
 
   async loadProjects() {
     this.projects = await api.listProjects();
+    const all: Record<string, Entry[]> = {};
+    for (const p of this.projects) all[p.path] = this.allEntries[p.path] ?? readEntries(p.path);
+    this.allEntries = all;
+  }
+
+  private saveEntries(project: string, list: Entry[]) {
+    this.allEntries[project] = list;
+    if (project === this.current) this.entries = list;
+    localStorage.setItem(convKey(project), JSON.stringify(list));
   }
 
   async openFolder(path: string) {
@@ -111,44 +175,82 @@ class AppStore {
   }
 
   async selectProject(path: string) {
+    if (this.current !== path) this.focusTask = null;
     this.current = path;
     this.view = "conversation";
-    let entries: Entry[] = [];
-    try {
-      entries = JSON.parse(localStorage.getItem(convKey(path)) ?? "[]") as Entry[];
-    } catch {
-      entries = [];
-    }
+    const entries = this.allEntries[path] ?? readEntries(path);
+    this.allEntries[path] = entries;
     this.entries = entries;
+    await this.loadSnapshots(path, entries);
+  }
+
+  /** Opens a task from the sidebar: its folder, the conversation scrolled to it. */
+  async selectTask(project: string, taskId: string) {
+    if (this.current !== project || this.view !== "conversation") await this.selectProject(project);
+    this.focusTask = taskId;
+    this.scrollTo = taskId;
+  }
+
+  /** Shows a task's changes in the Diff panel. */
+  openDiff(taskId: string, file: string | null = null) {
+    this.focusTask = taskId;
+    this.focusFile = file;
+    this.setPanel(true, "diff");
+  }
+
+  toggleSidebar() {
+    this.sidebarOpen = !this.sidebarOpen;
+    this.saveUi();
+  }
+
+  /** Opens or closes the right panel; with a tab, shows that tab. */
+  setPanel(open: boolean, tab?: PanelTab) {
+    this.panelOpen = open;
+    if (tab) this.panelTab = tab;
+    this.saveUi();
+  }
+
+  setPanelWidth(width: number) {
+    this.panelWidth = Math.round(Math.min(PANEL_MAX, Math.max(PANEL_MIN, width)));
+    this.saveUi();
+  }
+
+  private saveUi() {
+    const ui: UiPrefs = { sidebar: this.sidebarOpen, panel: this.panelOpen, tab: this.panelTab, width: this.panelWidth };
+    localStorage.setItem(UI_KEY, JSON.stringify(ui));
+  }
+
+  /** Reads the state of tasks this window does not follow yet (earlier sessions). */
+  private async loadSnapshots(path: string, entries: Entry[]) {
     const missing = entries.map((e) => e.task_id).filter((id) => !this.tasks[id]);
-    if (missing.length) {
-      try {
-        for (const s of await api.taskSnapshots(missing)) {
-          // A queued or running row that this app is not running belongs to a session
-          // that ended (or to the mandor command); this window cannot follow it.
-          const state = !s.result && (s.state === "queued" || s.state === "running") ? "detached" : s.state;
-          this.tasks[s.task_id] = { info: null, steps: [], state };
-          if (s.result) {
-            this.tasks[s.task_id]!.state = s.result.status;
-            this.tasks[s.task_id]!.info = {
-              task_id: s.task_id,
-              project: path,
-              team_id: "",
-              agent: entries.find((e) => e.task_id === s.task_id)?.agent ?? "",
-              cli: s.result.cli,
-              cli_name: s.result.cli,
-              auth: s.result.auth_mode,
-              model: s.result.model,
-              kind: "",
-              goal: entries.find((e) => e.task_id === s.task_id)?.goal ?? "",
-              phase: "done",
-              result: s.result,
-            };
-          }
+    if (!missing.length) return;
+    try {
+      for (const s of await api.taskSnapshots(missing)) {
+        // A queued or running row that this app is not running belongs to a session
+        // that ended (or to the mandor command); this window cannot follow it.
+        const state = !s.result && (s.state === "queued" || s.state === "running") ? "detached" : s.state;
+        this.tasks[s.task_id] = { info: null, steps: [], state };
+        if (s.result) {
+          const entry = entries.find((e) => e.task_id === s.task_id);
+          this.tasks[s.task_id]!.state = s.result.status;
+          this.tasks[s.task_id]!.info = {
+            task_id: s.task_id,
+            project: path,
+            team_id: "",
+            agent: entry?.agent ?? "",
+            cli: s.result.cli,
+            cli_name: s.result.cli,
+            auth: s.result.auth_mode,
+            model: s.result.model,
+            kind: "",
+            goal: entry?.goal ?? "",
+            phase: "done",
+            result: s.result,
+          };
         }
-      } catch (e) {
-        this.error = errorText(e);
       }
+    } catch (e) {
+      this.error = errorText(e);
     }
   }
 
@@ -156,9 +258,11 @@ class AppStore {
     await api.forgetProject(path);
     localStorage.removeItem(convKey(path));
     localStorage.removeItem(historyKey(path));
+    delete this.allEntries[path];
     if (this.current === path) {
       this.current = null;
       this.entries = [];
+      this.focusTask = null;
     }
     await this.loadProjects();
   }
@@ -173,11 +277,12 @@ class AppStore {
     if (!this.current) throw new Error("Buka folder proyek dulu");
     const info = await api.startTask(this.current, mention, goal, scope);
     this.onTask(info);
-    this.entries = [
-      ...this.entries,
-      { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now() },
-    ].slice(-MAX_ENTRIES);
-    localStorage.setItem(convKey(this.current), JSON.stringify(this.entries));
+    this.saveEntries(
+      this.current,
+      [...this.entries, { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now() }].slice(
+        -MAX_ENTRIES,
+      ),
+    );
     this.pushHistory(`@${info.agent} ${goal}`);
   }
 
@@ -224,6 +329,13 @@ class AppStore {
     }
   }
 
+  /** Running and queued tasks of every folder. */
+  liveAll(): TaskInfo[] {
+    return Object.values(this.tasks)
+      .map((t) => t.info)
+      .filter((i): i is TaskInfo => !!i && i.phase !== "done");
+  }
+
   liveForProject(): TaskInfo[] {
     return Object.values(this.tasks)
       .map((t) => t.info)
@@ -232,8 +344,8 @@ class AppStore {
 
   clearConversation() {
     if (!this.current) return;
-    this.entries = [];
-    localStorage.setItem(convKey(this.current), "[]");
+    this.saveEntries(this.current, []);
+    this.focusTask = null;
   }
 
   history(): string[] {

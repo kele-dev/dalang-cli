@@ -11,6 +11,15 @@
   --warn: #e0a84a;
   --mono: ui-monospace, "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   --sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  /* Sizes */
+  --radius: 8px;
+  --radius-sm: 6px;
+  --control-h: 32px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --content-w: 46rem;
+  --sidebar-w: 260px;
   color-scheme: dark;
 }
 
@@ -58,6 +67,20 @@ h2 { font-size: 15px; }
 button.small { padding: 1px 8px; font-size: 12px; }
 button.primary { background: var(--accent); color: #1a1a1a; border-color: var(--accent); font-weight: 600; }
 button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+button.ghost { background: transparent; border-color: transparent; }
+button.ghost:hover:not(:disabled) { background: var(--panel-2); border-color: var(--line); }
+button.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+button.icon-btn:hover:not(:disabled), button.icon-btn.on { color: var(--text); background: var(--panel-2); border-color: var(--line); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .page { padding: 16px; overflow: auto; flex: 1; min-height: 0; }
 .modal-back {
   position: fixed;

@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { fileURLToPath } from "node:url";
 
 // Tauri serves the built files itself; the dev server is only for `npm run tauri dev`.
 export default defineConfig({
@@ -9,6 +10,16 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**"] },
+  },
+  resolve: {
+    // The diff viewer (@pierre/diffs) loads grammars from `shiki/langs`, which lists all
+    // ~330 of Shiki's languages. Point it at our short list instead.
+    alias: [
+      {
+        find: /^shiki\/langs$/,
+        replacement: fileURLToPath(new URL("./src/lib/diff/langs.ts", import.meta.url)),
+      },
+    ],
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {

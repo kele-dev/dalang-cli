@@ -1,0 +1,72 @@
+// Writes public/THIRD_PARTY_NOTICES.txt: the license of every npm package that the window
+// ships (the "dependencies" of package.json and theirs). Run `npm run notices` after
+// changing dependencies. The file is served inside the app at /THIRD_PARTY_NOTICES.txt.
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
+const packages = lock.packages ?? {};
+
+/** The lock entry of `name` as seen from the package at `from` (node resolution). */
+function resolve(name, from) {
+  let dir = from;
+  for (;;) {
+    const key = `${dir ? `${dir}/` : ""}node_modules/${name}`;
+    if (packages[key]) return key;
+    if (!dir) return null;
+    const i = dir.lastIndexOf("/node_modules/");
+    dir = i < 0 ? "" : dir.slice(0, i);
+  }
+}
+
+// Build-time packages whose runtime code still ends up in the window.
+const BUNDLED_DEV = ["svelte", "esm-env"];
+
+const seen = new Map();
+const queue = [...Object.keys(packages[""].dependencies ?? {}), ...BUNDLED_DEV].map((n) => resolve(n, ""));
+while (queue.length) {
+  const key = queue.shift();
+  if (!key || seen.has(key)) continue;
+  const entry = packages[key];
+  const top = BUNDLED_DEV.some((n) => key === `node_modules/${n}`);
+  if (entry.dev && !top) continue;
+  seen.set(key, entry);
+  if (top) continue;
+  for (const dep of Object.keys({ ...entry.dependencies, ...entry.optionalDependencies })) {
+    queue.push(resolve(dep, key));
+  }
+}
+
+const LICENSE_FILE = /^(licen[sc]e|copying|notice)(\.(md|txt|markdown))?$/i;
+const blocks = [];
+for (const [key, entry] of [...seen].sort(([a], [b]) => a.localeCompare(b))) {
+  const dir = join(root, key);
+  const name = key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
+  const texts = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((f) => LICENSE_FILE.test(f))
+        .sort()
+        .map((f) => readFileSync(join(dir, f), "utf8").trim())
+    : [];
+  blocks.push(
+    [
+      `${name} ${entry.version ?? ""}`.trim(),
+      `License: ${entry.license ?? "see package"}`,
+      "",
+      texts.length ? texts.join("\n\n") : "(The package ships no license file; see its license field above.)",
+    ].join("\n"),
+  );
+}
+
+const out = [
+  "Third-party software in the Mandor window",
+  "",
+  "The window of Mandor Dev includes the npm packages below. Each is used under its own license,",
+  "reproduced here. Mandor itself is MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE).",
+  "",
+  ...blocks.map((b) => `${"=".repeat(78)}\n${b}\n`),
+].join("\n");
+writeFileSync(join(root, "public", "THIRD_PARTY_NOTICES.txt"), out);
+console.log(`Wrote public/THIRD_PARTY_NOTICES.txt (${seen.size} packages)`);

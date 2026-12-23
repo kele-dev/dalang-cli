@@ -1,0 +1,246 @@
+<script lang="ts">
+  // The left column: folders with their tasks and each task's status, newest first.
+  // Tasks that wait for you or are running stay on top; finished ones fold under
+  // "Selesai". Tim, Pekerja and Pengaturan sit at the bottom.
+  import { folderName } from "./api";
+  import { store, type Entry, type View } from "./store.svelte";
+  import { ago, taskStatus, type Status } from "./tasks";
+  import Badge from "./ui/Badge.svelte";
+  import Icon, { type IconName } from "./ui/Icon.svelte";
+
+  let { onPickFolder }: { onPickFolder: () => void } = $props();
+
+  /** Finished tasks shown per folder before the "Selesai" fold. */
+  const DONE_VISIBLE = 3;
+  const FOLD_KEY = "mandor.sidebar.folded";
+
+  let query = $state("");
+  let now = $state(Date.now());
+  let folded: Record<string, boolean> = $state(readFolded());
+  let openDone: Record<string, boolean> = $state({});
+
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 15000);
+    return () => clearInterval(t);
+  });
+
+  function readFolded(): Record<string, boolean> {
+    try {
+      return JSON.parse(localStorage.getItem(FOLD_KEY) ?? "{}") as Record<string, boolean>;
+    } catch {
+      return {};
+    }
+  }
+  function toggleFold(path: string) {
+    folded[path] = !folded[path];
+    localStorage.setItem(FOLD_KEY, JSON.stringify(folded));
+  }
+
+  interface Row {
+    entry: Entry;
+    status: Status;
+  }
+
+  function rowsOf(path: string): { top: Row[]; done: Row[] } {
+    const q = query.trim().toLowerCase();
+    const rows = [...(store.allEntries[path] ?? [])]
+      .reverse()
+      .filter((e) => !q || e.goal.toLowerCase().includes(q) || e.agent.toLowerCase().includes(q))
+      .map((entry) => ({
+        entry,
+        status: taskStatus(store.tasks[entry.task_id]?.state, store.writeOf(entry.task_id), entry.created, now),
+      }));
+    const rank = { needs_you: 0, active: 1, done: 2 } as const;
+    const top = rows.filter((r) => r.status.group !== "done").sort((a, b) => rank[a.status.group] - rank[b.status.group]);
+    const done = rows.filter((r) => r.status.group === "done");
+    return { top, done };
+  }
+
+  const groups = $derived(
+    store.projects.map((p) => ({ p, rows: rowsOf(p.path), isOpen: !folded[p.path] || !!query.trim() })),
+  );
+
+  const NAV: { id: View; label: string; icon: IconName }[] = [
+    { id: "teams", label: "Tim", icon: "team" },
+    { id: "workers", label: "Pekerja", icon: "workers" },
+    { id: "settings", label: "Pengaturan", icon: "settings" },
+  ];
+</script>
+
+{#snippet taskRow(r: Row, project: string)}
+  <button
+    class={["task", { on: store.focusTask === r.entry.task_id && store.view === "conversation" }]}
+    title={r.entry.goal}
+    onclick={() => store.selectTask(project, r.entry.task_id)}
+  >
+    <span class="goal">{r.entry.goal || "(tanpa judul)"}</span>
+    <span class="meta">
+      <span class="muted">@{r.entry.agent} · {ago(r.entry.created, now)}</span>
+      <Badge tone={r.status.tone} dot={r.status.tone === "accent"}>{r.status.label}</Badge>
+    </span>
+  </button>
+{/snippet}
+
+<aside class="sidebar">
+  <div class="top">
+    <div class="brand">
+      <img src="/logo.svg" alt="" width="20" height="20" />
+      <span>Mandor</span>
+    </div>
+    <button class="icon-btn" title="Buka folder proyek" onclick={onPickFolder}><Icon name="plus" /></button>
+    <button class="icon-btn" title="Tutup sidebar (Ctrl+B)" onclick={() => store.toggleSidebar()}><Icon name="sidebar" /></button>
+  </div>
+
+  <label class="search">
+    <Icon name="search" size={14} />
+    <input type="search" placeholder="Cari tugas" bind:value={query} />
+  </label>
+
+  <div class="list">
+    {#each groups as { p, rows, isOpen } (p.path)}
+      <div class="project">
+        <div class={["phead", { on: store.current === p.path && store.view === "conversation" }]}>
+          <button class="fold" title={isOpen ? "Lipat" : "Buka"} onclick={() => toggleFold(p.path)}>
+            <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} />
+          </button>
+          <button class="pname" title={p.path} onclick={() => store.selectProject(p.path)}>
+            <Icon name="folder" size={14} />
+            <span>{folderName(p.path)}</span>
+          </button>
+          {#if rows.top.length}<span class="pcount" title="Tugas aktif atau menunggu kamu">{rows.top.length}</span>{/if}
+        </div>
+        {#if isOpen}
+          {#each rows.top as r (r.entry.task_id)}
+            {@render taskRow(r, p.path)}
+          {/each}
+          {#each rows.done.slice(0, openDone[p.path] || query.trim() ? rows.done.length : DONE_VISIBLE) as r (r.entry.task_id)}
+            {@render taskRow(r, p.path)}
+          {/each}
+          {#if rows.done.length > DONE_VISIBLE && !query.trim()}
+            <button class="more" onclick={() => (openDone[p.path] = !openDone[p.path])}>
+              <Icon name={openDone[p.path] ? "chevronDown" : "chevronRight"} size={12} />
+              {openDone[p.path] ? "Ringkas" : `Selesai (${rows.done.length - DONE_VISIBLE} lagi)`}
+            </button>
+          {/if}
+          {#if !rows.top.length && !rows.done.length}
+            <p class="muted hint">{query.trim() ? "Tidak ada yang cocok." : "Belum ada tugas."}</p>
+          {/if}
+        {/if}
+      </div>
+    {:else}
+      <div class="empty">
+        <p class="muted hint">Belum ada folder. Buka folder repo untuk mulai.</p>
+        <button class="small" onclick={onPickFolder}>Pilih folder</button>
+      </div>
+    {/each}
+  </div>
+
+  <nav>
+    {#each NAV as item (item.id)}
+      <button class={["navitem", { on: store.view === item.id }]} onclick={() => (store.view = item.id)}>
+        <Icon name={item.icon} size={15} />
+        <span>{item.label}</span>
+      </button>
+    {/each}
+  </nav>
+</aside>
+
+<style>
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+  }
+  .top { display: flex; align-items: center; gap: 4px; padding: 10px 8px 6px 12px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; flex: 1; }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 8px 8px;
+    padding: 0 8px;
+    height: var(--control-h);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--muted);
+  }
+  .search:focus-within { border-color: var(--accent); }
+  .search input { flex: 1; border: none; background: transparent; padding: 0; min-width: 0; }
+  .list { flex: 1; overflow: auto; padding: 0 6px 8px; min-height: 0; }
+  .project { margin-bottom: 6px; }
+  .phead { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
+  .phead.on { background: var(--panel-2); }
+  .fold, .pname { background: transparent; border-color: transparent; color: var(--muted); }
+  .fold { padding: 4px; display: grid; place-items: center; }
+  .pname {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 4px;
+    text-align: left;
+    min-width: 0;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+  .phead.on .pname { color: var(--text); }
+  .pname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pcount {
+    font-size: 11px;
+    line-height: 16px;
+    padding: 0 6px;
+    margin-right: 6px;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+  .task {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border-color: transparent;
+    border-radius: var(--radius-sm);
+    padding: 5px 8px 5px 26px;
+  }
+  .task:hover:not(:disabled) { background: var(--panel-2); border-color: transparent; }
+  .task.on { background: var(--panel-2); border-color: var(--line); }
+  .goal { font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+  .meta .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .more {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    padding: 2px 8px 2px 26px;
+  }
+  .hint { font-size: var(--text-xs); margin: 2px 0 6px 28px; }
+  .empty { padding: 8px; }
+  .empty .hint { margin: 0 0 8px; }
+  nav { display: flex; gap: 2px; padding: 6px; border-top: 1px solid var(--line); }
+  .navitem {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    padding: 5px 2px;
+  }
+  .navitem:hover:not(:disabled) { color: var(--text); background: var(--panel-2); border-color: transparent; }
+  .navitem.on { color: var(--accent); background: var(--panel-2); }
+</style>

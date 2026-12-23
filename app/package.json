@@ -9,9 +9,12 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "notices": "node scripts/notices.mjs"
   },
   "dependencies": {
+    "@pierre/diffs": "1.7.3",
+    "@shikijs/langs": "4.8.2",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0"
   },
