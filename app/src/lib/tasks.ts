@@ -52,6 +52,16 @@ export function shortDuration(ms: number): string {
   return `${Math.floor(h / 24)}h`;
 }
 
+/** "45d", "2m 14d", "1j 5m": a duration in its two largest units. */
+export function clockDuration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}d`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return s % 60 ? `${m}m ${s % 60}d` : `${m}m`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h}j ${m % 60}m` : `${h}j`;
+}
+
 /** "baru saja", "5m lalu", "2j lalu", "3h lalu". */
 export function ago(at: number, now = Date.now()): string {
   const ms = now - at;

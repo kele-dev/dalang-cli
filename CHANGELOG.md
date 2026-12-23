@@ -41,6 +41,8 @@
 - The diff in the right panel is drawn by `@pierre/diffs` (Apache-2.0): syntax colors for
   26 languages (others as plain text), one or two columns, wrapped lines, and collapsed
   unchanged lines. It loads the first time a diff opens.
+- The steps of a task stay folded above its answer under one line, "Bekerja 2m 14d · 5
+  langkah", which counts up while the worker runs and shows how long it took afterwards.
 - `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window
   (`npm run notices`).
 
