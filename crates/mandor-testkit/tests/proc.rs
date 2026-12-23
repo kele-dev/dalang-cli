@@ -322,7 +322,10 @@ async fn input_reaches_a_kept_open_stdin_while_the_worker_runs() {
         },
         tokio::io::sink(),
         std::future::pending(),
-        rx,
+        mandor_proc::Input {
+            rx,
+            hold_idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        },
     )
     .await
     .expect("spawn");
@@ -334,6 +337,39 @@ async fn input_reaches_a_kept_open_stdin_while_the_worker_runs() {
             r#"{"echo":"two"}"#.to_string(),
             r#"{"eof":true}"#.to_string()
         ]
+    );
+}
+
+#[tokio::test]
+async fn holding_idle_keeps_a_silent_worker_alive_until_released() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let s = spec(&["silent"], limits(30_000, 400, 200), tmp.path());
+    let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (_tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let release = hold.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        release.store(false, std::sync::atomic::Ordering::Relaxed);
+    });
+    let started = std::time::Instant::now();
+    let outcome = mandor_proc::run_with_input(
+        s,
+        |_, _| false,
+        tokio::io::sink(),
+        std::future::pending(),
+        mandor_proc::Input {
+            rx,
+            hold_idle: hold,
+        },
+    )
+    .await
+    .expect("spawn");
+    assert_eq!(outcome.stop, Stop::TimeoutIdle);
+    // Not before the hold was released (1.5 s), although the idle limit is 0.4 s.
+    assert!(
+        started.elapsed() >= Duration::from_millis(1_500),
+        "{:?}",
+        started.elapsed()
     );
 }
 

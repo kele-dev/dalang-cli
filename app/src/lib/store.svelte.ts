@@ -6,6 +6,7 @@ import {
   errorText,
   type AgentEvent,
   type AppInfo,
+  type ApprovalRequest,
   type Counts,
   type ChangeAction,
   type Project,
@@ -327,6 +328,18 @@ class AppStore {
     for (const t of this.liveForProject()) {
       void api.cancelTask(t.task_id);
     }
+  }
+
+  /** Approval requests of a running task that wait for the user, oldest first. */
+  pendingApprovals(taskId: string): ApprovalRequest[] {
+    const t = this.tasks[taskId];
+    if (!t || t.info?.phase === "done") return [];
+    const open = new Map<string, ApprovalRequest>();
+    for (const e of t.steps) {
+      if (e.type === "approval_request") open.set(e.approval_id, e);
+      else if (e.type === "approval_resolved") open.delete(e.approval_id);
+    }
+    return [...open.values()];
   }
 
   /** Running and queued tasks of every folder. */

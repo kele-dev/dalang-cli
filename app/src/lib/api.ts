@@ -225,7 +225,20 @@ export type AgentEvent =
   | { type: "usage"; usage: Usage; cumulative: boolean }
   | { type: "final"; text: string; is_error: boolean }
   | { type: "error"; message: string }
+  | {
+      type: "approval_request";
+      approval_id: string;
+      kind: ApprovalKind;
+      command: string | null;
+      cwd: string | null;
+      reason: string | null;
+    }
+  | { type: "approval_resolved"; approval_id: string; decision: ApprovalDecision | null }
   | { type: "other"; raw_type: string };
+
+export type ApprovalKind = "command" | "file_change";
+export type ApprovalDecision = "accept" | "accept_for_session" | "decline";
+export type ApprovalRequest = Extract<AgentEvent, { type: "approval_request" }>;
 
 export type Phase = "queued" | "running" | "done";
 
@@ -289,6 +302,8 @@ export const api = {
   changeAction: (taskId: string, action: ChangeAction) =>
     invoke<WriteOutcome>("change_action", { taskId, action }),
   cancelTask: (taskId: string) => invoke<boolean>("cancel_task", { taskId }),
+  answerApproval: (taskId: string, approvalId: string, decision: ApprovalDecision) =>
+    invoke<boolean>("answer_approval", { taskId, approvalId, decision }),
   liveTasks: () => invoke<TaskInfo[]>("live_tasks"),
   counts: () => invoke<Counts>("counts"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),

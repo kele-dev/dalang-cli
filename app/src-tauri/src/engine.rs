@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use mandor_adapters::HostEnv;
 use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
-use mandor_core::{AgentEvent, ApplyMode, Timeouts, WorkerResult, Ymd};
+use mandor_core::{AgentEvent, ApplyMode, ApprovalAnswer, Timeouts, WorkerResult, Ymd};
 use mandor_runner::{Runner, TaskRequest};
 use mandor_store::Origin;
 use serde::Serialize;
@@ -87,6 +87,8 @@ pub(crate) struct Counts {
 struct Live {
     info: TaskInfo,
     cancel: watch::Sender<bool>,
+    /// Answers to the worker's approval requests (cards in the conversation).
+    approvals: tokio::sync::mpsc::UnboundedSender<ApprovalAnswer>,
 }
 
 #[derive(Debug)]
@@ -167,6 +169,14 @@ impl Engine {
             }
             None => self.runner().request_cancel(task_id),
         }
+    }
+
+    /// Sends the user's answer to a running task's approval request. False when the task
+    /// is not running in this window.
+    pub fn answer_approval(&self, task_id: &str, answer: ApprovalAnswer) -> bool {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.get(task_id)
+            .is_some_and(|l| l.approvals.send(answer).is_ok())
     }
 
     pub fn cancel_all(&self) {
@@ -268,7 +278,7 @@ impl Engine {
             .unwrap_or_default();
 
         let runner = self.runner();
-        let task = runner.prepare(TaskRequest {
+        let mut task = runner.prepare(TaskRequest {
             goal: goal.clone(),
             kind: helper.role.task_kind(),
             cli: helper.agent.cli,
@@ -307,6 +317,9 @@ impl Engine {
             phase: Phase::Queued,
             result: None,
         };
+        // Someone is at the window to answer approval requests (Codex through the app
+        // server asks for them; other workers ask for nothing).
+        let approvals = task.answer_approvals();
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,6 +328,7 @@ impl Engine {
                 Live {
                     info: info.clone(),
                     cancel: cancel_tx,
+                    approvals,
                 },
             );
         }

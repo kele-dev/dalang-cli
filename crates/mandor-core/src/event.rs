@@ -54,6 +54,35 @@ impl Usage {
     }
 }
 
+/// What a worker asks permission for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    /// Run a command outside what the sandbox allows (or with network access).
+    Command,
+    /// Write files outside what the sandbox allows.
+    FileChange,
+}
+
+/// The answer to an approval request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    /// Allow this once.
+    Accept,
+    /// Allow this and the same kind of request for the rest of the task.
+    AcceptForSession,
+    /// Refuse; the worker carries on without it.
+    Decline,
+}
+
+/// An answer for one pending approval of a running task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAnswer {
+    pub approval_id: String,
+    pub decision: ApprovalDecision,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
@@ -90,6 +119,20 @@ pub enum AgentEvent {
     },
     Error {
         message: String,
+    },
+    /// The worker waits for the user's permission (only when someone can answer: tasks
+    /// from the app on a session protocol).
+    ApprovalRequest {
+        approval_id: String,
+        kind: ApprovalKind,
+        command: Option<String>,
+        cwd: Option<String>,
+        reason: Option<String>,
+    },
+    /// The request was answered (or withdrawn when `decision` is `None`).
+    ApprovalResolved {
+        approval_id: String,
+        decision: Option<ApprovalDecision>,
     },
     Other {
         raw_type: String,

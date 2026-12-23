@@ -16,6 +16,7 @@ use std::fs;
 use std::future::Future;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,9 +27,9 @@ use mandor_core::policy::{self, PolicyCtx};
 use mandor_core::prompt::{self, PROMPT_VERSION};
 use mandor_core::result::RESULT_SCHEMA;
 use mandor_core::{
-    ApplyMode, AuthMode, CliId, Decoded, ErrorInfo, ErrorKind, ExitInfo, MandorError, RunStatus,
-    SPEC_SCHEMA, StopReason, SummarySource, TaskKind, TaskSpec, Timeouts, Usage, WorkerResult,
-    WriteOutcome, Ymd, classify,
+    ApplyMode, ApprovalAnswer, AuthMode, CliId, Decoded, ErrorInfo, ErrorKind, ExitInfo,
+    MandorError, RunStatus, SPEC_SCHEMA, StopReason, SummarySource, TaskKind, TaskSpec, Timeouts,
+    Usage, WorkerResult, WriteOutcome, Ymd, classify,
 };
 use mandor_proc::{Limits, ProcSpec, Stop};
 use mandor_store::{NewTask, Origin, RunRecord, Store, TaskRow, TokenTotals};
@@ -77,9 +78,22 @@ pub struct Task {
     started: SystemTime,
     clock: Instant,
     allow_experimental: bool,
+    /// Answers to the worker's approval requests, when someone can give them.
+    approvals: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ApprovalAnswer>>>,
 }
 
 impl Task {
+    /// Lets the worker ask for approvals while it runs, on adapters that support it
+    /// (Codex through the app server). Requests come as [`mandor_core::AgentEvent::ApprovalRequest`];
+    /// answer them on the returned sender. Without this, workers ask for nothing.
+    pub fn answer_approvals(&mut self) -> tokio::sync::mpsc::UnboundedSender<ApprovalAnswer> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        if let Ok(mut slot) = self.approvals.lock() {
+            *slot = Some(rx);
+        }
+        tx
+    }
+
     pub fn task_id(&self) -> &str {
         &self.spec.task_id
     }
@@ -237,6 +251,7 @@ impl Runner {
             started,
             clock,
             allow_experimental: req.allow_experimental,
+            approvals: Mutex::new(None),
         };
         if let Err(e) = self.prepare_inner(&mut task, req.cwd, req.origin, started) {
             task.prep_error = Some(e);
@@ -497,9 +512,10 @@ impl Runner {
         let spec = &worker_spec;
 
         let prompt = prompt::render(spec);
-        let ctx = BuildCtx::new(host, &data_dir);
+        let approvals = task.approvals.lock().ok().and_then(|mut slot| slot.take());
+        let ctx = BuildCtx::new(host, &data_dir).interactive(approvals.is_some());
         let spawn = adapter.build(spec, &prompt, &ctx)?;
-        let mut decoder = adapter.session_decoder(spec, &prompt, &ctx)?;
+        let decoder = Arc::new(Mutex::new(adapter.session_decoder(spec, &prompt, &ctx)?));
         for dir in &spawn.create_dirs {
             fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
         }
@@ -562,8 +578,27 @@ impl Runner {
             None
         };
 
-        // Session protocols answer the worker while it runs (see `Decoder::take_writes`).
+        // Session protocols answer the worker while it runs (see `Decoder::take_writes`),
+        // and the user's approvals go the same way. While an approval waits, the idle
+        // limit is held.
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let hold_idle = Arc::new(AtomicBool::new(false));
+        let answer_task = approvals.map(|mut rx| {
+            let decoder = decoder.clone();
+            let input_tx = input_tx.clone();
+            let hold_idle = hold_idle.clone();
+            tokio::spawn(async move {
+                while let Some(answer) = rx.recv().await {
+                    let Ok(mut d) = decoder.lock() else { break };
+                    if d.answer(&answer) {
+                        for out in d.take_writes() {
+                            let _ = input_tx.send(out);
+                        }
+                    }
+                    hold_idle.store(d.waiting_for_user(), Ordering::Relaxed);
+                }
+            })
+        });
         let mut decoded = Decoded::default();
         let mut write_failed = false;
         let on_line = |line: &[u8], _cut: bool| {
@@ -574,14 +609,18 @@ impl Runner {
             {
                 write_failed = true;
             }
-            for event in decoder.feed(line) {
+            let Ok(mut d) = decoder.lock() else {
+                return true;
+            };
+            for event in d.feed(line) {
                 decoded.apply(&event);
                 on_event(&event);
             }
-            for out in decoder.take_writes() {
+            for out in d.take_writes() {
                 let _ = input_tx.send(out);
             }
-            decoder.input_done()
+            hold_idle.store(d.waiting_for_user(), Ordering::Relaxed);
+            d.input_done()
         };
 
         let t = spec.timeouts;
@@ -601,15 +640,21 @@ impl Runner {
             shell_command: None,
         };
         record.started_at = Some(rfc3339_utc(now_unix()));
+        let input = mandor_proc::Input {
+            rx: input_rx,
+            hold_idle: hold_idle.clone(),
+        };
         let outcome =
-            mandor_proc::run_with_input(proc_spec, on_line, stderr_log, &mut *cancel, input_rx)
-                .await
-                .map_err(|e| {
-                    MandorError::new(
-                        ErrorKind::SpawnFailed,
-                        format!("cannot start {}: {e}", spec.cli.display_name()),
-                    )
-                })?;
+            mandor_proc::run_with_input(proc_spec, on_line, stderr_log, &mut *cancel, input).await;
+        if let Some(t) = answer_task {
+            t.abort();
+        }
+        let outcome = outcome.map_err(|e| {
+            MandorError::new(
+                ErrorKind::SpawnFailed,
+                format!("cannot start {}: {e}", spec.cli.display_name()),
+            )
+        })?;
         record.worker_pid = outcome.pid;
         record.hard_killed = outcome.hard_killed;
         record.stop = Some(match outcome.stop {

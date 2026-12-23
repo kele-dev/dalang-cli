@@ -18,7 +18,9 @@ pub mod write;
 
 pub use date::Ymd;
 pub use error::{ErrorKind, MandorError};
-pub use event::{AgentEvent, CostSource, FileChangeKind, Usage};
+pub use event::{
+    AgentEvent, ApprovalAnswer, ApprovalDecision, ApprovalKind, CostSource, FileChangeKind, Usage,
+};
 pub use policy::{PolicyCtx, PolicyDecision};
 pub use result::{ErrorInfo, ExitInfo, RunStatus, SummarySource, WorkerResult};
 pub use spec::{AuthMode, CliId, SPEC_SCHEMA, TaskKind, TaskSpec, Timeouts};

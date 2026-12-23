@@ -54,6 +54,8 @@ impl Decoded {
             | AgentEvent::Reasoning { .. }
             | AgentEvent::ToolCall { .. }
             | AgentEvent::ToolResult { .. }
+            | AgentEvent::ApprovalRequest { .. }
+            | AgentEvent::ApprovalResolved { .. }
             | AgentEvent::Other { .. } => {}
         }
     }

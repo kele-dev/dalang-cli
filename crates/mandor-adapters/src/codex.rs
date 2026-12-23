@@ -155,7 +155,12 @@ impl Adapter for CodexAdapter {
             AuthMode::ApiKey => Some(api_key(ctx.host)?),
             AuthMode::Subscription => None,
         };
-        Ok(Box::new(AppServerDecoder::new(spec, prompt, key)))
+        Ok(Box::new(AppServerDecoder::new(
+            spec,
+            prompt,
+            key,
+            ctx.interactive,
+        )))
     }
 }
 
