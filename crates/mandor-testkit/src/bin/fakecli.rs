@@ -9,6 +9,12 @@
 //! `write_file` is an absolute path (a file outside the worker's folder); `write_files` and
 //! `delete_files` are relative to the working directory, like an agent editing its repo.
 //!
+//! `"stdin_mode": "codex_app_server"` plays a scripted `codex app-server`: it answers
+//! `initialize`, `account/login/start`, `thread/start` and `turn/start`, prints the
+//! fixture (the turn's notifications) after `turn/start`, and exits when stdin closes.
+//! Its record then also lists the methods it got and the `thread/start` params; the API
+//! key is recorded only as `"<key>"`.
+//!
 //! It writes `<name>.record.json` with its arguments, the names (not the values) of its
 //! environment variables, its working directory and its stdin, then prints the fixture.
 
@@ -32,6 +38,11 @@ fn main() {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
+
+    if config.get("stdin_mode").and_then(Value::as_str) == Some("codex_app_server") {
+        app_server(&dir, &name, &config);
+        return;
+    }
 
     // "first_line" acts like a session protocol (omp RPC): it answers after the first line
     // and exits only when stdin closes. Otherwise the whole stdin is read first.
@@ -93,4 +104,71 @@ fn main() {
     }
     let code = config.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
     std::process::exit(i32::try_from(code).unwrap_or(1));
+}
+
+/// A scripted `codex app-server` session (see the module docs).
+fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
+    let mut methods = Vec::new();
+    let mut thread_params = Value::Null;
+    let mut login_key_given = false;
+    let mut out = std::io::stdout();
+    let mut say = |v: Value| {
+        let _ = writeln!(out, "{v}");
+        let _ = out.flush();
+    };
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let method = msg
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        if !method.is_empty() {
+            methods.push(method.clone());
+        }
+        match method.as_str() {
+            "initialize" => say(json!({ "id": id, "result": { "userAgent": "fake" } })),
+            "account/login/start" => {
+                login_key_given = msg["params"]["apiKey"]
+                    .as_str()
+                    .is_some_and(|k| !k.is_empty());
+                say(json!({ "id": id, "result": { "type": "apiKey" } }));
+            }
+            "thread/start" => {
+                thread_params = msg["params"].clone();
+                say(
+                    json!({ "id": id, "result": { "thread": { "id": "t-fake", "model": "gpt-fake" } } }),
+                );
+            }
+            "turn/start" => {
+                say(
+                    json!({ "id": id, "result": { "turn": { "id": "u-fake", "status": "inProgress" } } }),
+                );
+                if let Some(path) = config.get("fixture").and_then(Value::as_str)
+                    && let Ok(text) = std::fs::read_to_string(path)
+                {
+                    for l in text.lines() {
+                        say(serde_json::from_str(l).unwrap_or(Value::Null));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut env_names: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .collect();
+    env_names.sort();
+    let record = json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "env_names": env_names,
+        "codex_home": std::env::var("CODEX_HOME").ok(),
+        "methods": methods,
+        "thread_params": thread_params,
+        "login_key": if login_key_given { "<key>" } else { "" },
+    });
+    let _ = std::fs::write(dir.join(format!("{name}.record.json")), record.to_string());
 }

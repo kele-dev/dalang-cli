@@ -300,6 +300,43 @@ async fn kept_stdin_stays_open_until_asked() {
     assert_eq!(outcome.stop, Stop::TimeoutIdle, "{seen:?}");
 }
 
+#[tokio::test]
+async fn input_reaches_a_kept_open_stdin_while_the_worker_runs() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut s = spec(&["chat"], limits(30_000, 5_000, 500), tmp.path());
+    s.stdin = b"one\n".to_vec();
+    s.keep_stdin_open = true;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let mut seen = Vec::new();
+    let outcome = mandor_proc::run_with_input(
+        s,
+        |l, _| {
+            let text = String::from_utf8_lossy(l).into_owned();
+            let done = text.contains("\"two\"");
+            if text.contains("\"one\"") {
+                // Answer the first reply, like a JSON-RPC client.
+                let _ = tx.send(b"two\n".to_vec());
+            }
+            seen.push(text);
+            done
+        },
+        tokio::io::sink(),
+        std::future::pending(),
+        rx,
+    )
+    .await
+    .expect("spawn");
+    assert_eq!(outcome.stop, Stop::Exited, "{seen:?}");
+    assert_eq!(
+        seen,
+        vec![
+            r#"{"echo":"one"}"#.to_string(),
+            r#"{"echo":"two"}"#.to_string(),
+            r#"{"eof":true}"#.to_string()
+        ]
+    );
+}
+
 #[test]
 fn own_process_is_alive() {
     assert!(mandor_proc::process_alive(std::process::id()));

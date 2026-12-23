@@ -1,0 +1,565 @@
+//! Codex through `codex app-server` (opt-in with `MANDOR_CODEX_APP_SERVER=1`).
+//!
+//! The app server speaks JSON-RPC over stdio (one message per line, no `jsonrpc` field
+//! on the server's side). Unlike `codex exec`, it keeps a session: Mandor can answer the
+//! worker's requests while it runs, which approvals, steering and a clean interrupt need.
+//! Protocol read from the Codex sources (`codex-rs/app-server-protocol`, Apache-2.0) and
+//! checked with Codex 0.180.0 on 2026-12-23.
+//!
+//! One run:
+//! 1. stdin starts with `initialize` (id 1); Mandor sends `initialized` after its answer.
+//! 2. API key mode: `account/login/start` with the key (id 2). Codex keeps it in memory
+//!    only (`cli_auth_credentials_store="ephemeral"`) under a Mandor-owned `CODEX_HOME`,
+//!    so the user's own Codex login and config are never read or written. The key never
+//!    goes on the command line or into a file.
+//!    Subscription mode (opt-in, see the ToS table): no login call; Codex uses its own
+//!    saved login in the user's `CODEX_HOME`, which Mandor never reads.
+//! 3. `thread/start` (id 3): ephemeral thread, the sandbox of the task kind, and approval
+//!    policy `never`, so Codex asks for nothing and stays inside the sandbox.
+//! 4. `turn/start` (id 4) with the prompt.
+//! 5. `turn/completed` ends the run: stdin closes and the server exits.
+//!
+//! Any request from the server is declined (approvals) or answered with an error, so a
+//! run never waits on an answer nobody gives.
+
+use mandor_core::{AgentEvent, AuthMode, FileChangeKind, TaskSpec, Usage};
+use serde_json::{Value, json};
+
+use crate::{Decoder, HostEnv, parse_line, short, str_field, u64_field};
+
+/// Turns the app server transport on for Codex workers.
+pub const APP_SERVER_VAR: &str = "MANDOR_CODEX_APP_SERVER";
+
+const ID_INITIALIZE: u64 = 1;
+const ID_LOGIN: u64 = 2;
+const ID_THREAD: u64 = 3;
+const ID_TURN: u64 = 4;
+
+/// Whether Codex workers run through `codex app-server`.
+pub fn enabled(host: &HostEnv) -> bool {
+    host.flag(APP_SERVER_VAR)
+}
+
+/// The fixed arguments. In API key mode the login lives only in the server's memory.
+pub(crate) fn args(auth: AuthMode) -> Vec<String> {
+    let mut args = vec!["app-server".to_string()];
+    if auth == AuthMode::ApiKey {
+        args.push("-c".into());
+        args.push("cli_auth_credentials_store=\"ephemeral\"".into());
+    }
+    args
+}
+
+/// The first line on stdin: `initialize`.
+pub(crate) fn first_input(version: &str) -> Vec<u8> {
+    line(&json!({
+        "jsonrpc": "2.0",
+        "id": ID_INITIALIZE,
+        "method": "initialize",
+        "params": {
+            "clientInfo": { "name": "mandor", "title": "Mandor", "version": version },
+            "capabilities": { "experimentalApi": false, "requestAttestation": false },
+        },
+    }))
+}
+
+fn line(v: &Value) -> Vec<u8> {
+    let mut out = v.to_string().into_bytes();
+    out.push(b'\n');
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Initializing,
+    LoggingIn,
+    StartingThread,
+    StartingTurn,
+    Running,
+    Done,
+}
+
+/// Drives one app server session and decodes its notifications.
+pub struct AppServerDecoder {
+    api_key: Option<String>,
+    prompt: String,
+    sandbox: &'static str,
+    model: Option<String>,
+    phase: Phase,
+    thread_id: Option<String>,
+    writes: Vec<Vec<u8>>,
+    last_message: Option<String>,
+}
+
+impl std::fmt::Debug for AppServerDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print the key.
+        f.debug_struct("AppServerDecoder")
+            .field("phase", &self.phase)
+            .field("thread_id", &self.thread_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppServerDecoder {
+    /// `api_key` is set in API key mode only.
+    pub fn new(spec: &TaskSpec, prompt: &str, api_key: Option<String>) -> Self {
+        Self {
+            api_key,
+            prompt: prompt.to_string(),
+            sandbox: if spec.kind.is_read_only() {
+                "read-only"
+            } else {
+                "workspace-write"
+            },
+            model: spec.model.clone(),
+            phase: Phase::Initializing,
+            thread_id: None,
+            writes: Vec::new(),
+            last_message: None,
+        }
+    }
+
+    fn send(&mut self, v: Value) {
+        self.writes.push(line(&v));
+    }
+
+    fn request(&mut self, id: u64, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+    }
+
+    fn start_thread(&mut self) {
+        let mut params = json!({
+            "sandbox": self.sandbox,
+            "approvalPolicy": "never",
+            "ephemeral": true,
+        });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        self.phase = Phase::StartingThread;
+        self.request(ID_THREAD, "thread/start", params);
+    }
+
+    fn fail(&mut self, message: String) -> Vec<AgentEvent> {
+        self.phase = Phase::Done;
+        vec![AgentEvent::Error { message }]
+    }
+
+    fn on_response(&mut self, id: u64, v: &Value) -> Vec<AgentEvent> {
+        if let Some(err) = v.get("error") {
+            let what = match id {
+                ID_INITIALIZE => "initialize",
+                ID_LOGIN => "login with the API key",
+                ID_THREAD => "thread/start",
+                ID_TURN => "turn/start",
+                _ => "request",
+            };
+            let msg = str_field(err, "message").unwrap_or_else(|| err.to_string());
+            return self.fail(format!("Codex app server refused {what}: {msg}"));
+        }
+        let result = v.get("result").cloned().unwrap_or(Value::Null);
+        match (id, self.phase) {
+            (ID_INITIALIZE, Phase::Initializing) => {
+                self.send(json!({ "jsonrpc": "2.0", "method": "initialized" }));
+                match self.api_key.take() {
+                    Some(key) => {
+                        self.phase = Phase::LoggingIn;
+                        self.request(
+                            ID_LOGIN,
+                            "account/login/start",
+                            json!({ "type": "apiKey", "apiKey": key }),
+                        );
+                    }
+                    None => self.start_thread(),
+                }
+                vec![]
+            }
+            (ID_LOGIN, Phase::LoggingIn) => {
+                self.start_thread();
+                vec![]
+            }
+            (ID_THREAD, Phase::StartingThread) => {
+                let thread = result.get("thread");
+                let Some(id) = thread.and_then(|t| str_field(t, "id")) else {
+                    return self.fail("Codex app server started a thread without an id".into());
+                };
+                self.thread_id = Some(id.clone());
+                self.phase = Phase::StartingTurn;
+                let input = json!([{ "type": "text", "text": self.prompt, "text_elements": [] }]);
+                self.request(
+                    ID_TURN,
+                    "turn/start",
+                    json!({ "threadId": id, "input": input }),
+                );
+                vec![AgentEvent::Started {
+                    session_id: Some(id),
+                    model: thread.and_then(|t| str_field(t, "model")),
+                }]
+            }
+            (ID_TURN, Phase::StartingTurn) => {
+                self.phase = Phase::Running;
+                vec![]
+            }
+            _ => vec![other("response")],
+        }
+    }
+
+    /// A request from the server. Approvals are declined (the thread asks for none);
+    /// anything else gets a "method not found" error.
+    fn on_server_request(&mut self, id: &Value, method: &str) -> Vec<AgentEvent> {
+        let decline = matches!(
+            method,
+            "item/commandExecution/requestApproval"
+                | "item/fileChange/requestApproval"
+                | "applyPatchApproval"
+                | "execCommandApproval"
+        );
+        if decline {
+            self.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "decision": "decline" } }));
+        } else {
+            self.send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Mandor does not handle {method}") },
+            }));
+        }
+        vec![AgentEvent::Other {
+            raw_type: format!("request/{method}"),
+        }]
+    }
+
+    fn on_notification(&mut self, method: &str, p: &Value) -> Vec<AgentEvent> {
+        match method {
+            "item/started" => match p.get("item") {
+                Some(item) if str_field(item, "type").as_deref() == Some("commandExecution") => {
+                    vec![AgentEvent::ToolCall {
+                        name: "shell".into(),
+                        detail: str_field(item, "command").map(|c| short(&c)),
+                    }]
+                }
+                _ => vec![other(method)],
+            },
+            "item/completed" => match p.get("item") {
+                Some(item) => self.completed_item(item),
+                None => vec![other(method)],
+            },
+            "thread/tokenUsage/updated" => {
+                let total = p.get("tokenUsage").and_then(|u| u.get("total"));
+                let f = |k: &str| total.and_then(|t| u64_field(t, k));
+                vec![AgentEvent::Usage {
+                    usage: Usage {
+                        input_tokens: f("inputTokens"),
+                        output_tokens: f("outputTokens"),
+                        cache_read_tokens: f("cachedInputTokens"),
+                        cache_write_tokens: f("cacheWriteInputTokens"),
+                        reasoning_tokens: f("reasoningOutputTokens"),
+                        cost_usd: None,
+                        cost_source: Default::default(),
+                    },
+                    // The thread's running total replaces earlier reports.
+                    cumulative: true,
+                }]
+            }
+            "error" => {
+                let retry = p.get("willRetry").and_then(Value::as_bool).unwrap_or(false);
+                if retry {
+                    vec![other("error/retry")]
+                } else {
+                    let msg = p
+                        .get("error")
+                        .and_then(|e| str_field(e, "message"))
+                        .unwrap_or_else(|| "error".into());
+                    vec![AgentEvent::Error { message: msg }]
+                }
+            }
+            "turn/completed" => {
+                self.phase = Phase::Done;
+                let turn = p.get("turn");
+                let status = turn
+                    .and_then(|t| str_field(t, "status"))
+                    .unwrap_or_default();
+                let error = turn
+                    .and_then(|t| t.get("error"))
+                    .and_then(|e| str_field(e, "message"));
+                match status.as_str() {
+                    "completed" => match self.last_message.take() {
+                        Some(text) => vec![AgentEvent::Final {
+                            text,
+                            is_error: false,
+                        }],
+                        None => vec![],
+                    },
+                    "interrupted" => vec![AgentEvent::Error {
+                        message: error.unwrap_or_else(|| "turn interrupted".into()),
+                    }],
+                    _ => vec![AgentEvent::Error {
+                        message: error.unwrap_or_else(|| "turn failed".into()),
+                    }],
+                }
+            }
+            _ => vec![other(method)],
+        }
+    }
+
+    fn completed_item(&mut self, item: &Value) -> Vec<AgentEvent> {
+        let ty = str_field(item, "type").unwrap_or_default();
+        match ty.as_str() {
+            "agentMessage" => {
+                let text = str_field(item, "text").unwrap_or_default();
+                self.last_message = Some(text.clone());
+                vec![AgentEvent::Message { text }]
+            }
+            "reasoning" => {
+                let parts = |k: &str| {
+                    item.get(k)
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default()
+                };
+                let summary = parts("summary");
+                let text = if summary.is_empty() {
+                    parts("content")
+                } else {
+                    summary
+                };
+                if text.is_empty() {
+                    vec![]
+                } else {
+                    vec![AgentEvent::Reasoning { text }]
+                }
+            }
+            "commandExecution" => {
+                let ok = match item.get("exitCode").and_then(Value::as_i64) {
+                    Some(code) => code == 0,
+                    None => str_field(item, "status").as_deref() == Some("completed"),
+                };
+                vec![AgentEvent::ToolResult { ok }]
+            }
+            "fileChange" => item
+                .get("changes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    let path = str_field(c, "path")?;
+                    let kind = c.get("kind").and_then(|k| str_field(k, "type"));
+                    let change = match kind.as_deref() {
+                        Some("add") => FileChangeKind::Add,
+                        Some("delete") => FileChangeKind::Delete,
+                        _ => FileChangeKind::Update,
+                    };
+                    Some(AgentEvent::FileChange { path, change })
+                })
+                .collect(),
+            "mcpToolCall" => vec![AgentEvent::ToolCall {
+                name: format!(
+                    "{}/{}",
+                    str_field(item, "server").unwrap_or_default(),
+                    str_field(item, "tool").unwrap_or_default()
+                ),
+                detail: None,
+            }],
+            "webSearch" => vec![AgentEvent::ToolCall {
+                name: "web_search".into(),
+                detail: str_field(item, "query").map(|q| short(&q)),
+            }],
+            "userMessage" => vec![],
+            _ => vec![AgentEvent::Other {
+                raw_type: format!("item/{ty}"),
+            }],
+        }
+    }
+}
+
+impl Decoder for AppServerDecoder {
+    fn feed(&mut self, raw: &[u8]) -> Vec<AgentEvent> {
+        let v = match parse_line(raw) {
+            Ok(v) => v,
+            Err(e) => return vec![e],
+        };
+        let method = str_field(&v, "method");
+        match (v.get("id"), method) {
+            // A request from the server: it has both an id and a method.
+            (Some(id), Some(method)) => {
+                let id = id.clone();
+                self.on_server_request(&id, &method)
+            }
+            (Some(id), None) => match id.as_u64() {
+                Some(id) => self.on_response(id, &v),
+                None => vec![other("response")],
+            },
+            (None, Some(method)) => {
+                let params = v.get("params").cloned().unwrap_or(Value::Null);
+                self.on_notification(&method, &params)
+            }
+            (None, None) => vec![other("unknown")],
+        }
+    }
+
+    fn input_done(&self) -> bool {
+        self.phase == Phase::Done
+    }
+
+    fn take_writes(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.writes)
+    }
+}
+
+fn other(ty: &str) -> AgentEvent {
+    AgentEvent::Other {
+        raw_type: ty.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mandor_core::{CliId, TaskKind};
+
+    fn decoder(key: Option<&str>) -> AppServerDecoder {
+        let spec = mandor_core::spec::test_spec(CliId::Codex, TaskKind::Review);
+        AppServerDecoder::new(&spec, "do it", key.map(str::to_string))
+    }
+
+    fn writes(d: &mut AppServerDecoder) -> Vec<Value> {
+        d.take_writes()
+            .iter()
+            .map(|l| serde_json::from_slice(l).expect("json line"))
+            .collect()
+    }
+
+    #[test]
+    fn api_key_session_logs_in_then_starts_a_thread_and_a_turn() {
+        let mut d = decoder(Some("sk-test"));
+        assert!(d.feed(br#"{"id":1,"result":{"userAgent":"x"}}"#).is_empty());
+        let w = writes(&mut d);
+        assert_eq!(w[0]["method"], "initialized");
+        assert_eq!(w[1]["method"], "account/login/start");
+        assert_eq!(w[1]["params"]["apiKey"], "sk-test");
+        assert!(!format!("{d:?}").contains("sk-test"));
+
+        d.feed(br#"{"id":2,"result":{"type":"apiKey"}}"#);
+        let w = writes(&mut d);
+        assert_eq!(w[0]["method"], "thread/start");
+        assert_eq!(w[0]["params"]["sandbox"], "read-only");
+        assert_eq!(w[0]["params"]["approvalPolicy"], "never");
+        assert_eq!(w[0]["params"]["ephemeral"], true);
+
+        let ev = d.feed(br#"{"id":3,"result":{"thread":{"id":"t1","model":"gpt-x"}}}"#);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::Started {
+                session_id: Some("t1".into()),
+                model: Some("gpt-x".into())
+            }]
+        );
+        let w = writes(&mut d);
+        assert_eq!(w[0]["method"], "turn/start");
+        assert_eq!(w[0]["params"]["threadId"], "t1");
+        assert_eq!(w[0]["params"]["input"][0]["text"], "do it");
+        assert!(!d.input_done());
+    }
+
+    #[test]
+    fn subscription_session_skips_the_login() {
+        let mut d = decoder(None);
+        d.feed(br#"{"id":1,"result":{}}"#);
+        let w = writes(&mut d);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[1]["method"], "thread/start");
+    }
+
+    #[test]
+    fn a_completed_turn_gives_the_last_message_and_ends_input() {
+        let mut d = decoder(None);
+        d.feed(br#"{"id":1,"result":{}}"#);
+        d.feed(br#"{"id":3,"result":{"thread":{"id":"t1"}}}"#);
+        d.feed(br#"{"id":4,"result":{"turn":{"id":"u1","status":"inProgress"}}}"#);
+        let ev = d.feed(br#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c","command":"ls -la"}}}"#);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::ToolCall {
+                name: "shell".into(),
+                detail: Some("ls -la".into())
+            }]
+        );
+        let ev = d.feed(br#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c","exitCode":0,"status":"completed"}}}"#);
+        assert_eq!(ev, vec![AgentEvent::ToolResult { ok: true }]);
+        let ev = d.feed(br#"{"method":"item/completed","params":{"item":{"type":"fileChange","id":"f","changes":[{"path":"a.rs","kind":{"type":"add"},"diff":""},{"path":"b.rs","kind":{"type":"update","move_path":null},"diff":""}]}}}"#);
+        assert_eq!(
+            ev,
+            vec![
+                AgentEvent::FileChange {
+                    path: "a.rs".into(),
+                    change: FileChangeKind::Add
+                },
+                AgentEvent::FileChange {
+                    path: "b.rs".into(),
+                    change: FileChangeKind::Update
+                },
+            ]
+        );
+        d.feed(br#"{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m","text":"done"}}}"#);
+        let ev = d.feed(br#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":10,"outputTokens":3,"cachedInputTokens":2,"cacheWriteInputTokens":0,"reasoningOutputTokens":1,"totalTokens":13}}}}"#);
+        assert!(
+            matches!(&ev[0], AgentEvent::Usage { usage, cumulative: true } if usage.input_tokens == Some(10) && usage.output_tokens == Some(3))
+        );
+        let ev = d.feed(br#"{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed","error":null}}}"#);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::Final {
+                text: "done".into(),
+                is_error: false
+            }]
+        );
+        assert!(d.input_done());
+    }
+
+    #[test]
+    fn failures_end_the_session() {
+        let mut d = decoder(Some("bad"));
+        d.feed(br#"{"id":1,"result":{}}"#);
+        let ev = d.feed(br#"{"id":2,"error":{"code":-32000,"message":"invalid key"}}"#);
+        assert!(matches!(&ev[0], AgentEvent::Error { message } if message.contains("invalid key")));
+        assert!(d.input_done());
+
+        let mut d = decoder(None);
+        let ev = d.feed(br#"{"method":"error","params":{"error":{"message":"Reconnecting... 2/5"},"willRetry":true}}"#);
+        assert!(matches!(&ev[0], AgentEvent::Other { .. }));
+        let ev = d.feed(br#"{"method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"quota"}}}}"#);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::Error {
+                message: "quota".into()
+            }]
+        );
+        assert!(d.input_done());
+    }
+
+    #[test]
+    fn server_requests_are_declined_or_refused() {
+        let mut d = decoder(None);
+        d.feed(br#"{"id":"a1","method":"item/commandExecution/requestApproval","params":{"command":"rm -rf /"}}"#);
+        d.feed(br#"{"id":7,"method":"item/tool/requestUserInput","params":{}}"#);
+        let w = writes(&mut d);
+        assert_eq!(w[0]["id"], "a1");
+        assert_eq!(w[0]["result"]["decision"], "decline");
+        assert_eq!(w[1]["id"], 7);
+        assert_eq!(w[1]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn write_kinds_get_the_workspace_write_sandbox() {
+        let spec = mandor_core::spec::test_spec(CliId::Codex, TaskKind::Edit);
+        let mut d = AppServerDecoder::new(&spec, "p", None);
+        d.feed(br#"{"id":1,"result":{}}"#);
+        let w = writes(&mut d);
+        assert_eq!(w[1]["params"]["sandbox"], "workspace-write");
+    }
+}

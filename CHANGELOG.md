@@ -43,6 +43,13 @@
   unchanged lines. It loads the first time a diff opens.
 - The steps of a task stay folded above its answer under one line, "Bekerja 2m 14d · 5
   langkah", which counts up while the worker runs and shows how long it took afterwards.
+- Codex can run through `codex app-server` (opt-in: `MANDOR_CODEX_APP_SERVER=1`, or
+  Pengaturan > Codex in the window), a JSON-RPC session instead of one `codex exec` run. In
+  API key mode the key goes to Codex over stdin and stays in its memory only, under a
+  Mandor-owned `CODEX_HOME`; your own Codex login is never touched. The turn runs with
+  approval policy `never` for now.
+- `mandor-proc` can write to a worker's stdin while it runs (`run_with_input`), and
+  adapters can answer a session protocol (`Decoder::take_writes`).
 - `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window
   (`npm run notices`).
 

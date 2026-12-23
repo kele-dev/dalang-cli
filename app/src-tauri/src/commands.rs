@@ -78,7 +78,8 @@ pub(crate) fn save_settings(
     let experimental_changed;
     {
         let mut c = state.config_mut();
-        experimental_changed = c.settings.experimental != settings.experimental;
+        experimental_changed = c.settings.experimental != settings.experimental
+            || c.settings.codex_app_server != settings.codex_app_server;
         c.settings = settings;
         state.save(&c)?;
     }

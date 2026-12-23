@@ -46,6 +46,7 @@ export interface Settings {
   first_run_done: boolean;
   keep_in_tray: boolean;
   experimental: CliId[];
+  codex_app_server: boolean;
 }
 
 export interface AppInfo {

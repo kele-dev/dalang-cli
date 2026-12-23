@@ -427,8 +427,8 @@ pub(crate) fn explain_change_error(e: &mandor_core::MandorError) -> String {
     format!("{plain} ({m})")
 }
 
-/// The environment the runner sees: Mandor's own, plus stored API keys and the
-/// experimental adapters turned on in Settings.
+/// The environment the runner sees: Mandor's own, plus stored API keys, the
+/// experimental adapters turned on in Settings, and the Codex transport.
 pub(crate) fn host_env(settings: &Settings) -> HostEnv {
     let mut host = HostEnv::from_process();
     crate::keys::apply_stored(&mut host);
@@ -442,6 +442,13 @@ pub(crate) fn host_env(settings: &Settings) -> HostEnv {
             .collect::<Vec<_>>()
             .join(",");
         host.set(mandor_adapters::EXPERIMENTAL_VAR, list);
+    }
+    if settings.codex_app_server
+        && host
+            .non_empty(mandor_adapters::codex_app::APP_SERVER_VAR)
+            .is_none()
+    {
+        host.set(mandor_adapters::codex_app::APP_SERVER_VAR, "1");
     }
     host
 }

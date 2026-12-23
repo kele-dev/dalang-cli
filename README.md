@@ -433,6 +433,24 @@ provider's public terms, not legal advice.
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` and other CLIs' keys are never passed on.
 - There is no flag or config to loosen any of this.
 
+## Codex through `codex app-server` (opt-in)
+
+With `MANDOR_CODEX_APP_SERVER=1` (or **Pengaturan > Codex** in the window), Codex workers
+run as `codex app-server`, a JSON-RPC session over stdio, instead of `codex exec --json`.
+The same session is what approvals in the conversation, steering a running worker and a
+clean interrupt will build on. Today it runs one turn with approval policy `never`, so it
+behaves like `codex exec`: Codex stays in the sandbox of the task kind and asks for nothing;
+any request it still sends is declined.
+
+- API key mode: Mandor starts Codex with an empty, Mandor-owned `CODEX_HOME`
+  (`isolated/codex` in the data folder) and `cli_auth_credentials_store="ephemeral"`, then
+  logs in with `account/login/start` over stdin. The key lives only in that Codex process's
+  memory: it is not in the environment, the command line, `auth.json`, or the run folder,
+  and your own Codex login and config are never read or written.
+- Subscription mode (opt-in, 1 task at a time, as above): no login call; Codex uses its own
+  saved login in your `CODEX_HOME`, which Mandor never reads.
+- Needs a Codex with `codex app-server`; the protocol was checked with Codex 0.180.0.
+
 ## Experimental adapters
 
 Antigravity (`agy`), OpenCode and omp are in, but off by default: their interfaces were
