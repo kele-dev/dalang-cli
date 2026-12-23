@@ -46,8 +46,8 @@ pub struct TermSpec {
 
 /// A running session.
 pub struct Terminal {
-    writer: Mutex<Box<dyn Write + Send>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
     exited: Arc<Mutex<bool>>,
@@ -143,6 +143,31 @@ impl Terminal {
             .take_writer()
             .map_err(|e| format!("terminal tidak bisa ditulis: {e}"))?;
         let exited = Arc::new(Mutex::new(false));
+        let writer = Arc::new(Mutex::new(Some(writer)));
+        let master = Arc::new(Mutex::new(Some(pair.master)));
+
+        // Waits for the program. On Windows the output pipe ends only when the
+        // pseudo-console is closed, so once the program has exited the console is closed
+        // here (ConPTY flushes what is left first); elsewhere the pipe ends by itself.
+        let (code_tx, code_rx) = std::sync::mpsc::channel::<Option<u32>>();
+        let waiter_writer = Arc::clone(&writer);
+        let waiter_master = Arc::clone(&master);
+        thread::Builder::new()
+            .name("mandor-term-wait".into())
+            .spawn(move || {
+                let code = child.wait().ok().map(|s| s.exit_code());
+                let _ = code_tx.send(code);
+                if cfg!(windows) {
+                    if let Ok(mut w) = waiter_writer.lock() {
+                        w.take();
+                    }
+                    if let Ok(mut m) = waiter_master.lock() {
+                        m.take();
+                    }
+                }
+            })
+            .map_err(|e| format!("terminal tidak bisa dimulai: {e}"))?;
+
         let exited_flag = Arc::clone(&exited);
         thread::Builder::new()
             .name("mandor-term-read".into())
@@ -164,7 +189,7 @@ impl Terminal {
                 if !rest.is_empty() {
                     on_output(rest);
                 }
-                let code = child.wait().ok().map(|s| s.exit_code());
+                let code = code_rx.recv().ok().flatten();
                 if let Ok(mut e) = exited_flag.lock() {
                     *e = true;
                 }
@@ -172,8 +197,8 @@ impl Terminal {
             })
             .map_err(|e| format!("terminal tidak bisa dimulai: {e}"))?;
         Ok(Self {
-            writer: Mutex::new(writer),
-            master: Mutex::new(pair.master),
+            writer,
+            master,
             killer: Mutex::new(killer),
             pid,
             exited,
@@ -185,16 +210,22 @@ impl Terminal {
         if data.len() > MAX_INPUT_BYTES {
             return Err("tempelan terlalu besar untuk terminal".into());
         }
-        let mut w = self.writer.lock().map_err(|_| "terminal rusak")?;
+        let mut guard = self.writer.lock().map_err(|_| "terminal rusak")?;
+        let w = guard.as_mut().ok_or("terminal sudah tertutup")?;
         w.write_all(data)
             .and_then(|()| w.flush())
             .map_err(|e| format!("terminal sudah tertutup ({e})"))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        let m = self.master.lock().map_err(|_| "terminal rusak")?;
-        m.resize(pty_size(cols, rows))
-            .map_err(|e| format!("ukuran terminal tidak bisa diubah: {e}"))
+        let guard = self.master.lock().map_err(|_| "terminal rusak")?;
+        match guard.as_ref() {
+            Some(m) => m
+                .resize(pty_size(cols, rows))
+                .map_err(|e| format!("ukuran terminal tidak bisa diubah: {e}")),
+            // The program has ended; there is nothing left to resize.
+            None => Ok(()),
+        }
     }
 
     /// Ends the program (and, on Windows, the console it runs in).

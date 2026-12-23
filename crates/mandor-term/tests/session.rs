@@ -68,8 +68,14 @@ fn typed_input_reaches_the_program_and_its_output_comes_back() {
     )
     .expect("spawn");
     term.resize(100, 30).expect("resize");
-    term.write_input(b"halo\r").expect("type");
     let mut out = String::new();
+    // ConPTY asks where the cursor is before it starts the program; a terminal answers
+    // (xterm does in the app), so the test answers too.
+    if cfg!(windows) {
+        wait_for(&out_rx, "\x1b[6n", &mut out);
+        term.write_input(b"\x1b[1;1R").expect("answer");
+    }
+    term.write_input(b"halo\r").expect("type");
     wait_for(&out_rx, "got:halo", &mut out);
     let code = exit_rx.recv_timeout(Duration::from_secs(20)).expect("exit");
     assert_eq!(code, Some(3), "{out:?}");
