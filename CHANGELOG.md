@@ -10,8 +10,9 @@
   Mandor again) and **Nanti** (hide it until Mandor starts again). **Pengaturan > Update**
   checks on demand. Updating waits while tasks run. Shortcuts, Tim and settings stay.
 - The App release workflow signs the setup program and uploads its `.sig` file and
-  `latest.json` when the `TAURI_SIGNING_PRIVATE_KEY` secret and the updater public key are
-  set; without them the release goes out as before, with a warning.
+  `latest.json` when the `TAURI_SIGNING_PRIVATE_KEY` secret is set; without it the release
+  goes out as before, with a warning. The app trusts the updater key with ID
+  `604F8874BCA28B89`.
 
 ## 0.2.1 - 2026-12-23
 
