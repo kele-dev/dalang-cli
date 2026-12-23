@@ -22,3 +22,10 @@ pr-run-mode = "upload"
 # Build only the packages dist ships (mandor-cli), not the whole workspace: the desktop
 # app crate needs WebKitGTK on Linux and is built by its own workflow.
 precise-builds = true
+
+# GitHub keeps cancelling jobs on its macOS arm64 runners ("not acquired by Runner of
+# type hosted", capacity constraints), while the Intel ones start right away. So the
+# arm64 binary is cross-compiled on the Intel runner, next to the x86_64 one.
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15-intel"
+host = "x86_64-apple-darwin"
