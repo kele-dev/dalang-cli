@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
@@ -112,19 +112,38 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     C: Future<Output = ()>,
 {
-    let (_tx, input) = mpsc::unbounded_channel();
-    run_with_input(spec, on_line, stderr_out, cancel, input).await
+    run_with_input(spec, on_line, stderr_out, cancel, Input::none()).await
 }
 
-/// Like [`run`], for session protocols: while stdin is kept open, every message received
-/// on `input` is written to it as it is (the sender adds the newline). Input that arrives
-/// after stdin closed is dropped.
+/// More input for a worker started with `keep_stdin_open`, while it runs.
+#[derive(Debug)]
+pub struct Input {
+    /// Every message is written to stdin as it is (the sender adds the newline). Input
+    /// that arrives after stdin closed is dropped.
+    pub rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// While true, the idle limit does not run: the worker is waiting for the user (an
+    /// approval), not stuck. The total limit still applies.
+    pub hold_idle: Arc<AtomicBool>,
+}
+
+impl Input {
+    /// No input and no hold.
+    pub fn none() -> Self {
+        let (_tx, rx) = mpsc::unbounded_channel();
+        Self {
+            rx,
+            hold_idle: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+/// Like [`run`], for session protocols that get more input while they run.
 pub async fn run_with_input<F, W, C>(
     spec: ProcSpec,
     mut on_line: F,
     stderr_out: W,
     cancel: C,
-    mut input: mpsc::UnboundedReceiver<Vec<u8>>,
+    input: Input,
 ) -> io::Result<ProcOutcome>
 where
     F: FnMut(&[u8], bool) -> bool,
@@ -132,6 +151,10 @@ where
     C: Future<Output = ()>,
 {
     let limits = spec.limits;
+    let Input {
+        rx: mut input,
+        hold_idle,
+    } = input;
     let mut child = spawn_retrying(&spec).await?;
     let pid = child.id();
 
@@ -210,6 +233,10 @@ where
             }
             _ = sleep_until(total_deadline) => break Stop::TimeoutTotal,
             _ = idle_tick.tick() => {
+                if hold_idle.load(Ordering::Relaxed) {
+                    // Waiting for the user counts as activity.
+                    touch(&activity, start);
+                }
                 let last = Duration::from_millis(activity.load(Ordering::Relaxed));
                 if start.elapsed().saturating_sub(last) >= limits.idle {
                     break Stop::TimeoutIdle;

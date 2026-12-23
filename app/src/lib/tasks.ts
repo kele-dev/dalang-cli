@@ -16,7 +16,14 @@ export interface Status {
  * A task's status, from its run state and the record of its changes. Changes that wait
  * for Terapkan or Buang count as "Menunggu kamu", whatever the run state.
  */
-export function taskStatus(state: string | undefined, write: WriteOutcome | null, startedAt?: number, now = Date.now()): Status {
+export function taskStatus(
+  state: string | undefined,
+  write: WriteOutcome | null,
+  startedAt?: number,
+  now = Date.now(),
+  waitingApproval = false,
+): Status {
+  if (waitingApproval && state === "running") return { label: "Butuh izin", tone: "warn", group: "needs_you" };
   if (write && (write.state === "pending" || write.state === "conflict")) {
     return { label: write.state === "conflict" ? "Bentrok" : "Menunggu kamu", tone: "warn", group: "needs_you" };
   }

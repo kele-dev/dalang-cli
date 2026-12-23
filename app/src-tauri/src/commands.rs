@@ -352,6 +352,22 @@ pub(crate) fn cancel_task(state: State<'_, AppState>, task_id: String) -> bool {
 }
 
 #[tauri::command]
+pub(crate) fn answer_approval(
+    state: State<'_, AppState>,
+    task_id: String,
+    approval_id: String,
+    decision: mandor_core::ApprovalDecision,
+) -> bool {
+    state.engine.answer_approval(
+        &task_id,
+        mandor_core::ApprovalAnswer {
+            approval_id,
+            decision,
+        },
+    )
+}
+
+#[tauri::command]
 pub(crate) fn live_tasks(state: State<'_, AppState>) -> Vec<TaskInfo> {
     state.engine.live_tasks()
 }

@@ -14,15 +14,23 @@
 //!    goes on the command line or into a file.
 //!    Subscription mode (opt-in, see the ToS table): no login call; Codex uses its own
 //!    saved login in the user's `CODEX_HOME`, which Mandor never reads.
-//! 3. `thread/start` (id 3): ephemeral thread, the sandbox of the task kind, and approval
-//!    policy `never`, so Codex asks for nothing and stays inside the sandbox.
+//! 3. `thread/start` (id 3): ephemeral thread and the sandbox of the task kind. Approval
+//!    policy `on-request` when someone can answer (a task from the app): Codex may ask to
+//!    go past the sandbox, and each request becomes an [`AgentEvent::ApprovalRequest`]
+//!    that waits for the user's [`ApprovalAnswer`]. Otherwise `never`: Codex asks for
+//!    nothing and stays inside the sandbox.
 //! 4. `turn/start` (id 4) with the prompt.
 //! 5. `turn/completed` ends the run: stdin closes and the server exits.
 //!
-//! Any request from the server is declined (approvals) or answered with an error, so a
-//! run never waits on an answer nobody gives.
+//! Any other request from the server is declined (approvals nobody can answer) or
+//! answered with an error, so a run never waits on an answer nobody can give.
 
-use mandor_core::{AgentEvent, AuthMode, FileChangeKind, TaskSpec, Usage};
+use std::collections::HashMap;
+
+use mandor_core::{
+    AgentEvent, ApprovalAnswer, ApprovalDecision, ApprovalKind, AuthMode, FileChangeKind, TaskSpec,
+    Usage,
+};
 use serde_json::{Value, json};
 
 use crate::{Decoder, HostEnv, parse_line, short, str_field, u64_field};
@@ -89,6 +97,11 @@ pub struct AppServerDecoder {
     thread_id: Option<String>,
     writes: Vec<Vec<u8>>,
     last_message: Option<String>,
+    interactive: bool,
+    /// Approval requests waiting for the user, by Mandor's id: the server's request id.
+    pending: HashMap<String, Value>,
+    /// Answers sent, until the server says the request is resolved.
+    answered: HashMap<String, ApprovalDecision>,
 }
 
 impl std::fmt::Debug for AppServerDecoder {
@@ -102,8 +115,8 @@ impl std::fmt::Debug for AppServerDecoder {
 }
 
 impl AppServerDecoder {
-    /// `api_key` is set in API key mode only.
-    pub fn new(spec: &TaskSpec, prompt: &str, api_key: Option<String>) -> Self {
+    /// `api_key` is set in API key mode only. `interactive`: someone answers approvals.
+    pub fn new(spec: &TaskSpec, prompt: &str, api_key: Option<String>, interactive: bool) -> Self {
         Self {
             api_key,
             prompt: prompt.to_string(),
@@ -117,6 +130,9 @@ impl AppServerDecoder {
             thread_id: None,
             writes: Vec::new(),
             last_message: None,
+            interactive,
+            pending: HashMap::new(),
+            answered: HashMap::new(),
         }
     }
 
@@ -131,7 +147,7 @@ impl AppServerDecoder {
     fn start_thread(&mut self) {
         let mut params = json!({
             "sandbox": self.sandbox,
-            "approvalPolicy": "never",
+            "approvalPolicy": if self.interactive { "on-request" } else { "never" },
             "ephemeral": true,
         });
         if let Some(model) = &self.model {
@@ -205,18 +221,39 @@ impl AppServerDecoder {
         }
     }
 
-    /// A request from the server. Approvals are declined (the thread asks for none);
-    /// anything else gets a "method not found" error.
-    fn on_server_request(&mut self, id: &Value, method: &str) -> Vec<AgentEvent> {
-        let decline = matches!(
-            method,
-            "item/commandExecution/requestApproval"
-                | "item/fileChange/requestApproval"
-                | "applyPatchApproval"
-                | "execCommandApproval"
-        );
-        if decline {
+    /// A request from the server. With someone to answer, approvals wait for the user;
+    /// otherwise they are declined. Anything else gets a "method not found" error.
+    fn on_server_request(&mut self, id: &Value, method: &str, params: &Value) -> Vec<AgentEvent> {
+        let kind = match method {
+            "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
+            "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            if self.interactive && self.phase != Phase::Done {
+                let approval_id = match id {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                self.pending.insert(approval_id.clone(), id.clone());
+                return vec![AgentEvent::ApprovalRequest {
+                    approval_id,
+                    kind,
+                    command: str_field(params, "command").map(|c| short(&c)),
+                    cwd: str_field(params, "cwd"),
+                    reason: str_field(params, "reason").or_else(|| {
+                        str_field(params, "grantRoot").map(|r| format!("menulis di {r}"))
+                    }),
+                }];
+            }
             self.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "decision": "decline" } }));
+        } else if matches!(method, "applyPatchApproval" | "execCommandApproval") {
+            // The older approval shape.
+            self.send(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "decision": { "denied": { "rejection": "Mandor does not allow this" } } },
+            }));
         } else {
             self.send(json!({
                 "jsonrpc": "2.0",
@@ -227,6 +264,18 @@ impl AppServerDecoder {
         vec![AgentEvent::Other {
             raw_type: format!("request/{method}"),
         }]
+    }
+
+    /// Withdraws requests nobody answered (the turn ended).
+    fn withdraw_pending(&mut self) -> Vec<AgentEvent> {
+        let mut ids: Vec<String> = self.pending.drain().map(|(k, _)| k).collect();
+        ids.sort();
+        ids.into_iter()
+            .map(|approval_id| AgentEvent::ApprovalResolved {
+                approval_id,
+                decision: None,
+            })
+            .collect()
     }
 
     fn on_notification(&mut self, method: &str, p: &Value) -> Vec<AgentEvent> {
@@ -273,8 +322,25 @@ impl AppServerDecoder {
                     vec![AgentEvent::Error { message: msg }]
                 }
             }
+            "serverRequest/resolved" => {
+                let approval_id = match p.get("requestId") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => return vec![other(method)],
+                };
+                let decision = self.answered.remove(&approval_id);
+                let was_pending = self.pending.remove(&approval_id).is_some();
+                if decision.is_none() && !was_pending {
+                    return vec![other(method)];
+                }
+                vec![AgentEvent::ApprovalResolved {
+                    approval_id,
+                    decision,
+                }]
+            }
             "turn/completed" => {
                 self.phase = Phase::Done;
+                let mut out = self.withdraw_pending();
                 let turn = p.get("turn");
                 let status = turn
                     .and_then(|t| str_field(t, "status"))
@@ -282,7 +348,7 @@ impl AppServerDecoder {
                 let error = turn
                     .and_then(|t| t.get("error"))
                     .and_then(|e| str_field(e, "message"));
-                match status.as_str() {
+                out.extend(match status.as_str() {
                     "completed" => match self.last_message.take() {
                         Some(text) => vec![AgentEvent::Final {
                             text,
@@ -296,7 +362,8 @@ impl AppServerDecoder {
                     _ => vec![AgentEvent::Error {
                         message: error.unwrap_or_else(|| "turn failed".into()),
                     }],
-                }
+                });
+                out
             }
             _ => vec![other(method)],
         }
@@ -388,7 +455,8 @@ impl Decoder for AppServerDecoder {
             // A request from the server: it has both an id and a method.
             (Some(id), Some(method)) => {
                 let id = id.clone();
-                self.on_server_request(&id, &method)
+                let params = v.get("params").cloned().unwrap_or(Value::Null);
+                self.on_server_request(&id, &method, &params)
             }
             (Some(id), None) => match id.as_u64() {
                 Some(id) => self.on_response(id, &v),
@@ -409,6 +477,25 @@ impl Decoder for AppServerDecoder {
     fn take_writes(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.writes)
     }
+
+    fn answer(&mut self, answer: &ApprovalAnswer) -> bool {
+        let Some(id) = self.pending.remove(&answer.approval_id) else {
+            return false;
+        };
+        let decision = match answer.decision {
+            ApprovalDecision::Accept => "accept",
+            ApprovalDecision::AcceptForSession => "acceptForSession",
+            ApprovalDecision::Decline => "decline",
+        };
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": { "decision": decision } }));
+        self.answered
+            .insert(answer.approval_id.clone(), answer.decision);
+        true
+    }
+
+    fn waiting_for_user(&self) -> bool {
+        !self.pending.is_empty()
+    }
 }
 
 fn other(ty: &str) -> AgentEvent {
@@ -424,7 +511,7 @@ mod tests {
 
     fn decoder(key: Option<&str>) -> AppServerDecoder {
         let spec = mandor_core::spec::test_spec(CliId::Codex, TaskKind::Review);
-        AppServerDecoder::new(&spec, "do it", key.map(str::to_string))
+        AppServerDecoder::new(&spec, "do it", key.map(str::to_string), false)
     }
 
     fn writes(d: &mut AppServerDecoder) -> Vec<Value> {
@@ -555,9 +642,80 @@ mod tests {
     }
 
     #[test]
+    fn interactive_approvals_wait_for_the_user() {
+        let spec = mandor_core::spec::test_spec(CliId::Codex, TaskKind::Edit);
+        let mut d = AppServerDecoder::new(&spec, "p", None, true);
+        d.feed(br#"{"id":1,"result":{}}"#);
+        let w = writes(&mut d);
+        assert_eq!(w[1]["params"]["approvalPolicy"], "on-request");
+        d.feed(br#"{"id":3,"result":{"thread":{"id":"t1"}}}"#);
+        d.take_writes();
+
+        let ev = d.feed(br#"{"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"t1","turnId":"u","itemId":"i","command":"npm test","cwd":"/w","reason":"needs network"}}"#);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::ApprovalRequest {
+                approval_id: "0".into(),
+                kind: ApprovalKind::Command,
+                command: Some("npm test".into()),
+                cwd: Some("/w".into()),
+                reason: Some("needs network".into()),
+            }]
+        );
+        assert!(
+            d.take_writes().is_empty(),
+            "nothing is sent before the user answers"
+        );
+        assert!(d.waiting_for_user());
+
+        assert!(!d.answer(&ApprovalAnswer {
+            approval_id: "9".into(),
+            decision: ApprovalDecision::Accept
+        }));
+        assert!(d.answer(&ApprovalAnswer {
+            approval_id: "0".into(),
+            decision: ApprovalDecision::AcceptForSession
+        }));
+        assert!(!d.waiting_for_user());
+        let w = writes(&mut d);
+        assert_eq!(w[0]["id"], 0);
+        assert_eq!(w[0]["result"]["decision"], "acceptForSession");
+        let ev = d.feed(
+            br#"{"method":"serverRequest/resolved","params":{"threadId":"t1","requestId":0}}"#,
+        );
+        assert_eq!(
+            ev,
+            vec![AgentEvent::ApprovalResolved {
+                approval_id: "0".into(),
+                decision: Some(ApprovalDecision::AcceptForSession)
+            }]
+        );
+
+        // A request still open when the turn ends is withdrawn.
+        d.feed(br#"{"id":"x","method":"item/fileChange/requestApproval","params":{"grantRoot":"/etc"}}"#);
+        let ev = d.feed(br#"{"method":"turn/completed","params":{"turn":{"status":"completed"}}}"#);
+        assert_eq!(
+            ev[0],
+            AgentEvent::ApprovalResolved {
+                approval_id: "x".into(),
+                decision: None
+            }
+        );
+        assert!(!d.waiting_for_user());
+    }
+
+    #[test]
+    fn older_approval_requests_are_denied_in_their_own_shape() {
+        let mut d = decoder(None);
+        d.feed(br#"{"id":5,"method":"execCommandApproval","params":{}}"#);
+        let w = writes(&mut d);
+        assert!(w[0]["result"]["decision"]["denied"].is_object());
+    }
+
+    #[test]
     fn write_kinds_get_the_workspace_write_sandbox() {
         let spec = mandor_core::spec::test_spec(CliId::Codex, TaskKind::Edit);
-        let mut d = AppServerDecoder::new(&spec, "p", None);
+        let mut d = AppServerDecoder::new(&spec, "p", None, false);
         d.feed(br#"{"id":1,"result":{}}"#);
         let w = writes(&mut d);
         assert_eq!(w[1]["params"]["sandbox"], "workspace-write");

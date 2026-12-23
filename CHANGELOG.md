@@ -48,6 +48,11 @@
   API key mode the key goes to Codex over stdin and stays in its memory only, under a
   Mandor-owned `CODEX_HOME`; your own Codex login is never touched. The turn runs with
   approval policy `never` for now.
+- Approval cards: a Codex task from the window (through the app server) can ask to go past
+  its sandbox. The conversation shows *Butuh izin* with the command and the agent's reason,
+  and **Izinkan sekali**, **Izinkan untuk tugas ini** or **Tolak**; the sidebar marks the
+  task *Butuh izin*. The task waits without hitting the idle limit. `mandor run` and the MCP
+  server still let Codex ask for nothing.
 - `mandor-proc` can write to a worker's stdin while it runs (`run_with_input`), and
   adapters can answer a session protocol (`Decoder::take_writes`).
 - `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window

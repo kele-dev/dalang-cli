@@ -14,7 +14,13 @@
   const live = $derived(
     store.liveAll().map((t) => ({
       t,
-      s: taskStatus(t.phase, null, store.allEntries[t.project]?.find((e) => e.task_id === t.task_id)?.created, now),
+      s: taskStatus(
+        t.phase,
+        null,
+        store.allEntries[t.project]?.find((e) => e.task_id === t.task_id)?.created,
+        now,
+        store.pendingApprovals(t.task_id).length > 0,
+      ),
     })),
   );
 </script>

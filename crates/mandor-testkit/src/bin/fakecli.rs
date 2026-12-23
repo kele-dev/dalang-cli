@@ -13,7 +13,9 @@
 //! `initialize`, `account/login/start`, `thread/start` and `turn/start`, prints the
 //! fixture (the turn's notifications) after `turn/start`, and exits when stdin closes.
 //! Its record then also lists the methods it got and the `thread/start` params; the API
-//! key is recorded only as `"<key>"`.
+//! key is recorded only as `"<key>"`. With `"approval": "COMMAND"`, it first asks to run
+//! COMMAND (`item/commandExecution/requestApproval`), waits for the answer, records its
+//! decision and sends `serverRequest/resolved`.
 //!
 //! It writes `<name>.record.json` with its arguments, the names (not the values) of its
 //! environment variables, its working directory and its stdin, then prints the fixture.
@@ -111,6 +113,11 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
     let mut methods = Vec::new();
     let mut thread_params = Value::Null;
     let mut login_key_given = false;
+    let mut decision = Value::Null;
+    let approval = config
+        .get("approval")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let mut out = std::io::stdout();
     let mut say = |v: Value| {
         let _ = writeln!(out, "{v}");
@@ -126,6 +133,16 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
             .unwrap_or("")
             .to_string();
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
+        if method.is_empty() && id == json!("ap1") {
+            // The answer to our approval request: the turn goes on.
+            decision = msg["result"]["decision"].clone();
+            say(json!({
+                "method": "serverRequest/resolved",
+                "params": { "threadId": "t-fake", "requestId": "ap1" },
+            }));
+            print_fixture(config, &mut say);
+            continue;
+        }
         if !method.is_empty() {
             methods.push(method.clone());
         }
@@ -139,20 +156,30 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
             }
             "thread/start" => {
                 thread_params = msg["params"].clone();
-                say(
-                    json!({ "id": id, "result": { "thread": { "id": "t-fake", "model": "gpt-fake" } } }),
-                );
+                say(json!({
+                    "id": id,
+                    "result": { "thread": { "id": "t-fake", "model": "gpt-fake" } },
+                }));
             }
             "turn/start" => {
-                say(
-                    json!({ "id": id, "result": { "turn": { "id": "u-fake", "status": "inProgress" } } }),
-                );
-                if let Some(path) = config.get("fixture").and_then(Value::as_str)
-                    && let Ok(text) = std::fs::read_to_string(path)
-                {
-                    for l in text.lines() {
-                        say(serde_json::from_str(l).unwrap_or(Value::Null));
-                    }
+                say(json!({
+                    "id": id,
+                    "result": { "turn": { "id": "u-fake", "status": "inProgress" } },
+                }));
+                match &approval {
+                    Some(command) => say(json!({
+                        "id": "ap1",
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {
+                            "threadId": "t-fake",
+                            "turnId": "u-fake",
+                            "itemId": "c9",
+                            "command": command,
+                            "cwd": ".",
+                            "reason": "needs network",
+                        },
+                    })),
+                    None => print_fixture(config, &mut say),
                 }
             }
             _ => {}
@@ -169,6 +196,17 @@ fn app_server(dir: &std::path::Path, name: &str, config: &Value) {
         "methods": methods,
         "thread_params": thread_params,
         "login_key": if login_key_given { "<key>" } else { "" },
+        "decision": decision,
     });
     let _ = std::fs::write(dir.join(format!("{name}.record.json")), record.to_string());
+}
+
+fn print_fixture(config: &Value, say: &mut impl FnMut(Value)) {
+    if let Some(path) = config.get("fixture").and_then(Value::as_str)
+        && let Ok(text) = std::fs::read_to_string(path)
+    {
+        for l in text.lines() {
+            say(serde_json::from_str(l).unwrap_or(Value::Null));
+        }
+    }
 }

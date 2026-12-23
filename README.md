@@ -456,10 +456,17 @@ provider's public terms, not legal advice.
 
 With `MANDOR_CODEX_APP_SERVER=1` (or **Pengaturan > Codex** in the window), Codex workers
 run as `codex app-server`, a JSON-RPC session over stdio, instead of `codex exec --json`.
-The same session is what approvals in the conversation, steering a running worker and a
-clean interrupt will build on. Today it runs one turn with approval policy `never`, so it
-behaves like `codex exec`: Codex stays in the sandbox of the task kind and asks for nothing;
-any request it still sends is declined.
+The same session is what steering a running worker and a clean interrupt will build on.
+
+- **Tasks from the window** run with approval policy `on-request`: when Codex wants to go
+  past its sandbox (a command that needs the network, a write outside the worktree), the
+  task shows a card, *Butuh izin*, with **Izinkan sekali**, **Izinkan untuk tugas ini** and
+  **Tolak**. The task waits for your answer; the idle limit is held while it waits, the total
+  limit is not. The sidebar marks the task *Butuh izin*. A request still open when the turn
+  ends is withdrawn.
+- **`mandor run` and `mandor mcp`** run with approval policy `never`: nobody is there to
+  answer, so Codex stays in the sandbox and asks for nothing; any request it still sends is
+  declined.
 
 - API key mode: Mandor starts Codex with an empty, Mandor-owned `CODEX_HOME`
   (`isolated/codex` in the data folder) and `cli_auth_credentials_store="ephemeral"`, then

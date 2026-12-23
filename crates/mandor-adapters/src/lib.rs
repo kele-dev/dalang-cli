@@ -13,7 +13,7 @@ mod provider;
 
 use std::path::Path;
 
-use mandor_core::{AgentEvent, CliId, MandorError, TaskSpec};
+use mandor_core::{AgentEvent, ApprovalAnswer, CliId, MandorError, TaskSpec};
 
 pub use env::HostEnv;
 
@@ -26,11 +26,23 @@ pub struct BuildCtx<'a> {
     /// (so the CLI finds no saved login) name a path under `isolated/`; the runner
     /// creates it before the worker starts.
     pub data_dir: &'a Path,
+    /// Someone can answer approval requests while the task runs (a task from the app).
+    /// Adapters that support approvals then let the worker ask; others ignore it.
+    pub interactive: bool,
 }
 
 impl<'a> BuildCtx<'a> {
     pub fn new(host: &'a HostEnv, data_dir: &'a Path) -> Self {
-        Self { host, data_dir }
+        Self {
+            host,
+            data_dir,
+            interactive: false,
+        }
+    }
+
+    pub fn interactive(mut self, on: bool) -> Self {
+        self.interactive = on;
+        self
     }
 }
 
@@ -104,6 +116,17 @@ pub trait Decoder: Send {
     /// protocols that answer the worker while it runs. Only read while stdin is open.
     fn take_writes(&mut self) -> Vec<Vec<u8>> {
         Vec::new()
+    }
+
+    /// Answers a pending approval request (queued for [`Decoder::take_writes`]). Returns
+    /// false when no such request is pending.
+    fn answer(&mut self, _answer: &ApprovalAnswer) -> bool {
+        false
+    }
+
+    /// True while the worker waits for an answer from the user.
+    fn waiting_for_user(&self) -> bool {
+        false
     }
 }
 

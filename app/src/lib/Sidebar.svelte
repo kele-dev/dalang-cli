@@ -48,7 +48,13 @@
       .filter((e) => !q || e.goal.toLowerCase().includes(q) || e.agent.toLowerCase().includes(q))
       .map((entry) => ({
         entry,
-        status: taskStatus(store.tasks[entry.task_id]?.state, store.writeOf(entry.task_id), entry.created, now),
+        status: taskStatus(
+          store.tasks[entry.task_id]?.state,
+          store.writeOf(entry.task_id),
+          entry.created,
+          now,
+          store.pendingApprovals(entry.task_id).length > 0,
+        ),
       }));
     const rank = { needs_you: 0, active: 1, done: 2 } as const;
     const top = rows.filter((r) => r.status.group !== "done").sort((a, b) => rank[a.status.group] - rank[b.status.group]);

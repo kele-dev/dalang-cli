@@ -1,5 +1,6 @@
 <script lang="ts">
   import { authLabel, CLI_NAMES, type AgentEvent, type CliId } from "./api";
+  import ApprovalCard from "./ApprovalCard.svelte";
   import Changes from "./Changes.svelte";
   import { clockDuration } from "./tasks";
   import { store, type Entry } from "./store.svelte";
@@ -40,12 +41,29 @@
         return { icon: "∴", text: e.text, full: true };
       case "error":
         return { icon: "!", text: e.message, full: false };
+      case "approval_request":
+        return {
+          icon: "?",
+          text: `minta izin: ${e.command ?? (e.kind === "file_change" ? "menulis file" : "perintah")}`,
+          full: false,
+        };
+      case "approval_resolved":
+        return { icon: "?", text: `izin: ${DECISION[e.decision ?? "none"]}`, full: false };
       case "started":
         return e.model ? { icon: "○", text: `mulai, model ${e.model}`, full: false } : null;
       default:
         return null;
     }
   }
+
+  const DECISION: Record<string, string> = {
+    accept: "diizinkan sekali",
+    accept_for_session: "diizinkan untuk tugas ini",
+    decline: "ditolak",
+    none: "tidak dijawab sebelum tugas selesai",
+  };
+
+  const approvals = $derived(store.pendingApprovals(entry.task_id));
 
   const lines = $derived(
     (view?.steps ?? []).map(line).filter((l): l is NonNullable<ReturnType<typeof line>> => !!l),
@@ -138,6 +156,10 @@
       {store.counts.paused ? "Antrean dijeda dari tray." : "Antre: agen ini sedang mengerjakan tugas lain."}
     </div>
   {/if}
+
+  {#each approvals as request (request.approval_id)}
+    <ApprovalCard taskId={entry.task_id} {request} />
+  {/each}
 
   {#if result}
     {#if result.error}
