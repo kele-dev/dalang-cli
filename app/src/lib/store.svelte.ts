@@ -10,6 +10,7 @@ import {
   type Counts,
   type ChangeAction,
   type Project,
+  type ProjectFileSuggestion,
   type TaskInfo,
   type Team,
   type TeamsView,
@@ -108,6 +109,8 @@ class AppStore {
   changes: Record<string, WriteOutcome> = $state({});
   /** The undo list is open (/undo, or Esc twice). */
   showUndo = $state(false);
+  /** The open folder's mandor.json, while the user has not answered it. */
+  projectFile: ProjectFileSuggestion | null = $state(null);
   showFirstRun = $state(false);
   confirmQuit = $state(false);
   /** A Tim to open in the editor (id, or "new:<template>"). */
@@ -182,7 +185,27 @@ class AppStore {
     const entries = this.allEntries[path] ?? readEntries(path);
     this.allEntries[path] = entries;
     this.entries = entries;
+    void this.loadProjectFile(path);
     await this.loadSnapshots(path, entries);
+  }
+
+  /** Reads the folder's mandor.json; it only shows a question, nothing is used yet. */
+  async loadProjectFile(path: string) {
+    const found = await api.projectFileSuggestion(path).catch(() => null);
+    if (this.current === path) this.projectFile = found;
+  }
+
+  /** Pakai or Abaikan on the mandor.json question. */
+  async answerProjectFile(useIt: boolean) {
+    const f = this.projectFile;
+    if (!this.current || !f) return;
+    try {
+      const p = await api.answerProjectFile(this.current, f.fingerprint, useIt);
+      this.projects = this.projects.map((x) => (x.path === p.path ? p : x));
+    } finally {
+      // The file may have changed: show what it says now.
+      await this.loadProjectFile(this.current);
+    }
   }
 
   /** Opens a task from the sidebar: its folder, the conversation scrolled to it. */
@@ -300,6 +323,13 @@ class AppStore {
   async setWrite(mode: WriteMode, accept: string | null) {
     if (!this.current) return;
     const p = await api.setProjectWrite(this.current, mode, accept);
+    this.projects = this.projects.map((x) => (x.path === p.path ? p : x));
+  }
+
+  /** Sets the setup command of the open folder (`/setup`). */
+  async setSetup(setup: string | null) {
+    if (!this.current) return;
+    const p = await api.setProjectSetup(this.current, setup);
     this.projects = this.projects.map((x) => (x.path === p.path ? p : x));
   }
 

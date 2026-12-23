@@ -57,7 +57,7 @@
   </button>
 {/snippet}
 
-{#if write.files.length || write.accept}
+{#if write.files.length || write.accept || write.setup}
   <div class={["card", { focused }]}>
     <div class="row">
       <strong>{stat.files ? `${stat.files} file berubah` : "Tidak ada file berubah"}</strong>
@@ -102,16 +102,18 @@
       </div>
     {/if}
 
-    {#if write.accept}
-      <details class="accept">
-        <summary class={write.accept.passed ? "ok" : "bad"}>
-          Cek <code>{write.accept.command}</code>
-          {write.accept.passed ? "lulus" : write.accept.timed_out ? "dihentikan karena terlalu lama" : `gagal (kode ${write.accept.exit_code ?? "?"})`}
-          · {(write.accept.duration_ms / 1000).toFixed(1)} dtk
-        </summary>
-        {#if write.accept.output_tail}<pre class="tail">{write.accept.output_tail}</pre>{/if}
-      </details>
-    {/if}
+    {#each [{ label: "Persiapan", o: write.setup }, { label: "Cek", o: write.accept }] as c (c.label)}
+      {#if c.o}
+        <details class="accept">
+          <summary class={c.o.passed ? "ok" : "bad"}>
+            {c.label} <code>{c.o.command}</code>
+            {c.o.passed ? "lulus" : c.o.timed_out ? "dihentikan karena terlalu lama" : `gagal (kode ${c.o.exit_code ?? "?"})`}
+            · {(c.o.duration_ms / 1000).toFixed(1)} dtk
+          </summary>
+          {#if c.o.output_tail}<pre class="tail">{c.o.output_tail}</pre>{/if}
+        </details>
+      {/if}
+    {/each}
 
     {#if write.note && write.state !== "conflict"}<div class="muted line">{write.note}</div>{/if}
   </div>

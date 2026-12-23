@@ -67,6 +67,9 @@ pub struct TaskRequest {
     pub accept: Option<String>,
     /// Tasks that write: apply the changes by themselves, or keep them for the user.
     pub apply: ApplyMode,
+    /// Tasks that write: a shell command run in the fresh worktree before the worker
+    /// starts, for example `npm ci` (a worktree has no installed dependencies).
+    pub setup: Option<String>,
 }
 
 /// What the user sends to a running task.
@@ -91,6 +94,8 @@ pub struct Task {
     started: SystemTime,
     clock: Instant,
     allow_experimental: bool,
+    /// Tasks that write: see [`TaskRequest::setup`].
+    setup: Option<String>,
     /// Input from the user while the task runs, when someone is there to give it.
     live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
@@ -265,9 +270,19 @@ impl Runner {
             started,
             clock,
             allow_experimental: req.allow_experimental,
+            setup: req
+                .setup
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             live_input: Mutex::new(None),
         };
-        if let Err(e) = self.prepare_inner(&mut task, req.cwd, req.origin, started) {
+        let checked = self
+            .prepare_inner(&mut task, req.cwd, req.origin, started)
+            .and_then(|()| match &task.setup {
+                Some(cmd) => mandor_core::spec::validate_setup(cmd),
+                None => Ok(()),
+            });
+        if let Err(e) = checked {
             task.prep_error = Some(e);
         }
         task
@@ -404,6 +419,8 @@ impl Runner {
                 &mut cancel,
             )
             .await;
+            let mut w = w;
+            w.setup = write.setup.take();
             result.write = Some(w);
             let elapsed = task.clock.elapsed();
             result.finished_at = rfc3339_utc(unix(task.started + elapsed));
@@ -521,7 +538,23 @@ impl Runner {
             write.gate = Some(gate);
             let wt = worktree::create(located, &data_dir, &spec.task_id).await?;
             worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
-            write.worktree = Some(wt);
+            if let Some(cmd) = &task.setup {
+                let run_dir = task.run_dir.clone().unwrap_or_default();
+                let outcome = safe::run_setup(host, cmd, &wt.worker_cwd(), &run_dir, cancel).await;
+                let passed = outcome.passed;
+                let detail = setup_failure(&outcome);
+                write.setup = Some(outcome);
+                // Whatever setup made, even when it failed, is not the worker's work.
+                let mut wt = wt;
+                let marked = worktree::mark_setup(&mut wt).await;
+                write.worktree = Some(wt);
+                if !passed {
+                    return Err(MandorError::new(ErrorKind::SetupFailed, detail));
+                }
+                marked?;
+            } else {
+                write.worktree = Some(wt);
+            }
         }
         let spec = &worker_spec;
 
@@ -828,6 +861,25 @@ pub fn valid_task_id(id: &str) -> bool {
 struct WriteSlot {
     worktree: Option<worktree::Worktree>,
     gate: Option<gate::GateGuard>,
+    setup: Option<mandor_core::write::AcceptOutcome>,
+}
+
+/// One line for a setup command that did not pass, for the task's error.
+fn setup_failure(o: &mandor_core::write::AcceptOutcome) -> String {
+    if o.timed_out {
+        format!(
+            "the setup command `{}` took too long and was stopped",
+            o.command
+        )
+    } else {
+        match o.exit_code {
+            Some(code) => format!(
+                "the setup command `{}` failed with exit code {code}",
+                o.command
+            ),
+            None => format!("the setup command `{}` could not run", o.command),
+        }
+    }
 }
 
 /// What the worker run produced, before it becomes a `WorkerResult`.
@@ -1033,6 +1085,7 @@ mod tests {
             scope: vec![],
             accept: None,
             apply: ApplyMode::Auto,
+            setup: None,
         }
     }
 

@@ -73,6 +73,12 @@ pub(crate) struct RunArgs {
     #[arg(long, value_name = "COMMAND")]
     pub accept: Option<String>,
 
+    /// Shell command run in an edit or test task's fresh worktree before the worker
+    /// starts (for example "npm ci"); a worktree has no installed dependencies. What it
+    /// makes is not counted as the worker's changes.
+    #[arg(long, value_name = "COMMAND")]
+    pub setup: Option<String>,
+
     /// When an edit task's changes reach your folder: auto (when the scope is clean and
     /// the check passes; undo with `mandor undo`) or manual (`mandor apply`).
     #[arg(long, value_enum, default_value = "auto")]

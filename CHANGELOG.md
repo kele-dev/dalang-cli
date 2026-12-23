@@ -56,6 +56,14 @@
 - Ctrl+Enter adds a message to an agent's running task instead of queueing a new one
   (Codex through the app server, `turn/steer`). The message shows under the task as
   *disisipkan*, or *ditolak* with the reason. Enter still queues a new task.
+- A setup command for tasks that write: `mandor run --setup "npm ci"`, or `/setup <command>`
+  in the app. It runs in the fresh worktree before the worker starts (a worktree has no
+  installed packages), with the same environment and limits as the accept check. What it
+  makes is not counted as the worker's changes. A failed setup stops the task before the
+  worker (`setup_failed`, exit code 1), and its output shows on the card.
+- `mandor.json` in a folder can suggest `setup`, `check` and `mode`. The app shows what it
+  suggests with **Pakai** and **Abaikan** and uses nothing until you press Pakai; a changed
+  file asks again. `mandor run` does not read it.
 - `mandor-proc` can write to a worker's stdin while it runs (`run_with_input`), and
   adapters can answer a session protocol (`Decoder::take_writes`).
 - `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window

@@ -225,17 +225,26 @@ pub const MAX_ACCEPT_BYTES: usize = 4096;
 /// The acceptance command is the user's own shell command; it only has to be one
 /// non-empty line of reasonable length.
 pub fn validate_accept(accept: &str) -> Result<(), MandorError> {
-    let a = accept.trim();
+    validate_command("accept", accept)
+}
+
+/// The same limits for the setup command run before the worker of a task that writes.
+pub fn validate_setup(setup: &str) -> Result<(), MandorError> {
+    validate_command("setup", setup)
+}
+
+fn validate_command(what: &str, cmd: &str) -> Result<(), MandorError> {
+    let a = cmd.trim();
     if a.is_empty() {
         return Err(MandorError::new(
             ErrorKind::Usage,
-            "the accept command is empty",
+            format!("the {what} command is empty"),
         ));
     }
     if a.len() > MAX_ACCEPT_BYTES || a.contains(['\n', '\r', '\0']) {
         return Err(MandorError::new(
             ErrorKind::Usage,
-            format!("the accept command must be one line of at most {MAX_ACCEPT_BYTES} bytes"),
+            format!("the {what} command must be one line of at most {MAX_ACCEPT_BYTES} bytes"),
         ));
     }
     Ok(())

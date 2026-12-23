@@ -163,6 +163,9 @@ pub struct WriteOutcome {
     pub files: Vec<FileDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept: Option<AcceptOutcome>,
+    /// The setup command run in the worktree before the worker (for example `npm ci`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<AcceptOutcome>,
     /// Last change of `state`, RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
@@ -204,6 +207,7 @@ mod tests {
                 deletions: Some(1),
             }],
             accept: None,
+            setup: None,
             updated_at: None,
             note: None,
         };

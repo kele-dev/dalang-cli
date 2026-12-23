@@ -142,6 +142,17 @@ export interface Project {
   last_opened_unix: number;
   write_mode: WriteMode;
   accept: string | null;
+  setup?: string | null;
+  mandor_json_seen?: string | null;
+}
+
+/** What a folder's mandor.json suggests; nothing in it is used until the user agrees. */
+export interface ProjectFileSuggestion {
+  setup: string | null;
+  check: string | null;
+  mode: WriteMode | null;
+  error: string | null;
+  fingerprint: string;
 }
 
 export type ApplyState = "no_changes" | "pending" | "applied" | "conflict" | "discarded" | "undone";
@@ -174,6 +185,7 @@ export interface WriteOutcome {
   prefix: string;
   files: FileDiff[];
   accept?: AcceptOutcome | null;
+  setup?: AcceptOutcome | null;
   updated_at?: string | null;
   note?: string | null;
 }
@@ -298,6 +310,12 @@ export const api = {
     invoke<TaskInfo>("start_task", { project, mention, goal, scope }),
   setProjectWrite: (path: string, mode: WriteMode, accept: string | null) =>
     invoke<Project>("set_project_write", { path, mode, accept }),
+  setProjectSetup: (path: string, setup: string | null) =>
+    invoke<Project>("set_project_setup", { path, setup }),
+  projectFileSuggestion: (path: string) =>
+    invoke<ProjectFileSuggestion | null>("project_file_suggestion", { path }),
+  answerProjectFile: (path: string, fingerprint: string, useIt: boolean) =>
+    invoke<Project>("answer_project_file", { path, fingerprint, useIt }),
   taskChanges: (taskId: string) => invoke<ChangesView | null>("task_changes", { taskId }),
   changesFor: (taskIds: string[]) => invoke<[string, WriteOutcome][]>("changes_for", { taskIds }),
   changeAction: (taskId: string, action: ChangeAction) =>

@@ -335,6 +335,63 @@ fn a_failed_accept_check_holds_the_changes_and_a_passing_one_applies() {
 }
 
 #[test]
+fn a_failed_setup_command_stops_the_task_before_the_worker() {
+    let env = Env::new();
+    env.install("claude", json!({ "write_files": { "src/a.txt": "two\n" } }));
+    let setup = accept_exit(4);
+    let (r, v) = env.run(&[
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--setup",
+        &setup,
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(v["error"]["kind"], "setup_failed", "{v}");
+    assert_eq!(v["write"]["setup"]["passed"], false);
+    assert_eq!(v["write"]["setup"]["exit_code"], 4);
+    assert!(
+        !env.bin.path().join("claude.record.json").exists(),
+        "the worker ran after a failed setup"
+    );
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("one\n"));
+    assert_eq!(env.worktrees_left(), 0);
+}
+
+#[test]
+fn what_the_setup_command_makes_is_not_the_workers_change() {
+    let env = Env::new();
+    env.install("claude", json!({ "write_files": { "src/a.txt": "two\n" } }));
+    let setup = format!(
+        "\"{}\" write deps/installed.txt ok",
+        env!("CARGO_BIN_EXE_testworker")
+    );
+    let (r, v) = env.run(&[
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--setup",
+        &setup,
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["setup"]["passed"], true, "{v}");
+    let files: Vec<&str> = v["write"]["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(files, ["src/a.txt"], "{v}");
+    assert_eq!(v["write"]["state"], "applied");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("two\n"));
+    assert_eq!(env.read("deps/installed.txt"), None);
+}
+
+#[test]
 fn the_accept_check_gets_no_keys() {
     let env = Env::new();
     env.install("claude", json!({ "write_files": { "src/a.txt": "two\n" } }));

@@ -55,10 +55,12 @@ pub enum ErrorKind {
     AcceptFailed,
     /// A task that writes: it changed files outside its scope, so its changes were held.
     OutOfScope,
+    /// A task that writes: the setup command failed in the worktree, so no worker started.
+    SetupFailed,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 21] = [
+    pub const ALL: [ErrorKind; 22] = [
         ErrorKind::WorkerError,
         ErrorKind::WorkerExit,
         ErrorKind::EmptyOutput,
@@ -80,6 +82,7 @@ impl ErrorKind {
         ErrorKind::Orphaned,
         ErrorKind::AcceptFailed,
         ErrorKind::OutOfScope,
+        ErrorKind::SetupFailed,
     ];
 
     /// The one place where error kinds become exit codes.
@@ -90,7 +93,8 @@ impl ErrorKind {
             | ErrorKind::EmptyOutput
             | ErrorKind::WorkerBlocked
             | ErrorKind::AcceptFailed
-            | ErrorKind::OutOfScope => 1,
+            | ErrorKind::OutOfScope
+            | ErrorKind::SetupFailed => 1,
             ErrorKind::Usage | ErrorKind::Config => 2,
             ErrorKind::TosDenied | ErrorKind::SubscriptionBusy | ErrorKind::Recursion => 3,
             ErrorKind::CliNotFound
@@ -121,6 +125,7 @@ impl ErrorKind {
             | ErrorKind::WorkerBlocked
             | ErrorKind::AcceptFailed
             | ErrorKind::OutOfScope
+            | ErrorKind::SetupFailed
             | ErrorKind::Usage
             | ErrorKind::Config
             | ErrorKind::Io
@@ -153,6 +158,7 @@ impl ErrorKind {
             ErrorKind::Orphaned => "orphaned",
             ErrorKind::AcceptFailed => "accept_failed",
             ErrorKind::OutOfScope => "out_of_scope",
+            ErrorKind::SetupFailed => "setup_failed",
         }
     }
 }
@@ -219,6 +225,7 @@ mod tests {
             (Orphaned, 5),
             (AcceptFailed, 1),
             (OutOfScope, 1),
+            (SetupFailed, 1),
         ];
         assert_eq!(expected.len(), ErrorKind::ALL.len());
         for (kind, code) in expected {

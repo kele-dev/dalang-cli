@@ -55,6 +55,13 @@ pub(crate) struct Project {
     /// The check command for tasks that write in this folder (`/cek`), typed by the user.
     #[serde(default)]
     pub accept: Option<String>,
+    /// Run in a fresh worktree before the worker of a task that writes (`/setup`).
+    #[serde(default)]
+    pub setup: Option<String>,
+    /// The version of the folder's `mandor.json` the user last answered (used or
+    /// ignored), so the question comes back only when the file changes.
+    #[serde(default)]
+    pub mandor_json_seen: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +161,8 @@ impl AppConfig {
                 last_opened_unix: now_unix,
                 write_mode: WriteMode::default(),
                 accept: None,
+                setup: None,
+                mandor_json_seen: None,
             },
         };
         project.last_opened_unix = now_unix;
@@ -192,6 +201,57 @@ impl AppConfig {
             .ok_or("Buka folder proyeknya dulu")?;
         p.write_mode = mode;
         p.accept = accept;
+        Ok(())
+    }
+
+    /// Sets the setup command of a folder. An empty one clears it.
+    pub fn set_project_setup(&mut self, path: &str, setup: Option<String>) -> Result<(), String> {
+        let setup = setup
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        if let Some(a) = &setup {
+            mandor_core::spec::validate_setup(a).map_err(|e| e.message)?;
+        }
+        let p = self
+            .projects
+            .iter_mut()
+            .find(|p| same_path(&p.path, path))
+            .ok_or("Buka folder proyeknya dulu")?;
+        p.setup = setup;
+        Ok(())
+    }
+
+    /// The user's answer to a folder's `mandor.json`: its suggestions are used when
+    /// `file` is given, and this version of the file is not asked about again.
+    pub fn answer_project_file(
+        &mut self,
+        path: &str,
+        fingerprint: String,
+        file: Option<&mandor_core::project_file::ProjectFile>,
+    ) -> Result<(), String> {
+        if let Some(f) = file {
+            if let Some(mode) = f.mode.as_deref() {
+                let mode: WriteMode = serde_json::from_value(serde_json::Value::from(mode))
+                    .map_err(|_| format!("mode {mode:?} tidak dikenal"))?;
+                let accept = f
+                    .check
+                    .clone()
+                    .or_else(|| self.project(path).and_then(|p| p.accept.clone()));
+                self.set_project_write(path, mode, accept)?;
+            } else if let Some(check) = &f.check {
+                let mode = self.project(path).map(|p| p.write_mode).unwrap_or_default();
+                self.set_project_write(path, mode, Some(check.clone()))?;
+            }
+            if let Some(setup) = &f.setup {
+                self.set_project_setup(path, Some(setup.clone()))?;
+            }
+        }
+        let p = self
+            .projects
+            .iter_mut()
+            .find(|p| same_path(&p.path, path))
+            .ok_or("Buka folder proyeknya dulu")?;
+        p.mandor_json_seen = Some(fingerprint);
         Ok(())
     }
 
@@ -319,6 +379,37 @@ mod tests {
                 .expect("old project");
         assert_eq!(old.write_mode, WriteMode::Auto);
         assert_eq!(old.accept, None);
+    }
+
+    #[test]
+    fn a_folder_file_is_used_only_when_answered() {
+        use mandor_core::project_file::ProjectFile;
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        let f = ProjectFile::parse(r#"{"setup":"npm ci","check":"npm test","mode":"approve"}"#)
+            .expect("file");
+        c.answer_project_file("/a", f.fingerprint(), None)
+            .expect("ignore");
+        assert_eq!(c.projects[0].setup, None);
+        assert_eq!(c.projects[0].write_mode, WriteMode::Auto);
+        assert_eq!(
+            c.projects[0].mandor_json_seen.as_deref(),
+            Some(f.fingerprint().as_str())
+        );
+        c.answer_project_file("/a", f.fingerprint(), Some(&f))
+            .expect("use");
+        assert_eq!(c.projects[0].setup.as_deref(), Some("npm ci"));
+        assert_eq!(c.projects[0].accept.as_deref(), Some("npm test"));
+        assert_eq!(c.projects[0].write_mode, WriteMode::Approve);
+        // A file with only a check keeps the folder's mode and setup.
+        let g = ProjectFile::parse(r#"{"check":"cargo test"}"#).expect("file");
+        c.answer_project_file("/a", g.fingerprint(), Some(&g))
+            .expect("use");
+        assert_eq!(c.projects[0].accept.as_deref(), Some("cargo test"));
+        assert_eq!(c.projects[0].write_mode, WriteMode::Approve);
+        assert_eq!(c.projects[0].setup.as_deref(), Some("npm ci"));
+        c.set_project_setup("/a", Some(" ".into())).expect("clear");
+        assert_eq!(c.projects[0].setup, None);
     }
 
     #[test]

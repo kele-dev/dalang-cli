@@ -38,6 +38,8 @@ pub const WRITE_FILE: &str = "write.json";
 pub const PATCH_FILE: &str = "changes.patch";
 const ACCEPT_LOG: &str = "accept.log";
 const ACCEPT_ERR_LOG: &str = "accept.stderr.log";
+const SETUP_LOG: &str = "setup.log";
+const SETUP_ERR_LOG: &str = "setup.stderr.log";
 
 /// Longest time the acceptance command may run.
 pub const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -116,6 +118,7 @@ pub(crate) async fn finish<F: Future<Output = ()>>(
         prefix: wt.prefix.clone(),
         files: vec![],
         accept: None,
+        setup: None,
         updated_at: Some(now()),
         note: None,
     };
@@ -255,6 +258,39 @@ async fn run_accept<F: Future<Output = ()>>(
     run_dir: &Path,
     cancel: &mut CancelSignal<F>,
 ) -> AcceptOutcome {
+    run_command(
+        host,
+        cmd,
+        cwd,
+        run_dir,
+        [ACCEPT_LOG, ACCEPT_ERR_LOG],
+        cancel,
+    )
+    .await
+}
+
+/// Runs the folder's setup command (for example `npm ci`) in a fresh worktree, before
+/// the worker starts, with the same environment and limits as the accept check.
+pub(crate) async fn run_setup<F: Future<Output = ()>>(
+    host: &HostEnv,
+    cmd: &str,
+    cwd: &Path,
+    run_dir: &Path,
+    cancel: &mut CancelSignal<F>,
+) -> AcceptOutcome {
+    run_command(host, cmd, cwd, run_dir, [SETUP_LOG, SETUP_ERR_LOG], cancel).await
+}
+
+/// The user's own shell command in the worktree, without keys or login tokens in its
+/// environment, logged to `logs` in the run folder.
+async fn run_command<F: Future<Output = ()>>(
+    host: &HostEnv,
+    cmd: &str,
+    cwd: &Path,
+    run_dir: &Path,
+    logs: [&str; 2],
+    cancel: &mut CancelSignal<F>,
+) -> AcceptOutcome {
     let clock = Instant::now();
     let mut outcome = AcceptOutcome {
         command: cmd.to_string(),
@@ -265,13 +301,13 @@ async fn run_accept<F: Future<Output = ()>>(
         output_tail: String::new(),
     };
     let (program, args, line) = shell(host, cmd);
-    let log_path = run_dir.join(ACCEPT_LOG);
-    let err_path = run_dir.join(ACCEPT_ERR_LOG);
+    let log_path = run_dir.join(logs[0]);
+    let err_path = run_dir.join(logs[1]);
     let (Ok(log), Ok(err_log)) = (
         fs::File::create(&log_path),
         tokio::fs::File::create(&err_path).await,
     ) else {
-        outcome.output_tail = "Mandor could not create the log of the accept check".into();
+        outcome.output_tail = format!("Mandor could not create {}", logs[0]);
         return outcome;
     };
     let mut log = BufWriter::new(log);
@@ -304,7 +340,7 @@ async fn run_accept<F: Future<Output = ()>>(
     drop(log);
     match run {
         Err(e) => {
-            outcome.output_tail = format!("cannot start the accept check: {e}");
+            outcome.output_tail = format!("cannot start the command: {e}");
         }
         Ok(o) => {
             outcome.exit_code = o.code;

@@ -243,16 +243,21 @@ touches your folder while it runs:
    `HEAD`, or a snapshot of your uncommitted changes to tracked files (`git stash create`,
    which leaves your folder, index and stash list alone). Files git does not track are
    not in it. Your folder must be in a git repository with at least one commit.
-2. The worker runs there: Claude Code with `--permission-mode acceptEdits` (edits in the
+2. With `--setup <command>` (or `/setup` in the app), the command runs first in the
+   worktree, with the same environment and limits as the accept check below, for example
+   `npm ci` because a worktree has no installed packages. What it makes or changes is not
+   counted as the worker's changes. A failed setup stops the task before the worker
+   (`setup_failed`, exit code 1).
+3. The worker runs there: Claude Code with `--permission-mode acceptEdits` (edits in the
    worktree only; shell commands are refused because nobody is there to approve them),
    Codex with `--sandbox workspace-write`. Agy, OpenCode and omp stay read-only.
-3. Mandor collects the changes as a patch (`changes.patch`) and checks every file against
+4. Mandor collects the changes as a patch (`changes.patch`) and checks every file against
    the scope. A file outside the scope holds the patch (`out_of_scope`, exit code 1).
-4. Your `accept` command runs in the worktree, with your environment minus anything that
+5. Your `accept` command runs in the worktree, with your environment minus anything that
    looks like a key, token or password, and `MANDOR_DEPTH=1`. A failing check holds the
    patch (`accept_failed`, exit code 1). It may run 10 minutes.
-5. The worktree is removed (no branch is ever made in your repository).
-6. An `edit` in `auto` mode is applied to your files (never to the git index) with
+6. The worktree is removed (no branch is ever made in your repository).
+7. An `edit` in `auto` mode is applied to your files (never to the git index) with
    `git apply`, after a check that it fits. When you changed the same lines meanwhile,
    nothing is overwritten: the patch waits as a `conflict`. `mandor undo` applies it in
    reverse, again only when it still fits. Changes from a `test` task are never applied
@@ -288,12 +293,30 @@ on macOS, `~/.local/share/mandor` on Linux):
 (`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `mandor run`
 still works. A task whose owner process died is marked `orphaned` the next time Mandor starts.
 
+### `mandor.json`
+
+A folder can keep its suggestions for tasks that write in a `mandor.json` at its root, so
+everyone on a team starts the same way:
+
+```json
+{ "setup": "npm ci", "check": "npm test", "mode": "approve" }
+```
+
+All three are optional: `setup` runs before the worker (step 2 above), `check` is the
+accept command, and `mode` is `read_only`, `approve` or `auto`. Other fields are ignored.
+The commands come from the repository, so the app only shows them, with **Pakai** and
+**Abaikan**, and uses them after you press Pakai. When the file changes, the app asks again.
+`mandor run` never reads it; pass `--setup` and `--accept` yourself.
+
+When the setup command changes a file that the worker then changes too (a lock file, for
+example), the patch may not fit your folder and waits as a `conflict`.
+
 ### Exit codes
 
 | Code | Meaning | `error.kind` |
 | --- | --- | --- |
 | 0 | Done | |
-| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope` |
+| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope`, `setup_failed` |
 | 2 | Bad flags, input or config | `usage`, `config` |
 | 3 | Refused by a Mandor rule | `tos_denied`, `subscription_busy`, `recursion` |
 | 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` |
@@ -355,7 +378,7 @@ Windows setup program on every pull request (see Testing). The design in short:
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
   step. A message for a busy agent waits in its queue.
   Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/tim`,
-  `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/izin`. The main agent joins the
+  `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`, `/izin`. The main agent joins the
   conversation in v0.4.
 - **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
   edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
@@ -368,7 +391,8 @@ Windows setup program on every pull request (see Testing). The design in short:
   applied when its scope is clean and the check passes), *tulis dengan persetujuan* (changes
   wait for Terapkan) or *baca saja* (tasks for the writing roles are not sent). `/cek npm
   test` sets the folder's check command, which Mandor runs in the worktree without your API
-  keys. Esc twice or `/undo` lists the applied changes of the conversation, newest first.
+  keys; `/setup npm ci` sets the command run before the agent writes. A folder with a
+  `mandor.json` gets a question to use its suggestions. Esc twice or `/undo` lists the applied changes of the conversation, newest first.
 - **API keys** can be stored in Windows Credential Manager (service `dev.kele.mandor`, one
   entry per variable). A variable already set in the environment wins. The window never
   shows a stored key.
