@@ -50,10 +50,9 @@
     <div class="muted">Belum ada perubahan yang diterapkan di percakapan ini.</div>
   {:else}
     {#each items as [id, w] (id)}
-      {@const e = goalOf(id)}
       <div class="item">
-        <code>@{e?.agent ?? "?"}</code>
-        <span class="goal">{e?.goal ?? id}</span>
+        <code>@{goalOf(id)?.agent ?? "?"}</code>
+        <span class="goal">{goalOf(id)?.goal ?? id}</span>
         <span class="muted small">{w.files.length} file</span>
         <button class="small" disabled={busy !== null} onclick={() => undo(id)}>
           {busy === id ? "Membatalkan…" : "Undo"}
