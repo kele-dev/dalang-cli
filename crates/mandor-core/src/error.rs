@@ -51,10 +51,14 @@ pub enum ErrorKind {
     AdapterDisabled,
     /// The process that owned the task died before the task ended.
     Orphaned,
+    /// A task that writes: the acceptance check failed, so its changes were held.
+    AcceptFailed,
+    /// A task that writes: it changed files outside its scope, so its changes were held.
+    OutOfScope,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 19] = [
+    pub const ALL: [ErrorKind; 21] = [
         ErrorKind::WorkerError,
         ErrorKind::WorkerExit,
         ErrorKind::EmptyOutput,
@@ -74,6 +78,8 @@ impl ErrorKind {
         ErrorKind::Cancelled,
         ErrorKind::AdapterDisabled,
         ErrorKind::Orphaned,
+        ErrorKind::AcceptFailed,
+        ErrorKind::OutOfScope,
     ];
 
     /// The one place where error kinds become exit codes.
@@ -82,7 +88,9 @@ impl ErrorKind {
             ErrorKind::WorkerError
             | ErrorKind::WorkerExit
             | ErrorKind::EmptyOutput
-            | ErrorKind::WorkerBlocked => 1,
+            | ErrorKind::WorkerBlocked
+            | ErrorKind::AcceptFailed
+            | ErrorKind::OutOfScope => 1,
             ErrorKind::Usage | ErrorKind::Config => 2,
             ErrorKind::TosDenied | ErrorKind::SubscriptionBusy | ErrorKind::Recursion => 3,
             ErrorKind::CliNotFound
@@ -111,6 +119,8 @@ impl ErrorKind {
             | ErrorKind::WorkerExit
             | ErrorKind::EmptyOutput
             | ErrorKind::WorkerBlocked
+            | ErrorKind::AcceptFailed
+            | ErrorKind::OutOfScope
             | ErrorKind::Usage
             | ErrorKind::Config
             | ErrorKind::Io
@@ -141,6 +151,8 @@ impl ErrorKind {
             ErrorKind::Cancelled => "cancelled",
             ErrorKind::AdapterDisabled => "adapter_disabled",
             ErrorKind::Orphaned => "orphaned",
+            ErrorKind::AcceptFailed => "accept_failed",
+            ErrorKind::OutOfScope => "out_of_scope",
         }
     }
 }
@@ -205,6 +217,8 @@ mod tests {
             (Cancelled, 130),
             (AdapterDisabled, 4),
             (Orphaned, 5),
+            (AcceptFailed, 1),
+            (OutOfScope, 1),
         ];
         assert_eq!(expected.len(), ErrorKind::ALL.len());
         for (kind, code) in expected {

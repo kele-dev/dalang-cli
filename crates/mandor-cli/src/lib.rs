@@ -1,6 +1,7 @@
 //! The `mandor` command. The binary is a thin `main.rs`; everything lives here so tests
 //! can run it in-process with their own environment and fake CLIs.
 
+mod changes;
 mod run;
 mod tasks;
 
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mandor_adapters::HostEnv;
-use mandor_core::{AuthMode, CliId, TaskKind};
+use mandor_core::{ApplyMode, AuthMode, CliId, TaskKind};
 
 pub use mandor_runner::RUNS_DIR;
 
@@ -29,7 +30,8 @@ struct Cli {
 enum Command {
     /// Run one task on one worker CLI and print its normalized result.
     Run(RunArgs),
-    /// Serve the MCP tools (mandor_workers, mandor_delegate, mandor_result, mandor_cancel) on stdio.
+    /// Serve the MCP tools (mandor_workers, mandor_delegate, mandor_fanout, mandor_result,
+    /// mandor_cancel, mandor_apply, mandor_discard) on stdio.
     Mcp,
     /// Show the status and result of a task.
     Result(ResultArgs),
@@ -37,6 +39,14 @@ enum Command {
     Cancel(CancelArgs),
     /// List worker CLIs, their login modes and today's tokens.
     Workers(WorkersArgs),
+    /// Apply the changes of a task that wrote to your folder (only your files, never the index).
+    Apply(ApplyArgs),
+    /// Take the applied changes of a task back out of your folder.
+    Undo(TaskArgs),
+    /// Throw away the changes of a task that wrote, without applying them.
+    Discard(TaskArgs),
+    /// Print the changes of a task that wrote as a git diff.
+    Diff(TaskArgs),
 }
 
 #[derive(Debug, Args)]
@@ -48,9 +58,25 @@ pub(crate) struct RunArgs {
     #[arg(long, value_enum)]
     pub cli: CliArg,
 
-    /// Task kind. This version runs read-only kinds only.
+    /// Task kind. `edit` and `test` write, in their own git worktree (Claude Code and
+    /// Codex only).
     #[arg(long, value_enum, default_value = "explore")]
     pub kind: KindArg,
+
+    /// Paths an edit or test task may change, relative to the working directory
+    /// (`src/auth`, `src/**/*.rs`). Repeat for more. Default: the whole folder.
+    #[arg(long = "scope", value_name = "GLOB")]
+    pub scope: Vec<String>,
+
+    /// Shell command that checks the work of an edit or test task, run in its worktree
+    /// after the worker stops (for example "cargo test").
+    #[arg(long, value_name = "COMMAND")]
+    pub accept: Option<String>,
+
+    /// When an edit task's changes reach your folder: auto (when the scope is clean and
+    /// the check passes; undo with `mandor undo`) or manual (`mandor apply`).
+    #[arg(long, value_enum, default_value = "auto")]
+    pub apply: ApplyArg,
 
     /// Model name passed to the worker CLI.
     #[arg(long)]
@@ -101,6 +127,21 @@ pub(crate) struct CancelArgs {
 }
 
 #[derive(Debug, Args)]
+pub(crate) struct TaskArgs {
+    /// The task id.
+    pub task_id: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ApplyArgs {
+    /// The task id.
+    pub task_id: String,
+    /// Apply even when some changed files are outside the task's scope.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct WorkersArgs {
     /// Print the report as JSON.
     #[arg(long)]
@@ -144,6 +185,8 @@ pub(crate) enum KindArg {
     Explore,
     Review,
     Research,
+    Edit,
+    Test,
 }
 
 impl From<KindArg> for TaskKind {
@@ -152,6 +195,23 @@ impl From<KindArg> for TaskKind {
             KindArg::Explore => TaskKind::Explore,
             KindArg::Review => TaskKind::Review,
             KindArg::Research => TaskKind::Research,
+            KindArg::Edit => TaskKind::Edit,
+            KindArg::Test => TaskKind::Test,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum ApplyArg {
+    Auto,
+    Manual,
+}
+
+impl From<ApplyArg> for ApplyMode {
+    fn from(a: ApplyArg) -> Self {
+        match a {
+            ApplyArg::Auto => ApplyMode::Auto,
+            ApplyArg::Manual => ApplyMode::Manual,
         }
     }
 }
@@ -215,5 +275,27 @@ pub fn main_with(
         Command::Result(args) => tasks::cmd_result(&args, host, stdout, stderr),
         Command::Cancel(args) => tasks::cmd_cancel(&args, host, stdout, stderr),
         Command::Workers(args) => tasks::cmd_workers(&args, host, stdout),
+        Command::Apply(args) => runtime.block_on(changes::cmd_act(
+            &args.task_id,
+            mandor_runner::Action::Apply { force: args.force },
+            host,
+            stdout,
+            stderr,
+        )),
+        Command::Undo(args) => runtime.block_on(changes::cmd_act(
+            &args.task_id,
+            mandor_runner::Action::Undo,
+            host,
+            stdout,
+            stderr,
+        )),
+        Command::Discard(args) => runtime.block_on(changes::cmd_act(
+            &args.task_id,
+            mandor_runner::Action::Discard,
+            host,
+            stdout,
+            stderr,
+        )),
+        Command::Diff(args) => changes::cmd_diff(&args.task_id, host, stdout, stderr),
     }
 }

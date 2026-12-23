@@ -5,7 +5,9 @@ other coding CLIs: Claude Code, Codex CLI, Antigravity CLI, OpenCode and omp. Yo
 main CLI, give the orders; the other CLIs do the work, each within its provider's terms.
 
 Mandor is a **Windows desktop app** (from v0.2) and a command, `mandor`, with an MCP
-server (`mandor mcp`), both running read-only tasks on the same Rust core. The
+server (`mandor mcp`), both running tasks on the same Rust core. Tasks that change files
+run in their own git worktree and reach your folder only as a patch you can undo (see
+[Safe writes](#safe-writes-tulis-aman)). The
 repository, packages and installers are called `mandor-dev`; the app and the command are
 called Mandor and `mandor`.
 
@@ -154,8 +156,9 @@ If you installed Dalang CLI v0.1.0 (`dalang`) or built Sasori CLI (`sasori`) fro
 
 ## What it does now
 
-`mandor run` runs one read-only task (explore, review or research) on a worker CLI,
-supervises the process tree, and returns a normalized result. `mandor mcp` offers the same
+`mandor run` runs one task on a worker CLI, supervises the process tree, and returns a
+normalized result. Read-only tasks (explore, review, research) run in your folder; tasks
+that write (edit, test) run in a git worktree first (see [Safe writes](#safe-writes-tulis-aman)). `mandor mcp` offers the same
 as MCP tools, so a main CLI (Claude Code, Codex or any MCP client) can hand a review to
 another CLI. Every task is recorded in `state.db`.
 
@@ -168,12 +171,20 @@ mandor run --cli codex --json "List the public functions in src/auth.rs" > resul
 
 # Codex with your ChatGPT login (opt-in, personal use, 1 task at a time)
 mandor run --cli codex --auth subscription "Summarize the README"
+
+# An edit, limited to src/auth, checked with your own test command, applied with undo
+mandor run --cli codex --kind edit --scope src/auth --accept "cargo test -p auth" \
+  "Handle an expired token in login()"
+mandor undo <task_id>      # take it back out
 ```
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--cli` | (required) | `claude` or `codex` (`agy`, `opencode`, `omp` are experimental) |
-| `--kind` | `explore` | `explore`, `review` or `research` (write kinds come in v0.2) |
+| `--kind` | `explore` | `explore`, `review` or `research` (read-only), or `edit` and `test` (write, Claude Code and Codex only) |
+| `--scope` | whole folder | Paths an `edit` or `test` task may change, relative to `-C` (`src/auth`, `src/**/*.rs`); repeat for more |
+| `--accept` | none | Your shell command that checks an `edit` or `test` task, run in its worktree (`"cargo test"`) |
+| `--apply` | `auto` | `auto`: an edit's changes reach your folder when the scope is clean and the check passes; `manual`: they wait for `mandor apply` |
 | `--model` | CLI default | Model name passed to the CLI |
 | `--auth` | `api_key` | `api_key` or `subscription` |
 | `-C, --cwd` | current folder | Working directory of the worker |
@@ -189,7 +200,11 @@ The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 
 | Command | What it does |
 | --- | --- |
-| `mandor mcp` | MCP server on stdio with `mandor_workers`, `mandor_delegate`, `mandor_result`, `mandor_cancel` |
+| `mandor mcp` | MCP server on stdio with `mandor_workers`, `mandor_delegate`, `mandor_fanout`, `mandor_result`, `mandor_cancel`, `mandor_apply`, `mandor_discard` |
+| `mandor diff <task_id>` | The changes of a task that wrote, as a git diff |
+| `mandor apply <task_id> [--force]` | Applies changes that wait (manual mode, a test task, a failed check, a conflict). `--force` for files outside the scope |
+| `mandor undo <task_id>` | Takes applied changes back out of your folder |
+| `mandor discard <task_id>` | Throws away changes that wait |
 | `mandor result <task_id> [--json]` | Status and result of a task, from any Mandor process |
 | `mandor cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
 | `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today. Never shows key values |
@@ -212,7 +227,10 @@ through MCP and never shown by `mandor_workers`.
 | Tool | Input | Notes |
 | --- | --- | --- |
 | `mandor_workers` | none | Call once per session |
-| `mandor_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_fanout` | `tasks` (2 to 4 `mandor_delegate` inputs), optional `wait_secs` | Starts them together; tasks that write in one folder must have scopes that do not overlap |
+| `mandor_apply` | `task_id`, optional `force` | Applies changes that wait |
+| `mandor_discard` | `task_id` | Throws away changes that wait |
 | `mandor_result` | `task_id`, optional `wait_secs` | Works for tasks of other Mandor processes too |
 | `mandor_cancel` | `task_id` | Soft stop, then the whole process tree is killed |
 
@@ -220,6 +238,42 @@ At most 4 tasks run at once per server, 2 per CLI with an API key and 1 per CLI 
 subscription; the rest wait as `queued`. The worker's summary comes back fenced and marked
 as data, because a worker can read files or pages that contain prompt injection. When the
 server is started from inside a worker (`MANDOR_DEPTH` set), it refuses to delegate.
+
+Tasks from MCP never get an `accept` command, so a model never picks a shell command for
+Mandor to run; give checks with `mandor run --accept` or in the app. Undo is yours too
+(`mandor undo` or the app), never a tool.
+
+### Safe writes (Tulis aman)
+
+A task that writes (`edit` for the Penulis kode role, `test` for the Penguji role) never
+touches your folder while it runs:
+
+1. Mandor makes a git worktree in its data folder (`wt/<id>`) from your current work:
+   `HEAD`, or a snapshot of your uncommitted changes to tracked files (`git stash create`,
+   which leaves your folder, index and stash list alone). Files git does not track are
+   not in it. Your folder must be in a git repository with at least one commit.
+2. The worker runs there: Claude Code with `--permission-mode acceptEdits` (edits in the
+   worktree only; shell commands are refused because nobody is there to approve them),
+   Codex with `--sandbox workspace-write`. Agy, OpenCode and omp stay read-only.
+3. Mandor collects the changes as a patch (`changes.patch`) and checks every file against
+   the scope. A file outside the scope holds the patch (`out_of_scope`, exit code 1).
+4. Your `accept` command runs in the worktree, with your environment minus anything that
+   looks like a key, token or password, and `MANDOR_DEPTH=1`. A failing check holds the
+   patch (`accept_failed`, exit code 1). It may run 10 minutes.
+5. The worktree is removed (no branch is ever made in your repository).
+6. An `edit` in `auto` mode is applied to your files (never to the git index) with
+   `git apply`, after a check that it fits. When you changed the same lines meanwhile,
+   nothing is overwritten: the patch waits as a `conflict`. `mandor undo` applies it in
+   reverse, again only when it still fits. Changes from a `test` task are never applied
+   by themselves.
+
+Two tasks that write in the same repository run side by side only when their scopes are
+clearly apart (`src/auth` and `docs`); otherwise the second waits until the first is done,
+so it starts from the first one's changes. This holds within one Mandor process (the app,
+or one MCP server).
+
+Git runs with hooks and fsmonitor turned off, so a repository's settings cannot make
+Mandor run a program. Line endings follow your git settings, as with any `git apply`.
 
 For read-only tasks in a git repository, Mandor compares `git status` before and after the
 run and adds a warning to the result when files changed. It only detects; it never undoes.
@@ -235,6 +289,9 @@ on macOS, `~/.local/share/mandor` on Linux):
 | `events.jsonl` | The CLI's stdout as is |
 | `stderr.log` | The CLI's stderr |
 | `result.json` | The normalized result (`mandor.result/v0`) |
+| `changes.patch` | Tasks that write: the worker's changes as a binary git patch |
+| `write.json` | Tasks that write: changed files, scope check, accept check, and whether the changes are applied, waiting, undone or discarded (`mandor.write/v0`) |
+| `accept.log`, `accept.stderr.log` | Output of the accept command |
 
 `state.db` (SQLite, in the same data folder) indexes every task (`tasks`), its worker run
 (`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `mandor run`
@@ -245,7 +302,7 @@ still works. A task whose owner process died is marked `orphaned` the next time 
 | Code | Meaning | `error.kind` |
 | --- | --- | --- |
 | 0 | Done | |
-| 1 | The worker ran but failed | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked` |
+| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope` |
 | 2 | Bad flags, input or config | `usage`, `config` |
 | 3 | Refused by a Mandor rule | `tos_denied`, `subscription_busy`, `recursion` |
 | 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` |
@@ -403,7 +460,7 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 | `mandor-adapters` | One adapter per CLI (Claude Code, Codex, Antigravity, OpenCode, omp): build the command, decode the JSONL. No IO. |
 | `mandor-proc` | Spawn, watch, time limits, stop the process tree. |
 | `mandor-store` | `state.db`: task index, run log, token use. |
-| `mandor-runner` | The flow of one task, shared by `mandor run` and the MCP server. |
+| `mandor-runner` | The flow of one task, shared by `mandor run`, the MCP server and the app, including worktrees, the accept check, apply and undo. |
 | `mandor-mcp` | The MCP server (rmcp). |
 | `mandor-cli` | The `mandor` binary. |
 | `mandor-testkit` | Test worker and fake CLIs. |

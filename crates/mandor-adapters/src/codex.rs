@@ -44,15 +44,6 @@ impl Adapter for CodexAdapter {
         ctx: &BuildCtx<'_>,
     ) -> Result<SpawnSpec, MandorError> {
         let host = ctx.host;
-        if !spec.kind.is_read_only() {
-            return Err(MandorError::new(
-                ErrorKind::Usage,
-                format!(
-                    "task kind {} is not supported in v0.0 (read-only only)",
-                    spec.kind
-                ),
-            ));
-        }
         let set = match spec.auth {
             AuthMode::ApiKey => {
                 let key = host
@@ -72,11 +63,18 @@ impl Adapter for CodexAdapter {
             AuthMode::Subscription => vec![],
         };
 
+        // Tasks that write run in their own git worktree with the workspace-write sandbox:
+        // Codex may change files there and run commands, but not touch other folders.
+        let sandbox = if spec.kind.is_read_only() {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
         let mut args: Vec<String> = [
             "exec",
             "--json",
             "--sandbox",
-            "read-only",
+            sandbox,
             "--skip-git-repo-check",
             "--ignore-user-config",
         ]
@@ -318,6 +316,27 @@ mod tests {
         assert!(sp.args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
         assert_eq!(sp.args.last().map(String::as_str), Some("-"));
         assert_eq!(sp.stdin, b"do it");
+    }
+
+    #[test]
+    fn write_kinds_use_the_workspace_write_sandbox() {
+        let host = HostEnv::from_pairs([(API_KEY_VAR, "k")]);
+        for kind in [mandor_core::TaskKind::Edit, mandor_core::TaskKind::Test] {
+            let s = mandor_core::spec::test_spec(CliId::Codex, kind);
+            let sp = CodexAdapter
+                .build(&s, "p", &BuildCtx::new(&host, std::path::Path::new(".")))
+                .expect("build");
+            assert!(
+                sp.args
+                    .windows(2)
+                    .any(|w| w == ["--sandbox", "workspace-write"])
+            );
+            assert!(
+                !sp.args
+                    .iter()
+                    .any(|a| a.contains("danger") || a == "--full-auto")
+            );
+        }
     }
 
     #[test]

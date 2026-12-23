@@ -132,7 +132,7 @@ fn text(r: &CallToolResult) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lists_four_tools() {
+async fn lists_seven_tools() {
     let env = Env::new();
     let (_server, client) = env.connect(&[]).await;
     let mut names: Vec<String> = client
@@ -146,8 +146,11 @@ async fn lists_four_tools() {
     assert_eq!(
         names,
         [
+            "mandor_apply",
             "mandor_cancel",
             "mandor_delegate",
+            "mandor_discard",
+            "mandor_fanout",
             "mandor_result",
             "mandor_workers"
         ]

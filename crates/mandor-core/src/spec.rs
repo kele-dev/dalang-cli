@@ -5,6 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorKind, MandorError};
+use crate::write::ApplyMode;
 
 pub const SPEC_SCHEMA: &str = "mandor.spec/v0";
 
@@ -153,6 +154,9 @@ pub struct TaskSpec {
     pub scope: Vec<String>,
     /// Command that checks the work. Not run by read-only tasks.
     pub accept: Option<String>,
+    /// When the changes of an `edit` task reach the working directory.
+    #[serde(default)]
+    pub apply: ApplyMode,
     pub timeouts: Timeouts,
     pub prompt_version: String,
 }
@@ -174,6 +178,16 @@ impl TaskSpec {
         }
         if let Some(model) = &self.model {
             validate_model(model)?;
+        }
+        if self.kind.is_read_only() && !self.scope.is_empty() {
+            return Err(MandorError::new(
+                ErrorKind::Usage,
+                "a scope is only for tasks that write (edit, test)",
+            ));
+        }
+        crate::scope::normalize_all(&self.scope)?;
+        if let Some(accept) = &self.accept {
+            validate_accept(accept)?;
         }
         if self.timeouts.total_ms == 0 || self.timeouts.idle_ms == 0 {
             return Err(MandorError::new(
@@ -199,9 +213,32 @@ pub fn test_spec(cli: CliId, kind: TaskKind) -> TaskSpec {
         cwd: ".".into(),
         scope: vec![],
         accept: None,
+        apply: ApplyMode::Auto,
         timeouts: Timeouts::default(),
         prompt_version: crate::prompt::PROMPT_VERSION.into(),
     }
+}
+
+/// Longest acceptance command, in bytes.
+pub const MAX_ACCEPT_BYTES: usize = 4096;
+
+/// The acceptance command is the user's own shell command; it only has to be one
+/// non-empty line of reasonable length.
+pub fn validate_accept(accept: &str) -> Result<(), MandorError> {
+    let a = accept.trim();
+    if a.is_empty() {
+        return Err(MandorError::new(
+            ErrorKind::Usage,
+            "the accept command is empty",
+        ));
+    }
+    if a.len() > MAX_ACCEPT_BYTES || a.contains(['\n', '\r', '\0']) {
+        return Err(MandorError::new(
+            ErrorKind::Usage,
+            format!("the accept command must be one line of at most {MAX_ACCEPT_BYTES} bytes"),
+        ));
+    }
+    Ok(())
 }
 
 /// Model names go into process arguments, so only a plain character set is allowed.
@@ -238,6 +275,7 @@ mod tests {
             cwd: ".".into(),
             scope: vec![],
             accept: None,
+            apply: ApplyMode::Auto,
             timeouts: Timeouts::default(),
             prompt_version: "mandor.prompt/v0".into(),
         }
@@ -287,6 +325,34 @@ mod tests {
         assert!(json.contains("\"auth\":\"api_key\""));
         let back: TaskSpec = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn scope_and_accept_rules() {
+        let mut s = spec();
+        s.scope = vec!["src".into()];
+        assert_eq!(
+            s.validate().unwrap_err().kind,
+            ErrorKind::Usage,
+            "read-only with scope"
+        );
+        s.kind = TaskKind::Edit;
+        assert!(s.validate().is_ok());
+        s.scope = vec!["../x".into()];
+        assert!(s.validate().is_err());
+        s.scope = vec![];
+        s.accept = Some("cargo test\nrm -rf /".into());
+        assert!(s.validate().is_err());
+        s.accept = Some("cargo test -p auth".into());
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn old_specs_without_apply_still_load() {
+        let mut v = serde_json::to_value(spec()).expect("json");
+        v.as_object_mut().expect("object").remove("apply");
+        let back: TaskSpec = serde_json::from_value(v).expect("parse");
+        assert_eq!(back.apply, ApplyMode::Auto);
     }
 
     #[test]

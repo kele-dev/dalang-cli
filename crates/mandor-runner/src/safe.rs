@@ -1,0 +1,565 @@
+//! "Tulis aman": what happens after a task that writes has run in its worktree.
+//!
+//! 1. The worker's changes are collected as a patch (`changes.patch` in the run folder).
+//! 2. Each changed file is checked against the scope.
+//! 3. The acceptance command runs in the worktree, if the task has one.
+//! 4. The worktree is removed.
+//! 5. The patch is applied to the user's folder when the task is an `edit` in auto mode,
+//!    the worker succeeded, the scope is clean and the check passed. Otherwise it waits
+//!    for the user (`mandor apply` or `mandor discard`). An applied patch can be taken
+//!    back out with `mandor undo`.
+//!
+//! The record is `write.json` in the run folder; `result.json` keeps a copy.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::future::Future;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime};
+
+use mandor_adapters::HostEnv;
+use mandor_adapters::env::build_check_env;
+use mandor_core::date::rfc3339_utc;
+use mandor_core::result::ErrorInfo;
+use mandor_core::write::{
+    AcceptOutcome, ApplyMode, ApplyState, FileDiff, HoldReason, WRITE_SCHEMA, WriteOutcome,
+};
+use mandor_core::{ErrorKind, MandorError, TaskKind, TaskSpec, WorkerResult};
+use mandor_proc::{Limits, ProcSpec, Stop};
+
+use crate::worktree::{self, Git, Worktree};
+
+/// The record of a task's changes, next to `result.json`.
+pub const WRITE_FILE: &str = "write.json";
+/// The worker's changes as a binary git patch.
+pub const PATCH_FILE: &str = "changes.patch";
+const ACCEPT_LOG: &str = "accept.log";
+const ACCEPT_ERR_LOG: &str = "accept.stderr.log";
+
+/// Longest time the acceptance command may run.
+pub const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Lines of the acceptance output kept in the record.
+const TAIL_LINES: usize = 30;
+const TAIL_BYTES: usize = 4000;
+
+/// A cancel future that can be awaited more than once: once it has fired, it stays
+/// ready. The worker and the acceptance check share one.
+pub(crate) struct CancelSignal<F> {
+    fut: Option<Pin<Box<F>>>,
+    fired: bool,
+}
+
+impl<F: Future<Output = ()>> CancelSignal<F> {
+    pub fn new(fut: F) -> Self {
+        Self {
+            fut: Some(Box::pin(fut)),
+            fired: false,
+        }
+    }
+
+    pub fn fired(&self) -> bool {
+        self.fired
+    }
+}
+
+impl<F: Future<Output = ()>> Future for CancelSignal<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.fired {
+            return Poll::Ready(());
+        }
+        let ready = match self.fut.as_mut() {
+            Some(f) => f.as_mut().poll(cx).is_ready(),
+            None => false,
+        };
+        if ready {
+            self.fired = true;
+            self.fut = None;
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+/// True when a repository path is inside the task's folder and its scope.
+pub(crate) fn in_scope(prefix: &str, scope: &[String], path: &str) -> bool {
+    match path.strip_prefix(prefix) {
+        Some(rel) => mandor_core::scope::allows(scope, rel),
+        None => false,
+    }
+}
+
+/// Collects, checks, cleans up and (maybe) applies. Changes `result` to report a held
+/// patch, and returns the record that was saved.
+pub(crate) async fn finish<F: Future<Output = ()>>(
+    host: &HostEnv,
+    data_dir: &Path,
+    spec: &TaskSpec,
+    run_dir: &Path,
+    wt: &Worktree,
+    result: &mut WorkerResult,
+    cancel: &mut CancelSignal<F>,
+) -> WriteOutcome {
+    let mut w = WriteOutcome {
+        schema: WRITE_SCHEMA.into(),
+        apply_mode: spec.apply,
+        state: ApplyState::NoChanges,
+        held: None,
+        scope: spec.scope.clone(),
+        base: wt.base.clone(),
+        repo_root: wt.repo_root.to_string_lossy().into_owned(),
+        prefix: wt.prefix.clone(),
+        files: vec![],
+        accept: None,
+        updated_at: Some(now()),
+        note: None,
+    };
+
+    let collected = worktree::collect(wt).await;
+    let worker_ok = result.error.is_none();
+    match collected {
+        Err(e) => {
+            w.note = Some(e.message.clone());
+            result.warnings.push(format!(
+                "Mandor could not collect the worker's changes: {}",
+                e.message
+            ));
+        }
+        Ok((patch, changes)) => {
+            if let Err(e) = fs::write(run_dir.join(PATCH_FILE), &patch) {
+                w.note = Some(format!("cannot save the patch: {e}"));
+            } else {
+                w.files = changes
+                    .into_iter()
+                    .map(|c| FileDiff {
+                        in_scope: in_scope(&wt.prefix, &spec.scope, &c.path),
+                        path: c.path,
+                        change: c.change,
+                        additions: c.additions,
+                        deletions: c.deletions,
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    if worker_ok
+        && !cancel.fired()
+        && let Some(cmd) = spec.accept.as_deref()
+    {
+        w.accept = Some(run_accept(host, cmd, &wt.worker_cwd(), run_dir, cancel).await);
+    }
+    worktree::remove(wt).await;
+
+    let out_of_scope: Vec<String> = w.out_of_scope().into_iter().map(String::from).collect();
+    let accept_failed = w.accept.as_ref().is_some_and(|a| !a.passed);
+    if worker_ok && result.error.is_none() {
+        if !out_of_scope.is_empty() {
+            result.error = Some(ErrorInfo {
+                kind: ErrorKind::OutOfScope,
+                message: format!(
+                    "the worker changed files outside the scope ({}); the changes wait for you",
+                    list(&out_of_scope)
+                ),
+            });
+        } else if accept_failed {
+            let a = w
+                .accept
+                .as_ref()
+                .map(|a| a.command.clone())
+                .unwrap_or_default();
+            result.error = Some(ErrorInfo {
+                kind: ErrorKind::AcceptFailed,
+                message: format!("the accept check `{a}` failed; the changes wait for you"),
+            });
+        }
+        if let Some(e) = &result.error {
+            result.status = e.kind.status();
+        }
+    }
+
+    if !w.files.is_empty() && w.note.is_none() {
+        let held = if !worker_ok || cancel.fired() {
+            Some(HoldReason::WorkerFailed)
+        } else if !out_of_scope.is_empty() {
+            Some(HoldReason::OutOfScope)
+        } else if accept_failed {
+            Some(HoldReason::AcceptFailed)
+        } else if spec.kind == TaskKind::Test {
+            Some(HoldReason::TestTask)
+        } else if spec.apply == ApplyMode::Manual {
+            Some(HoldReason::ManualMode)
+        } else {
+            None
+        };
+        w.held = held;
+        w.state = ApplyState::Pending;
+        if held.is_none() {
+            match apply_now(data_dir, &wt.git, &wt.repo_root, run_dir, false).await {
+                Ok(()) => w.state = ApplyState::Applied,
+                Err(e) => {
+                    w.state = ApplyState::Conflict;
+                    w.note = Some(e.clone());
+                    result.warnings.push(format!(
+                        "the changes could not be applied because your folder changed in the same places ({e}); nothing was overwritten, and they wait for you"
+                    ));
+                }
+            }
+        }
+    }
+    w.updated_at = Some(now());
+    let _ = crate::write_json(&run_dir.join(WRITE_FILE), &w);
+    w
+}
+
+fn list(paths: &[String]) -> String {
+    const MAX: usize = 5;
+    let mut v: Vec<String> = paths.iter().take(MAX).cloned().collect();
+    if paths.len() > MAX {
+        v.push(format!("and {} more", paths.len() - MAX));
+    }
+    v.join(", ")
+}
+
+/// The shell that runs the acceptance command, and the command line to give it.
+fn shell(host: &HostEnv, cmd: &str) -> (PathBuf, Vec<String>, String) {
+    if cfg!(windows) {
+        let comspec = host
+            .non_empty("ComSpec")
+            .map(PathBuf::from)
+            .or_else(|| {
+                host.non_empty("SystemRoot")
+                    .map(|r| Path::new(r).join("System32").join("cmd.exe"))
+            })
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        // With /S, cmd.exe removes only the outer quotes, so the command keeps its own.
+        (
+            comspec,
+            vec!["/D".into(), "/S".into(), "/C".into()],
+            format!("\"{cmd}\""),
+        )
+    } else {
+        (PathBuf::from("/bin/sh"), vec!["-c".into()], cmd.to_string())
+    }
+}
+
+async fn run_accept<F: Future<Output = ()>>(
+    host: &HostEnv,
+    cmd: &str,
+    cwd: &Path,
+    run_dir: &Path,
+    cancel: &mut CancelSignal<F>,
+) -> AcceptOutcome {
+    let clock = Instant::now();
+    let mut outcome = AcceptOutcome {
+        command: cmd.to_string(),
+        passed: false,
+        exit_code: None,
+        timed_out: false,
+        duration_ms: 0,
+        output_tail: String::new(),
+    };
+    let (program, args, line) = shell(host, cmd);
+    let log_path = run_dir.join(ACCEPT_LOG);
+    let err_path = run_dir.join(ACCEPT_ERR_LOG);
+    let (Ok(log), Ok(err_log)) = (
+        fs::File::create(&log_path),
+        tokio::fs::File::create(&err_path).await,
+    ) else {
+        outcome.output_tail = "Mandor could not create the log of the accept check".into();
+        return outcome;
+    };
+    let mut log = BufWriter::new(log);
+    let mut tail: VecDeque<String> = VecDeque::new();
+    let on_line = |l: &[u8], _cut: bool| {
+        let _ = log.write_all(l).and_then(|()| log.write_all(b"\n"));
+        if tail.len() == TAIL_LINES {
+            tail.pop_front();
+        }
+        tail.push_back(String::from_utf8_lossy(l).into_owned());
+        false
+    };
+    let spec = ProcSpec {
+        program,
+        args,
+        env: build_check_env(host),
+        cwd: cwd.to_path_buf(),
+        stdin: Vec::new(),
+        keep_stdin_open: false,
+        limits: Limits {
+            total: ACCEPT_TIMEOUT,
+            idle: ACCEPT_TIMEOUT,
+            grace: Duration::from_secs(5),
+            ..Limits::default()
+        },
+        shell_command: Some(line),
+    };
+    let run = mandor_proc::run(spec, on_line, err_log, &mut *cancel).await;
+    let _ = log.flush();
+    drop(log);
+    match run {
+        Err(e) => {
+            outcome.output_tail = format!("cannot start the accept check: {e}");
+        }
+        Ok(o) => {
+            outcome.exit_code = o.code;
+            outcome.timed_out = matches!(o.stop, Stop::TimeoutTotal | Stop::TimeoutIdle);
+            outcome.passed = o.stop == Stop::Exited && o.code == Some(0);
+            let mut text: Vec<String> = tail.into_iter().collect();
+            if let Ok(err) = fs::read_to_string(&err_path) {
+                let lines: Vec<&str> = err.lines().collect();
+                let from = lines.len().saturating_sub(TAIL_LINES);
+                text.extend(lines[from..].iter().map(|s| s.to_string()));
+            }
+            if outcome.timed_out {
+                text.push(format!(
+                    "(stopped after {} minutes)",
+                    ACCEPT_TIMEOUT.as_secs() / 60
+                ));
+            }
+            outcome.output_tail = cut_tail(&text.join("\n"));
+        }
+    }
+    outcome.duration_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+    outcome
+}
+
+fn cut_tail(s: &str) -> String {
+    if s.len() <= TAIL_BYTES {
+        return s.to_string();
+    }
+    let mut start = s.len() - TAIL_BYTES;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &s[start..])
+}
+
+/// Applies (or with `reverse`, undoes) the saved patch while holding the apply lock.
+async fn apply_now(
+    data_dir: &Path,
+    git: &Git,
+    repo_root: &Path,
+    run_dir: &Path,
+    reverse: bool,
+) -> Result<(), String> {
+    let _lock = ApplyLock::take(data_dir).await.map_err(|e| e.message)?;
+    worktree::apply_patch(git, repo_root, &run_dir.join(PATCH_FILE), reverse).await
+}
+
+/// One apply or undo at a time across Mandor processes: a lock file made with
+/// `create_new`, removed when dropped. A lock older than two minutes is left over from a
+/// crash and is taken over.
+struct ApplyLock(PathBuf);
+
+impl ApplyLock {
+    async fn take(data_dir: &Path) -> Result<Self, MandorError> {
+        let dir = data_dir.join("locks");
+        fs::create_dir_all(&dir).map_err(|e| {
+            MandorError::new(
+                ErrorKind::Io,
+                format!("cannot create {}: {e}", dir.display()),
+            )
+        })?;
+        let path = dir.join("apply.lock");
+        for _ in 0..300 {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| SystemTime::now().duration_since(t).ok())
+                        .is_some_and(|age| age > Duration::from_secs(120));
+                    if stale {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => {
+                    return Err(MandorError::new(
+                        ErrorKind::Io,
+                        format!("cannot create {}: {e}", path.display()),
+                    ));
+                }
+            }
+        }
+        Err(MandorError::new(
+            ErrorKind::Io,
+            "another apply or undo is still running; try again in a moment",
+        ))
+    }
+}
+
+impl Drop for ApplyLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn now() -> String {
+    rfc3339_utc(crate::now_unix())
+}
+
+/// What the user can do with a task's changes later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Apply { force: bool },
+    Undo,
+    Discard,
+}
+
+/// Reads `write.json` of a run folder.
+pub(crate) fn load(run_dir: &Path) -> Option<WriteOutcome> {
+    let text = fs::read_to_string(run_dir.join(WRITE_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn save(run_dir: &Path, w: &WriteOutcome) -> Result<(), MandorError> {
+    crate::write_json(&run_dir.join(WRITE_FILE), w)?;
+    // Keep the copy in result.json in step; it is only a convenience.
+    let result_path = run_dir.join("result.json");
+    if let Ok(text) = fs::read_to_string(&result_path)
+        && let Ok(mut r) = serde_json::from_str::<WorkerResult>(&text)
+    {
+        r.write = Some(w.clone());
+        let _ = crate::write_json(&result_path, &r);
+    }
+    Ok(())
+}
+
+/// Applies, undoes or discards the changes of a finished task.
+pub(crate) async fn act(
+    host: &HostEnv,
+    data_dir: &Path,
+    run_dir: &Path,
+    action: Action,
+) -> Result<WriteOutcome, MandorError> {
+    let usage = |m: String| MandorError::new(ErrorKind::Usage, m);
+    let mut w = load(run_dir).ok_or_else(|| {
+        usage("this task has no changes to manage (it did not write, or is still running)".into())
+    })?;
+    let state = w.state;
+    match action {
+        Action::Discard => {
+            if !state.can_apply() {
+                return Err(usage(match state {
+                    ApplyState::Applied => {
+                        "the changes are applied; undo them first, then discard".into()
+                    }
+                    s => format!("nothing to discard (the changes are {})", s.as_str()),
+                }));
+            }
+            w.state = ApplyState::Discarded;
+            w.note = None;
+            w.updated_at = Some(now());
+            save(run_dir, &w)?;
+            return Ok(w);
+        }
+        Action::Apply { force } => {
+            if !state.can_apply() {
+                return Err(usage(format!(
+                    "nothing to apply (the changes are {})",
+                    state.as_str()
+                )));
+            }
+            if w.held == Some(HoldReason::OutOfScope) && !force {
+                return Err(usage(format!(
+                    "some changed files are outside the scope ({}); apply with --force if you want them anyway",
+                    list(
+                        &w.out_of_scope()
+                            .into_iter()
+                            .map(String::from)
+                            .collect::<Vec<_>>()
+                    )
+                )));
+            }
+        }
+        Action::Undo => {
+            if state != ApplyState::Applied {
+                return Err(usage(format!(
+                    "only applied changes can be undone (these are {})",
+                    state.as_str()
+                )));
+            }
+        }
+    }
+    let repo_root = PathBuf::from(&w.repo_root);
+    let git = Git::find(host, &repo_root, data_dir)?;
+    let reverse = action == Action::Undo;
+    match apply_now(data_dir, &git, &repo_root, run_dir, reverse).await {
+        Ok(()) => {
+            w.state = if reverse {
+                ApplyState::Undone
+            } else {
+                ApplyState::Applied
+            };
+            w.note = None;
+            w.updated_at = Some(now());
+            save(run_dir, &w)?;
+            Ok(w)
+        }
+        Err(why) => {
+            let message = if reverse {
+                format!(
+                    "cannot undo: the files changed since the changes were applied ({why}); nothing was changed"
+                )
+            } else {
+                w.state = ApplyState::Conflict;
+                format!(
+                    "cannot apply: your folder changed in the same places ({why}); nothing was overwritten"
+                )
+            };
+            w.note = Some(message.clone());
+            w.updated_at = Some(now());
+            save(run_dir, &w)?;
+            Err(MandorError::new(ErrorKind::Usage, message))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_check_uses_the_task_folder() {
+        let scope = vec!["src".to_string()];
+        assert!(in_scope("", &scope, "src/a.rs"));
+        assert!(!in_scope("", &scope, "Cargo.toml"));
+        assert!(in_scope("app/", &scope, "app/src/a.ts"));
+        assert!(!in_scope("app/", &scope, "src/a.rs"));
+        assert!(in_scope("app/", &[], "app/x"));
+        assert!(!in_scope("app/", &[], "other/x"));
+    }
+
+    #[test]
+    fn tails_are_cut_on_char_boundaries() {
+        let s = "é".repeat(TAIL_BYTES);
+        let t = cut_tail(&s);
+        assert!(t.starts_with('…'));
+        assert!(t.len() <= TAIL_BYTES + 4);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_signal_stays_fired() {
+        let mut s = CancelSignal::new(async {});
+        (&mut s).await;
+        assert!(s.fired());
+        (&mut s).await;
+        let mut never = CancelSignal::new(std::future::pending::<()>());
+        let r = tokio::time::timeout(Duration::from_millis(20), &mut never).await;
+        assert!(r.is_err());
+        assert!(!never.fired());
+    }
+}

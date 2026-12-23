@@ -227,6 +227,14 @@ impl Engine {
             .helpers
             .get(index)
             .ok_or_else(|| "agen tidak ditemukan".to_string())?;
+        if helper.role.writes() {
+            return Err(format!(
+                "Peran {} butuh layar diff, terapkan dan undo di app, yang datang di update app berikutnya. \
+                 Untuk sekarang pakai perintah mandor run --kind {}",
+                helper.role.label(),
+                helper.role.task_kind()
+            ));
+        }
         let mention = team::helper_mentions(team)
             .get(index)
             .cloned()
@@ -249,6 +257,9 @@ impl Engine {
             timeouts: Timeouts::default(),
             origin: Origin::App,
             allow_experimental,
+            scope: vec![],
+            accept: None,
+            apply: mandor_core::ApplyMode::Auto,
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),

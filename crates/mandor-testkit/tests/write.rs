@@ -1,0 +1,509 @@
+//! "Tulis aman" end to end: `mandor run --kind edit|test` with a fake worker that edits
+//! files, in a real git repository, then `mandor apply`, `undo`, `discard` and `diff`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use mandor_adapters::HostEnv;
+use serde_json::{Value, json};
+
+struct Env {
+    bin: tempfile::TempDir,
+    data: tempfile::TempDir,
+    work: tempfile::TempDir,
+    vars: Vec<(String, String)>,
+}
+
+fn fixture(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(path)
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Mandor Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+impl Env {
+    /// A repository with `src/a.txt` ("one") and `README.md` committed, and a fake
+    /// `claude` and `codex` on PATH next to git.
+    fn new() -> Self {
+        let bin = tempfile::tempdir().expect("tempdir");
+        let data = tempfile::tempdir().expect("tempdir");
+        let work = tempfile::tempdir().expect("tempdir");
+        let git_dir = which::which("git")
+            .expect("git on PATH for the tests")
+            .parent()
+            .expect("git folder")
+            .to_path_buf();
+        let path = std::env::join_paths([bin.path().to_path_buf(), git_dir])
+            .expect("PATH")
+            .to_string_lossy()
+            .into_owned();
+        let mut vars = vec![
+            ("PATH".to_string(), path),
+            (
+                "MANDOR_DATA_DIR".to_string(),
+                data.path().to_string_lossy().into_owned(),
+            ),
+            ("ANTHROPIC_API_KEY".to_string(), "sk-ant-test".to_string()),
+            ("CODEX_API_KEY".to_string(), "sk-codex-test".to_string()),
+        ];
+        let process = HostEnv::from_process();
+        for name in [
+            "SystemRoot",
+            "ComSpec",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "HOME",
+        ] {
+            if let Some(v) = process.get(name) {
+                vars.push((name.to_string(), v.to_string()));
+            }
+        }
+        let w = work.path();
+        git(w, &["init", "-q"]);
+        // Keep line endings as written, so the checks below are the same on Windows, where
+        // git often converts them.
+        git(w, &["config", "core.autocrlf", "false"]);
+        std::fs::create_dir_all(w.join("src")).expect("mkdir");
+        std::fs::write(w.join("src").join("a.txt"), "one\n").expect("write");
+        std::fs::write(w.join("README.md"), "# readme\n").expect("write");
+        git(w, &["add", "-A"]);
+        git(w, &["commit", "-q", "-m", "first"]);
+        Self {
+            bin,
+            data,
+            work,
+            vars,
+        }
+    }
+
+    /// Installs the fake CLI `name` with extra config (for example `write_files`).
+    fn install(&self, name: &str, extra: Value) {
+        let src = PathBuf::from(env!("CARGO_BIN_EXE_fakecli"));
+        let dst = self
+            .bin
+            .path()
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(&src, &dst).expect("copy fakecli");
+        let mut config = json!({
+            "fixture": fixture(&format!("{name}/read_only_ok.jsonl")).to_string_lossy(),
+            "exit_code": 0,
+            "hang": false,
+        });
+        if let (Some(c), Some(e)) = (config.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                c.insert(k.clone(), v.clone());
+            }
+        }
+        std::fs::write(
+            self.bin.path().join(format!("{name}.fake.json")),
+            config.to_string(),
+        )
+        .expect("write config");
+    }
+
+    fn record(&self, name: &str) -> Value {
+        let text = std::fs::read_to_string(self.bin.path().join(format!("{name}.record.json")))
+            .expect("the fake CLI did not run");
+        serde_json::from_str(&text).expect("record json")
+    }
+
+    fn cmd(&self, argv: &[&str]) -> Run {
+        let mut args: Vec<std::ffi::OsString> = vec!["mandor".into()];
+        args.extend(argv.iter().map(Into::into));
+        let mut input: &[u8] = &[];
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = mandor_cli::main_with(
+            args,
+            HostEnv::from_pairs(self.vars.clone()),
+            &mut input,
+            &mut out,
+            &mut err,
+        );
+        Run {
+            code,
+            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stderr: String::from_utf8_lossy(&err).into_owned(),
+        }
+    }
+
+    /// `mandor run --json -C <work> ...`; returns the run and the parsed result.
+    fn run(&self, extra: &[&str]) -> (Run, Value) {
+        let work = self.work.path().to_string_lossy().into_owned();
+        let mut argv = vec!["run", "--json", "-C", work.as_str()];
+        argv.extend_from_slice(extra);
+        let r = self.cmd(&argv);
+        let v: Value = serde_json::from_str(&r.stdout).unwrap_or_else(|e| panic!("{e}: {r:?}"));
+        (r, v)
+    }
+
+    fn read(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.work.path().join(rel)).ok()
+    }
+
+    fn worktrees_left(&self) -> usize {
+        std::fs::read_dir(self.data.path().join("wt"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    }
+
+    /// `git worktree list` of the user's repository, which must show only the repo.
+    fn git_worktrees(&self) -> usize {
+        git(self.work.path(), &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count()
+    }
+}
+
+#[derive(Debug)]
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn id(v: &Value) -> String {
+    v["task_id"].as_str().expect("task_id").to_string()
+}
+
+/// The accept command that exits with `code`, through the test worker.
+fn accept_exit(code: i32) -> String {
+    format!("\"{}\" exit {code}", env!("CARGO_BIN_EXE_testworker"))
+}
+
+#[test]
+fn an_edit_is_applied_and_undone() {
+    let env = Env::new();
+    env.install(
+        "claude",
+        json!({ "write_files": { "src/a.txt": "two\n", "src/new.txt": "new\n" } }),
+    );
+    let (r, v) = env.run(&[
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--scope",
+        "src",
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["state"], "applied", "{v}");
+    assert_eq!(v["write"]["files"].as_array().expect("files").len(), 2);
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("two\n"));
+    assert_eq!(env.read("src/new.txt").as_deref(), Some("new\n"));
+
+    // The worker ran in a worktree in the data folder, not in the user's folder.
+    let rec = env.record("claude");
+    let cwd = rec["cwd"].as_str().expect("cwd");
+    assert!(!Path::new(cwd).starts_with(env.work.path()), "{cwd}");
+    let args: Vec<&str> = rec["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--permission-mode", "acceptEdits"])
+    );
+    // The worktree is gone and git no longer lists it; nothing is staged in the repo.
+    assert_eq!(env.worktrees_left(), 0);
+    assert_eq!(env.git_worktrees(), 1);
+    assert_eq!(
+        git(env.work.path(), &["diff", "--cached", "--name-only"]),
+        ""
+    );
+
+    let task = id(&v);
+    let d = env.cmd(&["diff", &task]);
+    assert_eq!(d.code, 0, "{d:?}");
+    assert!(d.stdout.contains("+two"), "{}", d.stdout);
+
+    let u = env.cmd(&["undo", &task]);
+    assert_eq!(u.code, 0, "{u:?}");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("one\n"));
+    assert_eq!(env.read("src/new.txt"), None);
+    let again = env.cmd(&["undo", &task]);
+    assert_eq!(again.code, 2, "{again:?}");
+
+    // Applied again after the undo, from the saved patch.
+    let a = env.cmd(&["apply", &task]);
+    assert_eq!(a.code, 0, "{a:?}");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("two\n"));
+    let res = env.cmd(&["result", &task, "--json"]);
+    let res: Value = serde_json::from_str(&res.stdout).expect("result json");
+    assert_eq!(res["write"]["state"], "applied");
+}
+
+#[test]
+fn changes_outside_the_scope_are_held() {
+    let env = Env::new();
+    env.install(
+        "claude",
+        json!({ "write_files": { "src/a.txt": "two\n", "README.md": "# hacked\n" } }),
+    );
+    let (r, v) = env.run(&[
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--scope",
+        "src",
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(v["error"]["kind"], "out_of_scope", "{v}");
+    assert_eq!(v["write"]["state"], "pending");
+    assert_eq!(v["write"]["held"], "out_of_scope");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("one\n"));
+    assert_eq!(env.read("README.md").as_deref(), Some("# readme\n"));
+    assert!(r.stderr.contains("OUTSIDE THE SCOPE"), "{}", r.stderr);
+
+    let task = id(&v);
+    let a = env.cmd(&["apply", &task]);
+    assert_eq!(a.code, 2, "{a:?}");
+    assert!(a.stderr.contains("--force"), "{}", a.stderr);
+    let a = env.cmd(&["apply", "--force", &task]);
+    assert_eq!(a.code, 0, "{a:?}");
+    assert_eq!(env.read("README.md").as_deref(), Some("# hacked\n"));
+}
+
+#[test]
+fn a_failed_accept_check_holds_the_changes_and_a_passing_one_applies() {
+    let env = Env::new();
+    env.install("claude", json!({ "write_files": { "src/a.txt": "two\n" } }));
+    let failing = accept_exit(3);
+    let (r, v) = env.run(&[
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--accept",
+        &failing,
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(v["error"]["kind"], "accept_failed", "{v}");
+    assert_eq!(v["write"]["accept"]["passed"], false);
+    assert_eq!(v["write"]["accept"]["exit_code"], 3);
+    assert_eq!(v["write"]["held"], "accept_failed");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("one\n"));
+
+    let passing = accept_exit(0);
+    let (r, v) = env.run(&[
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--accept",
+        &passing,
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["accept"]["passed"], true, "{v}");
+    assert_eq!(v["write"]["state"], "applied");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("two\n"));
+}
+
+#[test]
+fn the_accept_check_gets_no_keys() {
+    let env = Env::new();
+    env.install("claude", json!({ "write_files": { "src/a.txt": "two\n" } }));
+    let cmd = format!("\"{}\" env", env!("CARGO_BIN_EXE_testworker"));
+    let (r, v) = env.run(&["--cli", "claude", "--kind", "edit", "--accept", &cmd, "x"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let tail = v["write"]["accept"]["output_tail"].as_str().expect("tail");
+    assert!(tail.contains("MANDOR_DEPTH"), "{tail}");
+    assert!(tail.contains("PATH"), "{tail}");
+    assert!(!tail.contains("ANTHROPIC_API_KEY"), "{tail}");
+    assert!(!tail.contains("CODEX_API_KEY"), "{tail}");
+}
+
+#[test]
+fn manual_mode_waits_and_discard_throws_away() {
+    let env = Env::new();
+    env.install("codex", json!({ "write_files": { "src/a.txt": "two\n" } }));
+    let (r, v) = env.run(&[
+        "--cli",
+        "codex",
+        "--kind",
+        "edit",
+        "--apply",
+        "manual",
+        "Ubah a.txt",
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["state"], "pending", "{v}");
+    assert_eq!(v["write"]["held"], "manual_mode");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("one\n"));
+    let args: Vec<String> = env.record("codex")["args"]
+        .as_array()
+        .expect("args")
+        .iter()
+        .filter_map(|a| a.as_str().map(String::from))
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--sandbox", "workspace-write"])
+    );
+
+    let task = id(&v);
+    let d = env.cmd(&["discard", &task]);
+    assert_eq!(d.code, 0, "{d:?}");
+    let a = env.cmd(&["apply", &task]);
+    assert_eq!(a.code, 2, "{a:?}");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("one\n"));
+}
+
+#[test]
+fn a_test_task_never_applies_by_itself() {
+    let env = Env::new();
+    env.install(
+        "claude",
+        json!({ "write_files": { "src/a_test.txt": "test\n" } }),
+    );
+    let (r, v) = env.run(&["--cli", "claude", "--kind", "test", "Jalankan tes"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["state"], "pending", "{v}");
+    assert_eq!(v["write"]["held"], "test_task");
+    assert_eq!(env.read("src/a_test.txt"), None);
+}
+
+#[test]
+fn a_conflict_overwrites_nothing() {
+    let env = Env::new();
+    // The "user" edits the same file while the worker runs.
+    let user_file = env.work.path().join("src").join("a.txt");
+    env.install(
+        "claude",
+        json!({
+            "write_files": { "src/a.txt": "worker\n" },
+            "write_file": user_file.to_string_lossy(),
+        }),
+    );
+    let (r, v) = env.run(&["--cli", "claude", "--kind", "edit", "Ubah a.txt"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["state"], "conflict", "{v}");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("changed\n"));
+    assert!(
+        v["warnings"].as_array().expect("warnings").iter().any(|w| w
+            .as_str()
+            .is_some_and(|w| w.contains("nothing was overwritten"))),
+        "{v}"
+    );
+}
+
+#[test]
+fn uncommitted_work_is_the_base_and_stays() {
+    let env = Env::new();
+    std::fs::write(env.work.path().join("src").join("a.txt"), "dirty\n").expect("write");
+    env.install("claude", json!({ "write_files": { "src/b.txt": "bee\n" } }));
+    let (r, v) = env.run(&["--cli", "claude", "--kind", "edit", "Tambah b.txt"]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(v["write"]["state"], "applied", "{v}");
+    // Only b.txt is in the patch, because the worktree started from the dirty a.txt.
+    let files = v["write"]["files"].as_array().expect("files");
+    assert_eq!(files.len(), 1, "{v}");
+    assert_eq!(files[0]["path"], "src/b.txt");
+    assert_eq!(env.read("src/a.txt").as_deref(), Some("dirty\n"));
+    assert_eq!(env.read("src/b.txt").as_deref(), Some("bee\n"));
+    // The stash list is untouched.
+    assert_eq!(git(env.work.path(), &["stash", "list"]), "");
+}
+
+#[test]
+fn a_subfolder_task_scopes_relative_to_it() {
+    let env = Env::new();
+    env.install(
+        "claude",
+        json!({ "write_files": { "a.txt": "two\n", "x/y.txt": "y\n" } }),
+    );
+    let sub = env.work.path().join("src").to_string_lossy().into_owned();
+    let r = env.cmd(&[
+        "run",
+        "--json",
+        "-C",
+        &sub,
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--scope",
+        "a.txt",
+        "Ubah a.txt",
+    ]);
+    let v: Value = serde_json::from_str(&r.stdout).expect("json");
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(v["write"]["prefix"], "src/");
+    let files = v["write"]["files"].as_array().expect("files");
+    let by_path = |p: &str| files.iter().find(|f| f["path"] == p).expect(p).clone();
+    assert_eq!(by_path("src/a.txt")["in_scope"], true);
+    assert_eq!(by_path("src/x/y.txt")["in_scope"], false);
+}
+
+#[test]
+fn writing_needs_a_repository_and_a_known_cli() {
+    let env = Env::new();
+    env.install("claude", json!({}));
+    let plain = tempfile::tempdir().expect("tempdir");
+    let p = plain.path().to_string_lossy().into_owned();
+    let r = env.cmd(&[
+        "run", "--json", "-C", &p, "--cli", "claude", "--kind", "edit", "x",
+    ]);
+    assert_eq!(r.code, 2, "{r:?}");
+    assert!(r.stdout.contains("git"), "{}", r.stdout);
+
+    let r = env.cmd(&[
+        "run", "--json", "-C", &p, "--cli", "claude", "--kind", "review", "--scope", "src", "x",
+    ]);
+    assert_eq!(r.code, 2, "{r:?}");
+    assert!(r.stdout.contains("scope"), "{}", r.stdout);
+
+    let w = env.work.path().to_string_lossy().into_owned();
+    let r = env.cmd(&[
+        "run",
+        "--json",
+        "-C",
+        &w,
+        "--cli",
+        "opencode",
+        "--experimental",
+        "--model",
+        "anthropic/x",
+        "--kind",
+        "edit",
+        "x",
+    ]);
+    assert_ne!(r.code, 0, "{r:?}");
+    assert_eq!(env.worktrees_left(), 0);
+    assert_eq!(env.git_worktrees(), 1);
+}

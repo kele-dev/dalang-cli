@@ -635,6 +635,7 @@ mod tests {
             started_at: "2026-12-21T10:00:01Z".into(),
             finished_at: "2026-12-21T10:01:00Z".into(),
             duration_ms: 59_000,
+            write: None,
         }
     }
 

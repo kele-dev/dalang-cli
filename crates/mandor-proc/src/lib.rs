@@ -61,6 +61,10 @@ pub struct ProcSpec {
     /// For workers that end their session when stdin closes (omp in RPC mode).
     pub keep_stdin_open: bool,
     pub limits: Limits,
+    /// One last argument for a shell command (`sh -c CMD`, `cmd.exe /C CMD`). On Windows it
+    /// is appended to the command line as it is, because `cmd.exe` does not follow the
+    /// usual quoting rules; on Unix it is one more argument. Never used for workers.
+    pub shell_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,8 +280,18 @@ async fn spawn_retrying(spec: &ProcSpec) -> io::Result<Box<dyn ChildWrapper>> {
 
 fn spawn(spec: &ProcSpec) -> io::Result<Box<dyn ChildWrapper>> {
     let mut cmd = tokio::process::Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .env_clear()
+    cmd.args(&spec.args);
+    if let Some(line) = &spec.shell_command {
+        #[cfg(windows)]
+        {
+            cmd.raw_arg(line);
+        }
+        #[cfg(not(windows))]
+        {
+            cmd.arg(line);
+        }
+    }
+    cmd.env_clear()
         .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(&spec.cwd)
         .stdin(Stdio::piped())
