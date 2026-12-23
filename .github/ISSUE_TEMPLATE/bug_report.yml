@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in Mandor (the app or the mandor command) does not work as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please never paste API keys, tokens or the contents of any
+        login file here; Mandor never needs them to debug a problem.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      options:
+        - Desktop app (Windows)
+        - mandor command
+        - mandor mcp (MCP server)
+        - Installer or release
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Mandor version
+      description: Shown in the app under Pengaturan, or by `mandor --version`
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 23H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: worker
+    attributes:
+      label: Worker CLI involved
+      multiple: true
+      options:
+        - Claude Code
+        - Codex
+        - Antigravity (agy)
+        - OpenCode
+        - omp
+        - None
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error text or logs
+      description: The task's error line, or `stderr.log` from its run folder. Remove anything private first.
+      render: text

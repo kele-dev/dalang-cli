@@ -1,0 +1,22 @@
+name: Feature request
+description: An idea for Mandor
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The task or problem, in your own words
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How Mandor could help
+  - type: checkboxes
+    id: tos
+    attributes:
+      label: Provider terms
+      description: Mandor never uses a subscription login in a way the provider's terms do not allow.
+      options:
+        - label: This idea does not need Mandor to read, reuse or automate a subscription login
