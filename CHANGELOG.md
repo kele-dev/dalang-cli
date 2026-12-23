@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- Update notices in the desktop app. Mandor checks the latest GitHub Release when it starts
+  and every six hours; when a newer version is out it shows **Mandor x.y.z tersedia** with
+  **Update sekarang** (download, check the signature, install with a progress bar, open
+  Mandor again) and **Nanti** (hide it until Mandor starts again). **Pengaturan > Update**
+  checks on demand. Updating waits while tasks run. Shortcuts, Tim and settings stay.
+- The App release workflow signs the setup program and uploads its `.sig` file and
+  `latest.json` when the `TAURI_SIGNING_PRIVATE_KEY` secret is set; without it the release
+  goes out as before, with a warning. The app trusts the updater key with ID
+  `604F8874BCA28B89`.
+
 ## 0.2.1 - 2026-12-23
 
 Unduh app Windows: **`mandor-dev_0.2.1_x64-setup.exe`** (di bagian **Assets** di bawah).
