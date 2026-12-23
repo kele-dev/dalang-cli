@@ -39,6 +39,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 pub enum Origin {
     Run,
     Mcp,
+    /// The desktop app's window.
+    App,
 }
 
 impl Origin {
@@ -46,6 +48,7 @@ impl Origin {
         match self {
             Origin::Run => "run",
             Origin::Mcp => "mcp",
+            Origin::App => "app",
         }
     }
 }

@@ -12,6 +12,7 @@ pub mod policy;
 pub mod prompt;
 pub mod result;
 pub mod spec;
+pub mod team;
 
 pub use date::Ymd;
 pub use error::{ErrorKind, MandorError};

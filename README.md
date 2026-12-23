@@ -239,9 +239,10 @@ still works. A task whose owner process died is marked `orphaned` the next time 
 
 With `--json`, `result.json` is printed even on failure (except flag errors from the parser).
 
-## Desktop app (coming in v0.2)
+## Desktop app
 
-The full design lives in the project's architecture document. In short:
+The desktop app, **Mandor** (`mandor-dev.exe`), is being built for v0.2. CI builds its
+Windows setup program on every pull request (see Testing). The design in short:
 
 - **Tauri 2** with a **Svelte 5 + TypeScript** interface in WebView2. The Rust crates in
   this workspace (`mandor-runner`, `mandor-proc`, `mandor-adapters`, `mandor-store`) are its
@@ -249,20 +250,46 @@ The full design lives in the project's architecture document. In short:
 - **Windows first.** A per-user NSIS setup program that needs no admin rights. The first
   builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
   comes later.
-- **A window in the style of a terminal coding agent:** one conversation, a prompt box at
-  the bottom, `/` commands, `@` mentions, folded tool steps, a worker panel and a status
-  line. Names, logo and colors are Mandor's own.
-- **Teams (Tim).** You pick one main agent and up to three helper agents, each with a CLI,
-  login mode, model and role (researcher, reviewer, tester, coder), per project folder.
-  The ToS table is checked when you build the team, not halfway through a task.
-- **A real Claude Code panel.** When your main agent is Claude Code on your own
-  subscription, the app shows the real Claude Code in an embedded terminal and you type in
-  it yourself. Mandor never types into it, never presses Enter for you, never reads its
+- **A real Claude Code panel (v0.4).** When your main agent is Claude Code on your own
+  subscription, the app will show the real Claude Code in an embedded terminal and you type
+  in it yourself. Mandor never types into it, never presses Enter for you, never reads its
   screen for results and never offers a "sign in with Claude" button.
-- **API keys** go in Windows Credential Manager (environment variables still work).
-- **The `mandor` command and `mandor mcp` stay.** On Windows, `mandor mcp` forwards tool
-  calls to the running app over a local named pipe; without the app (macOS, Linux) it runs
-  tasks itself, as it does today.
+- **The `mandor` command and `mandor mcp` stay.** From v0.4, `mandor mcp` forwards tool
+  calls to the running app over a local named pipe on Windows; without the app (macOS,
+  Linux) it runs tasks itself, as it does today.
+
+### What the app does in v0.2
+
+- **First run.** Mandor lists the five worker CLIs it finds on PATH with their versions, and
+  marks every CLI and login mode as allowed or refused by the ToS table. For API key mode it
+  only checks that a key is set; for Codex and Claude Code it only checks that the CLI's own
+  login file exists. It never opens a credential.
+- **Tim (team).** One main agent (Claude Code or Codex) and up to three helper agents, each
+  with a CLI, login mode, model and role. Roles in v0.2 are read-only: Peneliti (research)
+  and Reviewer (review); Penguji (tester) and Penulis kode (coder) come with safe writes in
+  v0.3. Ready-made templates help. The ToS table is checked while you put the Tim together,
+  and a Tim that breaks a rule cannot be saved:
+  - a Claude subscription only as the main agent, which you use yourself in the real Claude
+    Code (v0.4); never as a helper Mandor starts (use an API key, or Claude Code's own
+    subagents);
+  - one Codex subscription per Tim, main agent included;
+  - OpenCode and omp with an API key only; Antigravity with its own login only (opt-in);
+  - no subscription mode when the table is older than 90 days or `CI` is set.
+- **Project folders.** Each folder remembers the Tim it used last. Tim and folders are kept
+  in `app.json` in Mandor's data folder, never in the repository.
+- **The conversation.** One conversation per folder, in the style of a terminal coding
+  agent: write `@reviewer review the auth changes` and the task goes to that helper. Enter
+  sends, Shift+Enter adds a line, `@` and `/` complete, Up and Ctrl+R search the history,
+  Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
+  step, Ctrl+T hides the worker panel. A message for a busy agent waits in its queue.
+  Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/tim`,
+  `/config`, `/clear`. The main agent joins the conversation in v0.4.
+- **API keys** can be stored in Windows Credential Manager (service `dev.kele.mandor`, one
+  entry per variable). A variable already set in the environment wins. The window never
+  shows a stored key.
+- **Tray.** Closing the window hides it to the tray while tasks run, so workers are not
+  killed; otherwise the app quits unless "keep in tray" is on. The tray menu shows how many
+  tasks run, pauses the queue, and asks before quitting with tasks running.
 
 ## Roadmap
 

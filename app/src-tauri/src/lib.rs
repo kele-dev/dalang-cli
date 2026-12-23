@@ -1,14 +1,75 @@
 //! Mandor, the desktop app of Mandor Dev.
 //!
-//! The app is the engine that always runs: the window and (from v0.4) the `mandor` CLI
-//! hand tasks to it, and it runs the workers with the same crates as the CLI
-//! (`mandor-runner`, `mandor-adapters`, `mandor-core`). This crate holds only the window,
-//! the tray and the commands the window calls.
+//! The app is the engine that always runs: the window (and, from v0.4, the `mandor`
+//! CLI) hands tasks to it, and it runs the workers with the same crates as the CLI
+//! (`mandor-runner`, `mandor-adapters`, `mandor-core`). This crate holds the window's
+//! commands, the task engine, the app's settings and Tim (`app.json`), API keys in
+//! Credential Manager, and the tray.
 
 mod commands;
+mod config;
+mod detect;
+mod engine;
+mod keys;
 mod tray;
 
-use tauri::Manager;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use tauri::{Emitter, Manager, WindowEvent};
+
+use config::AppConfig;
+use engine::Engine;
+
+/// Shared state of the app.
+#[derive(Debug)]
+pub(crate) struct AppState {
+    pub engine: Arc<Engine>,
+    config: Mutex<AppConfig>,
+    data_dir: Option<PathBuf>,
+    /// Why `app.json` could not be read, if it could not.
+    pub config_warning: Option<String>,
+}
+
+impl AppState {
+    fn new() -> Self {
+        let probe = mandor_runner::Runner::new(mandor_adapters::HostEnv::from_process());
+        let data_dir = probe.data_dir().map(PathBuf::from);
+        let (config, config_warning) = match &data_dir {
+            Some(d) => AppConfig::load(d),
+            None => (
+                AppConfig::default(),
+                Some("Folder data Mandor tidak ditemukan; atur MANDOR_DATA_DIR".to_string()),
+            ),
+        };
+        Self {
+            engine: Arc::new(Engine::new(&config.settings)),
+            config: Mutex::new(config),
+            data_dir,
+            config_warning,
+        }
+    }
+
+    pub fn config(&self) -> MutexGuard<'_, AppConfig> {
+        self.config.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn config_mut(&self) -> MutexGuard<'_, AppConfig> {
+        self.config()
+    }
+
+    pub fn save(&self, c: &AppConfig) -> Result<(), String> {
+        let dir = self
+            .data_dir
+            .as_ref()
+            .ok_or("Folder data Mandor tidak ditemukan; atur MANDOR_DATA_DIR")?;
+        c.save(dir)
+    }
+}
+
+/// Event that asks the window to confirm quitting while tasks run.
+pub(crate) const EVENT_CONFIRM_QUIT: &str = "mandor://confirm-quit";
 
 /// Starts the app. Called from `main.rs`.
 pub fn run() {
@@ -17,13 +78,48 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::new())
         .setup(|app| {
             tray::create(app.handle())?;
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // Closing the window hides it to the tray while tasks run (closing must not
+            // kill workers) or when "tetap di tray" is on; otherwise the app quits.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let keep = state.config().settings.keep_in_tray;
+                if keep || state.engine.active() > 0 {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::workers_report,
+            commands::detect,
+            commands::save_settings,
+            commands::list_teams,
+            commands::check_team,
+            commands::save_team,
+            commands::delete_team,
+            commands::list_projects,
+            commands::open_project,
+            commands::set_project_team,
+            commands::forget_project,
+            commands::start_task,
+            commands::cancel_task,
+            commands::live_tasks,
+            commands::counts,
+            commands::set_paused,
+            commands::task_snapshots,
+            commands::quit_app,
+            commands::key_statuses,
+            commands::save_key,
+            commands::delete_key,
+            commands::experimental_clis,
         ])
         .build(tauri::generate_context!());
 
@@ -43,4 +139,28 @@ pub(crate) fn show_main_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// Quit from the tray: with tasks running, the window asks first.
+pub(crate) fn request_quit(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    if state.engine.active() == 0 {
+        app.exit(0);
+        return;
+    }
+    show_main_window(app);
+    let _ = app.emit(EVENT_CONFIRM_QUIT, state.engine.counts());
+}
+
+/// Cancels every task, waits a little for the process trees to stop and their results
+/// to be written, then quits.
+pub(crate) async fn quit_after_cancel(app: &tauri::AppHandle, engine: &Engine) {
+    engine.cancel_all();
+    for _ in 0..100 {
+        if engine.active() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    app.exit(0);
 }

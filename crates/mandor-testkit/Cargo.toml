@@ -34,6 +34,7 @@ mandor-cli.workspace = true
 mandor-core.workspace = true
 mandor-mcp.workspace = true
 mandor-runner.workspace = true
+mandor-store.workspace = true
 rmcp = { workspace = true, features = ["client", "server", "transport-async-rw"] }
 mandor-proc.workspace = true
 fd-lock.workspace = true

@@ -21,10 +21,21 @@ tauri-build = { version = "2", features = [] }
 mandor-core.workspace = true
 mandor-adapters.workspace = true
 mandor-runner.workspace = true
+mandor-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tokio = { workspace = true, features = ["sync", "time", "macros", "process"] }
+
+# API keys live in Windows Credential Manager. Other systems read keys from the
+# environment only (the app is Windows-first).
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

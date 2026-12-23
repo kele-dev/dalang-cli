@@ -121,12 +121,25 @@ pub struct PolicyDecision {
     pub max_concurrent: Option<u32>,
 }
 
-/// Decides whether `cli` may run with the requested login mode.
-pub fn check(
+/// Why the ToS table refuses a CLI and login mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyReason {
+    /// The CLI has no documented API key login (Antigravity).
+    NoApiKeyLogin,
+    /// Subscription login may never be used when Mandor starts this CLI.
+    SubscriptionDenied,
+    /// The table is older than [`POLICY_MAX_AGE_DAYS`]; subscription is off until an update.
+    TableTooOld { age_days: i64 },
+    /// Subscription login is for personal, local use and is off when CI is set.
+    InCi,
+}
+
+/// The rule behind a refusal, or the decision when the mode is allowed.
+pub fn decide(
     cli: CliId,
     requested: AuthMode,
     ctx: PolicyCtx,
-) -> Result<PolicyDecision, MandorError> {
+) -> Result<PolicyDecision, DenyReason> {
     let row = policy_for(cli);
     match requested {
         AuthMode::ApiKey => {
@@ -136,38 +149,20 @@ pub fn check(
                     max_concurrent: None,
                 })
             } else {
-                Err(denied(
-                    cli,
-                    "has no documented API key login; it runs only with its own login, which is opt-in (auth subscription)",
-                ))
+                Err(DenyReason::NoApiKeyLogin)
             }
         }
         AuthMode::Subscription => {
             let max_concurrent = match row.subscription {
-                SubscriptionRule::Denied => {
-                    return Err(denied(
-                        cli,
-                        "subscription login is not allowed when Mandor starts this CLI; use an API key",
-                    ));
-                }
+                SubscriptionRule::Denied => return Err(DenyReason::SubscriptionDenied),
                 SubscriptionRule::OptIn { max_concurrent } => max_concurrent,
             };
-            let age = row.checked_on.days_until(ctx.today);
-            if age > POLICY_MAX_AGE_DAYS {
-                return Err(denied(
-                    cli,
-                    &format!(
-                        "the ToS table was checked on {} ({age} days ago, limit {POLICY_MAX_AGE_DAYS}); \
-                         update Mandor to use subscription login again",
-                        row.checked_on
-                    ),
-                ));
+            let age_days = row.checked_on.days_until(ctx.today);
+            if age_days > POLICY_MAX_AGE_DAYS {
+                return Err(DenyReason::TableTooOld { age_days });
             }
             if ctx.in_ci {
-                return Err(denied(
-                    cli,
-                    "subscription login is for personal, local use and is off when CI is set",
-                ));
+                return Err(DenyReason::InCi);
             }
             Ok(PolicyDecision {
                 mode: AuthMode::Subscription,
@@ -175,6 +170,27 @@ pub fn check(
             })
         }
     }
+}
+
+/// Decides whether `cli` may run with the requested login mode.
+pub fn check(
+    cli: CliId,
+    requested: AuthMode,
+    ctx: PolicyCtx,
+) -> Result<PolicyDecision, MandorError> {
+    decide(cli, requested, ctx).map_err(|reason| {
+        let why = match reason {
+            DenyReason::NoApiKeyLogin => "has no documented API key login; it runs only with its own login, which is opt-in (auth subscription)".to_string(),
+            DenyReason::SubscriptionDenied => "subscription login is not allowed when Mandor starts this CLI; use an API key".to_string(),
+            DenyReason::TableTooOld { age_days } => format!(
+                "the ToS table was checked on {} ({age_days} days ago, limit {POLICY_MAX_AGE_DAYS}); \
+                 update Mandor to use subscription login again",
+                policy_for(cli).checked_on
+            ),
+            DenyReason::InCi => "subscription login is for personal, local use and is off when CI is set".to_string(),
+        };
+        denied(cli, &why)
+    })
 }
 
 fn denied(cli: CliId, why: &str) -> MandorError {

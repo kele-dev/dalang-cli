@@ -1,0 +1,397 @@
+//! The task engine of the app: it starts read-only tasks on a Tim's helper agents,
+//! streams their events to the window, queues messages for a busy agent, and cancels.
+//!
+//! Each helper agent runs one task at a time; a message sent while it is busy waits in
+//! its queue. The tray can pause the queue. The ToS checks happen twice: the Tim is
+//! checked before a task is queued, and the runner checks the policy again when the
+//! worker starts.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use mandor_adapters::HostEnv;
+use mandor_core::policy::PolicyCtx;
+use mandor_core::team::{self, Target, Team};
+use mandor_core::{AgentEvent, Timeouts, WorkerResult, Ymd};
+use mandor_runner::{Runner, TaskRequest};
+use mandor_store::Origin;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::watch;
+
+use crate::config::Settings;
+
+/// Event names the window listens to.
+pub(crate) const EVENT_TASK: &str = "mandor://task";
+pub(crate) const EVENT_STEP: &str = "mandor://step";
+pub(crate) const EVENT_COUNTS: &str = "mandor://counts";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Phase {
+    Queued,
+    Running,
+    Done,
+}
+
+/// What the window knows about a task.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct TaskInfo {
+    pub task_id: String,
+    pub project: String,
+    pub team_id: String,
+    /// `@` name of the agent, for example `reviewer`.
+    pub agent: String,
+    pub cli: String,
+    pub cli_name: &'static str,
+    pub auth: String,
+    pub model: Option<String>,
+    pub kind: String,
+    pub goal: String,
+    pub phase: Phase,
+    pub result: Option<WorkerResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct StepEvent<'a> {
+    task_id: &'a str,
+    event: &'a AgentEvent,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub(crate) struct Counts {
+    pub running: usize,
+    pub queued: usize,
+    pub paused: bool,
+}
+
+#[derive(Debug)]
+struct Live {
+    info: TaskInfo,
+    cancel: watch::Sender<bool>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Engine {
+    runner: RwLock<Arc<Runner>>,
+    live: Mutex<HashMap<String, Live>>,
+    /// One lock per agent (`team_id/index`): an agent runs one task at a time.
+    agents: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    paused: watch::Sender<bool>,
+}
+
+impl Engine {
+    pub fn new(settings: &Settings) -> Self {
+        let (paused, _) = watch::channel(false);
+        Self {
+            runner: RwLock::new(Arc::new(Runner::new(host_env(settings)))),
+            live: Mutex::new(HashMap::new()),
+            agents: Mutex::new(HashMap::new()),
+            paused,
+        }
+    }
+
+    pub fn runner(&self) -> Arc<Runner> {
+        self.runner
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_else(|e| e.into_inner().clone())
+    }
+
+    /// Builds a new runner after the keys or settings changed. Running tasks keep the
+    /// runner they started with.
+    pub fn reload(&self, settings: &Settings) {
+        let fresh = Arc::new(Runner::new(host_env(settings)));
+        match self.runner.write() {
+            Ok(mut r) => *r = fresh,
+            Err(e) => *e.into_inner() = fresh,
+        }
+    }
+
+    pub fn counts(&self) -> Counts {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        Counts {
+            running: live
+                .values()
+                .filter(|l| l.info.phase == Phase::Running)
+                .count(),
+            queued: live
+                .values()
+                .filter(|l| l.info.phase == Phase::Queued)
+                .count(),
+            paused: *self.paused.borrow(),
+        }
+    }
+
+    pub fn active(&self) -> usize {
+        let c = self.counts();
+        c.running + c.queued
+    }
+
+    pub fn live_tasks(&self) -> Vec<TaskInfo> {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v: Vec<TaskInfo> = live.values().map(|l| l.info.clone()).collect();
+        v.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+        v
+    }
+
+    pub fn set_paused(&self, app: &AppHandle, paused: bool) {
+        self.paused.send_replace(paused);
+        self.publish_counts(app);
+    }
+
+    pub fn cancel(&self, task_id: &str) -> bool {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        match live.get(task_id) {
+            Some(l) => {
+                l.cancel.send_replace(true);
+                true
+            }
+            None => self.runner().request_cancel(task_id),
+        }
+    }
+
+    pub fn cancel_all(&self) {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        for l in live.values() {
+            l.cancel.send_replace(true);
+        }
+    }
+
+    fn publish_counts(&self, app: &AppHandle) {
+        let counts = self.counts();
+        let _ = app.emit(EVENT_COUNTS, counts);
+        crate::tray::show_counts(app, counts);
+    }
+
+    fn agent_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut agents = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+        agents
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn update(&self, task_id: &str, f: impl FnOnce(&mut TaskInfo)) -> Option<TaskInfo> {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let l = live.get_mut(task_id)?;
+        f(&mut l.info);
+        Some(l.info.clone())
+    }
+
+    /// Queues `goal` for the agent `mention` of `team` in `project`, and returns the task
+    /// at once. The task runs when the agent is free and the queue is not paused.
+    pub fn submit(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        project: PathBuf,
+        team: &Team,
+        mention: &str,
+        goal: String,
+        allow_experimental: bool,
+    ) -> Result<TaskInfo, String> {
+        let goal = goal.trim().to_string();
+        if goal.is_empty() {
+            return Err("Tulis tugasnya setelah nama agen".into());
+        }
+        let issues = team::check_team(team, policy_ctx(&self.runner()));
+        if !team::is_valid(&issues) {
+            return Err(format!(
+                "Tim {} belum lolos pemeriksaan ToS; buka Tim untuk memperbaikinya",
+                team.name
+            ));
+        }
+        let index = match team::resolve_mention(team, mention) {
+            Some(Target::Helper(i)) => i,
+            Some(Target::Main) => {
+                return Err(
+                    "Agen utama dipakai di layar kerja mulai v0.4. Untuk sekarang, kirim tugas ke agen pembantu dengan @peran"
+                        .into(),
+                );
+            }
+            None => {
+                let names = team::helper_mentions(team)
+                    .iter()
+                    .map(|m| format!("@{m}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "Tidak ada agen @{} di Tim {}. Pilihannya: {names}",
+                    mention.trim_start_matches('@'),
+                    team.name
+                ));
+            }
+        };
+        let helper = team
+            .helpers
+            .get(index)
+            .ok_or_else(|| "agen tidak ditemukan".to_string())?;
+        let mention = team::helper_mentions(team)
+            .get(index)
+            .cloned()
+            .unwrap_or_default();
+
+        let runner = self.runner();
+        let task = runner.prepare(TaskRequest {
+            goal: goal.clone(),
+            kind: helper.role.task_kind(),
+            cli: helper.agent.cli,
+            model: helper
+                .agent
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_string),
+            auth: helper.agent.auth,
+            cwd: Some(project.clone()),
+            timeouts: Timeouts::default(),
+            origin: Origin::App,
+            allow_experimental,
+        });
+        let info = TaskInfo {
+            task_id: task.task_id().to_string(),
+            project: project.to_string_lossy().into_owned(),
+            team_id: team.id.clone(),
+            agent: mention,
+            cli: helper.agent.cli.as_str().to_string(),
+            cli_name: helper.agent.cli.display_name(),
+            auth: helper.agent.auth.as_str().to_string(),
+            model: task.spec().model.clone(),
+            kind: task.spec().kind.as_str().to_string(),
+            goal,
+            phase: Phase::Queued,
+            result: None,
+        };
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.insert(
+                info.task_id.clone(),
+                Live {
+                    info: info.clone(),
+                    cancel: cancel_tx,
+                },
+            );
+        }
+        let _ = app.emit(EVENT_TASK, &info);
+        self.publish_counts(app);
+
+        let engine = self.clone();
+        let app = app.clone();
+        let lock = self.agent_lock(&format!("{}/{index}", team.id));
+        let task_id = info.task_id.clone();
+        let mut paused = self.paused.subscribe();
+        tauri::async_runtime::spawn(async move {
+            let mut task = task;
+            // Wait for the agent and for the queue to run, unless cancelled first.
+            let guard = tokio::select! {
+                g = lock.lock_owned() => Some(g),
+                _ = cancel_rx.wait_for(|c| *c) => None,
+            };
+            let mut cancelled = guard.is_none();
+            if !cancelled {
+                tokio::select! {
+                    _ = paused.wait_for(|p| !*p) => {},
+                    _ = cancel_rx.wait_for(|c| *c) => { cancelled = true; },
+                }
+            }
+            if cancelled {
+                task.cancel_before_start();
+            }
+
+            if let Some(i) = engine.update(&task_id, |i| i.phase = Phase::Running) {
+                let _ = app.emit(EVENT_TASK, &i);
+            }
+            engine.publish_counts(&app);
+
+            let step_app = app.clone();
+            let step_id = task_id.clone();
+            let mut cancel_rx2 = cancel_rx.clone();
+            let cancel = async move {
+                let _ = cancel_rx2.wait_for(|c| *c).await;
+            };
+            let finished = runner
+                .execute_observed(task, cancel, move |event| {
+                    let _ = step_app.emit(
+                        EVENT_STEP,
+                        StepEvent {
+                            task_id: &step_id,
+                            event,
+                        },
+                    );
+                })
+                .await;
+            drop(guard);
+
+            let done = engine.update(&task_id, |i| {
+                i.phase = Phase::Done;
+                i.result = Some(finished.result.clone());
+            });
+            if let Some(i) = done {
+                let _ = app.emit(EVENT_TASK, &i);
+            }
+            {
+                let mut live = engine.live.lock().unwrap_or_else(|e| e.into_inner());
+                live.remove(&task_id);
+            }
+            engine.publish_counts(&app);
+        });
+
+        Ok(info)
+    }
+
+    /// A task from an earlier session: its row and result from `state.db` and
+    /// `result.json`.
+    pub fn snapshot(&self, task_id: &str) -> Option<(String, Option<WorkerResult>)> {
+        if let Some(i) = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+        {
+            let phase = match i.info.phase {
+                Phase::Queued => "queued",
+                Phase::Running => "running",
+                Phase::Done => "done",
+            };
+            return Some((phase.to_string(), None));
+        }
+        let runner = self.runner();
+        let row = runner.task_row(task_id)?;
+        Some((row.state.as_str().to_string(), runner.load_result(task_id)))
+    }
+}
+
+/// The environment the runner sees: Mandor's own, plus stored API keys and the
+/// experimental adapters turned on in Settings.
+pub(crate) fn host_env(settings: &Settings) -> HostEnv {
+    let mut host = HostEnv::from_process();
+    crate::keys::apply_stored(&mut host);
+    if host.non_empty(mandor_adapters::EXPERIMENTAL_VAR).is_none()
+        && !settings.experimental.is_empty()
+    {
+        let list = settings
+            .experimental
+            .iter()
+            .map(|c| c.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        host.set(mandor_adapters::EXPERIMENTAL_VAR, list);
+    }
+    host
+}
+
+/// Today and the CI flag, as the runner sees them.
+pub(crate) fn policy_ctx(runner: &Runner) -> PolicyCtx {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or_default();
+    let host = runner.host();
+    PolicyCtx {
+        today: Ymd::from_days_since_epoch(now.div_euclid(86_400)),
+        in_ci: host.flag("CI") || host.flag("GITHUB_ACTIONS"),
+    }
+}
