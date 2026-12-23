@@ -1,0 +1,162 @@
+//! Update notices: Mandor checks the newest GitHub Release for a newer version and, on
+//! the user's word, downloads and installs it.
+//!
+//! The release workflow (`.github/workflows/app-release.yml`) uploads `latest.json` and
+//! the signed setup program to every release. The app reads
+//! `releases/latest/download/latest.json` (see `plugins > updater` in `tauri.conf.json`),
+//! and the updater plugin refuses any setup program that is not signed with the private
+//! key that matches the public key built into the app. On Windows the plugin runs the
+//! new setup program in passive mode (a progress bar, no questions) with `/UPDATE`, which
+//! keeps the Start menu and desktop shortcuts as they are, and the setup program starts
+//! Mandor again when it is done.
+//!
+//! The check is off when the app has no public key yet (`pubkey` is empty) and in debug
+//! builds, so a missing key never shows an error.
+
+use std::sync::Mutex;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+use crate::AppState;
+
+/// Download progress of an update, for the window: `{ downloaded, total }` in bytes.
+pub(crate) const EVENT_UPDATE_PROGRESS: &str = "mandor://update-progress";
+
+/// The update found by the last check, kept so that "Update sekarang" installs exactly
+/// the version the window showed.
+#[derive(Default)]
+pub(crate) struct PendingUpdate(Mutex<Option<Update>>);
+
+/// What a check found.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum UpdateCheck {
+    /// Update checks are off in this build; `reason` says why, in Indonesian.
+    Off { reason: String },
+    /// This is the newest version.
+    UpToDate { current: String },
+    /// A newer version is out.
+    Available {
+        current: String,
+        version: String,
+        /// The release notes in `latest.json`, if any.
+        notes: Option<String>,
+        /// When the release was published (RFC 3339), if known.
+        date: Option<String>,
+    },
+    /// The check did not get an answer (no internet, GitHub down, a release without
+    /// `latest.json`). The window stays quiet about this unless the user asked.
+    Failed { message: String },
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct Progress {
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+/// Why update checks are off in this build, if they are.
+fn off_reason(app: &AppHandle) -> Option<String> {
+    if cfg!(debug_assertions) {
+        return Some("Cek update mati di versi pengembangan.".into());
+    }
+    let pubkey = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|u| u.get("pubkey"))
+        .and_then(|k| k.as_str())
+        .unwrap_or_default();
+    if pubkey.trim().is_empty() {
+        return Some(
+            "Versi ini belum punya kunci update, jadi Mandor tidak mengecek update.".into(),
+        );
+    }
+    None
+}
+
+/// Checks the newest GitHub Release for a newer Mandor.
+#[tauri::command]
+pub(crate) async fn update_check(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+) -> Result<UpdateCheck, String> {
+    let current = app.package_info().version.to_string();
+    if let Some(reason) = off_reason(&app) {
+        return Ok(UpdateCheck::Off { reason });
+    }
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            return Ok(UpdateCheck::Failed {
+                message: e.to_string(),
+            });
+        }
+    };
+    let found = match updater.check().await {
+        Ok(found) => found,
+        Err(e) => {
+            return Ok(UpdateCheck::Failed {
+                message: format!("Tidak bisa mengecek update: {e}"),
+            });
+        }
+    };
+    let result = match &found {
+        None => UpdateCheck::UpToDate { current },
+        Some(u) => UpdateCheck::Available {
+            current,
+            version: u.version.clone(),
+            notes: u.body.clone().filter(|b| !b.trim().is_empty()),
+            date: u
+                .raw_json
+                .get("pub_date")
+                .and_then(|d| d.as_str())
+                .map(str::to_string),
+        },
+    };
+    *pending.0.lock().unwrap_or_else(|e| e.into_inner()) = found;
+    Ok(result)
+}
+
+/// Downloads the update found by the last check, checks its signature and installs it.
+/// On Windows the setup program takes over and starts Mandor again; elsewhere the app
+/// restarts itself.
+#[tauri::command]
+pub(crate) async fn update_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pending: State<'_, PendingUpdate>,
+) -> Result<(), String> {
+    // Installing closes Mandor, and closing must not kill workers mid-task.
+    let active = state.engine.active();
+    if active > 0 {
+        return Err(format!(
+            "{active} tugas masih berjalan atau antre. Tunggu selesai atau batalkan dulu, lalu update."
+        ));
+    }
+    let update = pending
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .ok_or("Tidak ada update yang menunggu. Cek update lagi.")?;
+
+    let mut downloaded: u64 = 0;
+    let progress_app = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                downloaded += chunk as u64;
+                let _ = progress_app.emit(EVENT_UPDATE_PROGRESS, Progress { downloaded, total });
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("Update gagal: {e}"))?;
+
+    // Windows never gets here: the plugin exits after starting the setup program.
+    app.restart()
+}

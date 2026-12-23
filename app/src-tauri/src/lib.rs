@@ -4,7 +4,7 @@
 //! CLI) hands tasks to it, and it runs the workers with the same crates as the CLI
 //! (`mandor-runner`, `mandor-adapters`, `mandor-core`). This crate holds the window's
 //! commands, the task engine, the app's settings and Tim (`app.json`), API keys in
-//! Credential Manager, and the tray.
+//! Credential Manager, the tray, and update notices (`updater`).
 
 mod commands;
 mod config;
@@ -12,6 +12,7 @@ mod detect;
 mod engine;
 mod keys;
 mod tray;
+mod updater;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -79,7 +80,9 @@ pub fn run() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::new())
+        .manage(updater::PendingUpdate::default())
         .setup(|app| {
             tray::create(app.handle())?;
             Ok(())
@@ -125,6 +128,8 @@ pub fn run() {
             commands::save_key,
             commands::delete_key,
             commands::experimental_clis,
+            updater::update_check,
+            updater::update_install,
         ])
         .build(tauri::generate_context!());
 

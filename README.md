@@ -19,7 +19,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
 | | |
 | --- | --- |
-| Now | v0.2.0: the Windows desktop app (Tim, project folders, read-only tasks) and the `mandor` command and MCP server for Windows, macOS and Linux |
+| Now | v0.2.1: the Windows desktop app (Tim, project folders, read-only tasks) and the `mandor` command and MCP server for Windows, macOS and Linux |
 | Earlier | v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
 | Next | v0.3: safe writes. See [Roadmap](#roadmap) |
 
@@ -31,12 +31,21 @@ released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
 ### Desktop app (Windows)
 
 Download `mandor-dev_<version>_x64-setup.exe` from the
-[latest release](https://github.com/kele-dev/mandor-dev/releases/latest) and run it. It
+[latest release](https://github.com/kele-dev/mandor-dev/releases/latest) (under **Assets**)
+and run it. The `mandor-cli-*.msi` file there is the `mandor` command for the terminal, not
+the app. It
 installs Mandor for your Windows user only, so it needs no admin rights and no Rust. It is
 not code-signed yet, so SmartScreen warns the first time: choose **More info**, then
 **Run anyway**. Afterwards, open **Mandor** from the Start menu or from the desktop
 shortcut. The app itself is `%LOCALAPPDATA%\Mandor\mandor-dev.exe`. Mandor uses the worker CLIs you already have installed (Claude Code, Codex
 and so on); it does not install them.
+
+Once installed, Mandor tells you when a newer version is out: it looks at the latest
+GitHub Release when it starts and every six hours, and shows **Mandor x.y.z tersedia** with
+**Update sekarang** and **Nanti**. **Update sekarang** downloads the new setup program,
+checks its signature, installs it with a progress bar and opens Mandor again; your
+shortcuts, Tim and settings stay. **Pengaturan > Update** checks on demand. Versions
+before the first one with update notices (0.2.1 and older) must be updated by hand once.
 
 ### The `mandor` command
 
@@ -67,7 +76,7 @@ What it prints:
     /|_-_|\
 
 > detected macOS (aarch64-apple-darwin)
-> latest release: v0.2.0
+> latest release: v0.2.1
 > downloading mandor-cli-aarch64-apple-darwin.tar.xz
 > checksum verified
 > installed ~/.local/bin/mandor
@@ -79,7 +88,7 @@ ready. run 'mandor' to get started.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.2.0` |
+| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.2.1` |
 | `MANDOR_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\mandor\bin` on Windows | Where the binary goes |
 | `MANDOR_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Optional; only helps when the GitHub API rate limit is hit |
@@ -384,7 +393,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation (being built) |
 | v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex, `mandor mcp` over a named pipe, notifications |
 | v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
-| v1.0 | Signed setup program, updater, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
+| v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
 ## Release binaries
 
@@ -407,6 +416,16 @@ Apple silicon) and Windows (x86_64), plus a Windows MSI. The one-line installers
   and adds it with a `.sha256` file to the GitHub Release that dist creates. dist keeps
   building the `mandor` command for every platform. The tag must match the version in
   `Cargo.toml`, or the app workflow stops.
+- **Update notices.** When the repository has the secret `TAURI_SIGNING_PRIVATE_KEY`
+  (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password) and
+  `plugins > updater > pubkey` in `app/src-tauri/tauri.conf.json` holds the matching public
+  key, App release signs the setup program and adds `mandor-dev_<version>_x64-setup.exe.sig`
+  and `latest.json` to the release. Installed copies read
+  `releases/latest/download/latest.json`, and the updater accepts only a setup program
+  signed with that key for exactly the version announced. Without the secret or the public
+  key, the release still goes out, without update files, and the run shows a warning.
+  Make the key pair once with `npx tauri signer generate -w <file>` (in `app/`); keep the
+  private key and its password out of the repository.
 
 ## ToS policy
 

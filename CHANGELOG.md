@@ -57,6 +57,15 @@
   adapters can answer a session protocol (`Decoder::take_writes`).
 - `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window
   (`npm run notices`).
+- Update notices in the desktop app. Mandor checks the latest GitHub Release when it starts
+  and every six hours; when a newer version is out it shows **Mandor x.y.z tersedia** with
+  **Update sekarang** (download, check the signature, install with a progress bar, open
+  Mandor again) and **Nanti** (hide it until Mandor starts again). **Pengaturan > Update**
+  checks on demand. Updating waits while tasks run. Shortcuts, Tim and settings stay.
+- The App release workflow signs the setup program and uploads its `.sig` file and
+  `latest.json` when the `TAURI_SIGNING_PRIVATE_KEY` secret is set; without it the release
+  goes out as before, with a warning. The app trusts the updater key with ID
+  `604F8874BCA28B89`.
 
 ### Changed
 
@@ -69,6 +78,22 @@
   the Start menu entry. Before, the desktop shortcut was only made when the box on the
   last page of the setup program stayed ticked. Installing with `/NS` still makes no
   shortcuts.
+
+## 0.2.1 - 2026-12-23
+
+Unduh app Windows: **`mandor-dev_0.2.1_x64-setup.exe`** (di bagian **Assets** di bawah).
+File `mandor-cli-*.msi` adalah perintah `mandor` untuk terminal, bukan app-nya.
+
+A fix for the Windows setup program. Safe writes ("Tulis aman") come in 0.3.0.
+
+### Fixed
+
+- The Windows setup program now always puts a **Mandor** shortcut on the desktop, next to
+  the Start menu entry. Before, the desktop shortcut was only made when the box on the
+  last page of the setup program stayed ticked. Installing with `/NS` still makes no
+  shortcuts.
+- The README says which download is the app (`mandor-dev_<version>_x64-setup.exe`) and
+  which is the `mandor` command (`mandor-cli-*.msi`).
 
 ## 0.2.0 - 2026-12-23
 
