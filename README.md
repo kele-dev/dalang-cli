@@ -350,18 +350,29 @@ Windows setup program on every pull request (see Testing). The design in short:
   - no subscription mode when the table is older than 90 days or `CI` is set.
 - **Project folders.** Each folder remembers the Tim it used last. Tim and folders are kept
   in `app.json` in Mandor's data folder, never in the repository.
+- **Three columns.** The left sidebar lists your folders with their tasks, newest first, each
+  with its status: *Menunggu kamu* (changes wait for Terapkan or Buang), *Jalan 2m*, *Antre*,
+  *Selesai*, *Gagal*. Tasks that wait for you or run stay on top; finished ones fold under
+  *Selesai*. Click a task to jump to it in its conversation. Tim, Pekerja and Pengaturan sit
+  at the bottom of the sidebar. The middle column is the conversation. The right panel has
+  two tabs, **Diff** (the changes of the picked task) and **Pekerja** (running and queued
+  tasks of every folder); drag its edge to resize it. Ctrl+B hides the sidebar, Ctrl+J the
+  right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Pekerja.
 - **The conversation.** One conversation per folder, in the style of a terminal coding
   agent: write `@reviewer review the auth changes` and the task goes to that helper. Enter
   sends, Shift+Enter adds a line, `@` and `/` complete, Up and Ctrl+R search the history,
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
-  step, Ctrl+T hides the worker panel. A message for a busy agent waits in its queue.
+  step. A message for a busy agent waits in its queue.
   Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/tim`,
   `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/izin`. The main agent joins the
   conversation in v0.4.
 - **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
   edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
-  The task's changes show under its answer as a list of files with a diff per file and the
-  buttons **Terapkan** (apply), **Buang** (discard) and **Undo**. Each folder has a write
+  The task's changes show under its answer as a card ("3 file berubah +71 −2") with a
+  compact folder tree, the check's output and the buttons **Terapkan** (apply), **Buang**
+  (discard) and **Undo**. **Buka diff**, or a file in the tree, opens the diff in the right
+  panel, with syntax colors, one or two columns and collapsed unchanged lines (drawn by
+  [@pierre/diffs](https://diffs.com), Apache-2.0; loaded only when a diff opens). Each folder has a write
   mode, switched with Shift+Tab or `/izin`: *tulis otomatis dengan undo* (default: an edit is
   applied when its scope is clean and the check passes), *tulis dengan persetujuan* (changes
   wait for Terapkan) or *baca saja* (tasks for the writing roles are not sent). `/cek npm
@@ -520,6 +531,12 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option.
+
+The desktop window ships third-party npm packages under their own licenses (MIT, Apache-2.0,
+ISC, BSD-3-Clause); their texts are in
+[app/public/THIRD_PARTY_NOTICES.txt](app/public/THIRD_PARTY_NOTICES.txt), which `npm run
+notices` in `app/` writes. The layout of the window takes ideas from T3 Code
+(github.com/pingdotgg/t3code, MIT); no code, name or artwork of it is used.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for
 inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed

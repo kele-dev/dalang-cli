@@ -10,9 +10,15 @@
   import StatusLine from "./lib/StatusLine.svelte";
   import FirstRun from "./lib/FirstRun.svelte";
   import ConfirmQuit from "./lib/ConfirmQuit.svelte";
+  import Sidebar from "./lib/Sidebar.svelte";
+  import RightPanel from "./lib/RightPanel.svelte";
+  import Icon from "./lib/ui/Icon.svelte";
   import UpdateBanner from "./lib/UpdateBanner.svelte";
 
-  let sidebar = $state(true);
+  /** Below this window width the right panel floats over the conversation. */
+  const MIN_CENTER = 480;
+
+  let width = $state(1120);
 
   onMount(() => {
     void store.init();
@@ -27,68 +33,77 @@
     }
   }
 
-  const nav: { id: View; label: string }[] = [
-    { id: "teams", label: "Tim" },
-    { id: "workers", label: "Pekerja" },
-    { id: "settings", label: "Pengaturan" },
-  ];
+  const PAGES: Partial<Record<View, string>> = { teams: "Tim", workers: "Pekerja", settings: "Pengaturan" };
 
-  const title = $derived(
-    store.view === "conversation"
-      ? store.current
-        ? folderName(store.current)
-        : "Percakapan"
-      : (nav.find((n) => n.id === store.view)?.label ?? ""),
+  const inConversation = $derived(store.view === "conversation");
+  const showPanel = $derived(inConversation && store.panelOpen && !!store.current);
+  const sidebarW = $derived(store.sidebarOpen ? 260 : 0);
+  const overlay = $derived(showPanel && width - sidebarW - store.panelWidth < MIN_CENTER);
+  const columns = $derived(
+    [store.sidebarOpen ? "var(--sidebar-w)" : "", "minmax(0, 1fr)", showPanel && !overlay ? `${store.panelWidth}px` : ""]
+      .filter(Boolean)
+      .join(" "),
   );
+  const focusEntry = $derived(store.focusTask ? store.entries.find((e) => e.task_id === store.focusTask) : undefined);
+
+  /** The panel lives next to the conversation: opening it from another page goes back there. */
+  function panel(open: boolean, tab?: "diff" | "workers") {
+    if (open && store.current) store.view = "conversation";
+    store.setPanel(open, tab);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (!e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === "b" && !e.shiftKey) {
+      e.preventDefault();
+      store.toggleSidebar();
+    } else if (k === "j" && !e.shiftKey) {
+      e.preventDefault();
+      panel(!showPanel);
+    } else if (k === "d" && e.shiftKey) {
+      e.preventDefault();
+      panel(true, "diff");
+    } else if (k === "t" && !e.shiftKey) {
+      e.preventDefault();
+      panel(!(showPanel && store.panelTab === "workers"), "workers");
+    }
+  }
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (e.ctrlKey && e.key.toLowerCase() === "b") {
-      e.preventDefault();
-      sidebar = !sidebar;
-    }
-  }}
-/>
+<svelte:window onkeydown={onKey} bind:innerWidth={width} />
 
-<div class={["shell", { collapsed: !sidebar }]}>
-  {#if sidebar}
-    <aside>
-      <div class="brand">
-        <img src="/logo.svg" alt="" width="22" height="22" />
-        <span>Mandor</span>
-      </div>
-      <div class="section">
-        <div class="section-title">
-          <span>Proyek</span>
-          <button class="small" onclick={pickFolder} title="Buka folder proyek">+ Folder</button>
-        </div>
-        {#each store.projects as p (p.path)}
-          <button
-            class={["item", { active: store.view === "conversation" && store.current === p.path }]}
-            title={p.path}
-            onclick={() => store.selectProject(p.path)}
-          >
-            {folderName(p.path)}
-          </button>
-        {:else}
-          <p class="muted hint">Belum ada folder. Buka folder repo untuk mulai.</p>
-        {/each}
-      </div>
-      <nav>
-        {#each nav as item (item.id)}
-          <button class={["item", { active: store.view === item.id }]} onclick={() => (store.view = item.id)}>
-            {item.label}
-          </button>
-        {/each}
-      </nav>
-    </aside>
+<div class="shell" style:grid-template-columns={columns}>
+  {#if store.sidebarOpen}
+    <Sidebar onPickFolder={pickFolder} />
   {/if}
 
   <main>
     <header>
-      <button class="toggle" title="Sidebar (Ctrl+B)" onclick={() => (sidebar = !sidebar)}>☰</button>
-      <h1 title={store.view === "conversation" ? (store.current ?? "") : ""}>{title}</h1>
+      {#if !store.sidebarOpen}
+        <button class="icon-btn" title="Buka sidebar (Ctrl+B)" onclick={() => store.toggleSidebar()}>
+          <Icon name="sidebar" />
+        </button>
+      {/if}
+      <h1 class="crumbs" title={inConversation ? (store.current ?? "") : ""}>
+        {#if !inConversation}
+          {PAGES[store.view] ?? ""}
+        {:else if store.current}
+          <span class={focusEntry ? "muted" : ""}>{folderName(store.current)}</span>
+          {#if focusEntry}<span class="sep">/</span><span class="task">{focusEntry.goal}</span>{/if}
+        {:else}
+          Percakapan
+        {/if}
+      </h1>
+      {#if inConversation && store.current}
+        <button
+          class={["icon-btn", { on: store.panelOpen }]}
+          title={store.panelOpen ? "Tutup panel (Ctrl+J)" : "Buka panel Diff dan Pekerja (Ctrl+J)"}
+          onclick={() => store.setPanel(!store.panelOpen)}
+        >
+          <Icon name="panel" />
+        </button>
+      {/if}
     </header>
     <section class="content">
       <UpdateBanner />
@@ -113,6 +128,12 @@
     </section>
     <StatusLine />
   </main>
+
+  {#if showPanel}
+    <div class={["right", { overlay }]} style:width={overlay ? `${Math.min(store.panelWidth, width - 24)}px` : undefined}>
+      <RightPanel />
+    </div>
+  {/if}
 </div>
 
 {#if store.showFirstRun}
@@ -125,50 +146,28 @@
 <style>
   .shell {
     display: grid;
-    grid-template-columns: 220px 1fr;
     height: 100%;
+    position: relative;
   }
-  .shell.collapsed { grid-template-columns: 1fr; }
-  aside {
-    background: var(--panel);
-    border-right: 1px solid var(--line);
-    padding: 12px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-    overflow: auto;
-  }
-  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 4px 8px 0; }
-  .section { display: flex; flex-direction: column; gap: 2px; }
-  .section-title {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    color: var(--muted);
-    font-size: 12px;
-    padding: 0 8px 4px;
-  }
-  .hint { font-size: 12px; padding: 0 8px; margin: 0; }
-  nav { display: flex; flex-direction: column; gap: 2px; margin-top: auto; }
-  .item {
-    text-align: left;
-    background: transparent;
-    border-color: transparent;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .item.active { background: var(--panel-2); border-color: var(--line); }
   main { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; }
   header {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px 16px;
+    gap: 8px;
+    height: 44px;
+    padding: 0 10px 0 16px;
     border-bottom: 1px solid var(--line);
   }
-  header h1 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .toggle { padding: 2px 8px; }
+  .crumbs {
+    flex: 1;
+    margin: 0;
+    font-size: 15px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .crumbs .sep { color: var(--muted); margin: 0 6px; font-weight: 400; }
+  .crumbs .task { font-weight: 500; }
   .content { overflow: hidden; min-height: 0; display: flex; flex-direction: column; }
   .banner {
     display: flex;
@@ -177,5 +176,14 @@
     padding: 6px 16px;
     border-bottom: 1px solid var(--line);
     background: var(--panel);
+  }
+  .right { min-width: 0; min-height: 0; height: 100%; }
+  .right.overlay {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
   }
 </style>

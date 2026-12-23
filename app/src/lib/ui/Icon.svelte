@@ -1,0 +1,45 @@
+<script lang="ts" module>
+  // Mandor's own small line icons (24x24 grid, drawn with the current text color).
+  const PATHS = {
+    plus: "M12 5v14M5 12h14",
+    search: "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14M20 20l-4-4",
+    folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+    chevronRight: "M9 6l6 6l-6 6",
+    chevronDown: "M6 9l6 6l6-6",
+    sidebar: "M4 5h16v14H4zM9 5v14",
+    panel: "M4 5h16v14H4zM15 5v14",
+    close: "M6 6l12 12M18 6L6 18",
+    team: "M9 11a3 3 0 1 0 0-6a3 3 0 1 0 0 6M3 19c0-3 3-5 6-5s6 2 6 5M16 5a3 3 0 0 1 0 6M18 14c2 1 3 3 3 5",
+    workers: "M5 6h14v9H5zM8 19h8M12 15v4",
+    settings: "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
+    diff: "M7 4v10M4 9h6M14 20h6M17 4v6a4 4 0 0 1-4 4h-1",
+    file: "M6 3h8l4 4v14H6zM14 3v4h4",
+    stop: "M7 7h10v10H7z",
+  } as const;
+  export type IconName = keyof typeof PATHS;
+</script>
+
+<script lang="ts">
+  let { name, size = 16, title }: { name: IconName; size?: number; title?: string } = $props();
+</script>
+
+<svg
+  class="icon"
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.8"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+  aria-hidden={title ? undefined : "true"}
+  role={title ? "img" : undefined}
+>
+  {#if title}<title>{title}</title>{/if}
+  <path d={PATHS[name]} />
+</svg>
+
+<style>
+  .icon { flex: none; display: block; }
+</style>

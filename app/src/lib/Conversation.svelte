@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     authLabel,
     CLI_NAMES,
@@ -21,15 +21,12 @@
   let noteId = 0;
   let defaultAgent: string | null = $state(null);
   let expandAll = $state(false);
-  let showPanel = $state(true);
   let suggestIndex = $state(0);
   let historyPos = $state(-1);
   let searching = $state(false);
   let box: HTMLTextAreaElement | undefined = $state();
   let scroller: HTMLDivElement | undefined = $state();
   let lastEsc = 0;
-  /** The task whose diff /diff opened. */
-  let diffFor: string | null = $state(null);
 
   const writeMode = $derived<WriteMode>(store.project?.write_mode ?? "auto");
 
@@ -47,7 +44,7 @@
     { name: "config", help: "Buka Pengaturan" },
     { name: "clear", help: "Kosongkan percakapan folder ini (tugas tetap tercatat)" },
     { name: "undo", help: "Daftar perubahan yang bisa di-undo (juga Esc dua kali)" },
-    { name: "diff", help: "Buka diff tugas terakhir yang mengubah file" },
+    { name: "diff", help: "Buka diff tugas terakhir yang mengubah file di panel kanan" },
     { name: "cek", args: "<perintah>", help: "Perintah cek untuk tugas yang menulis, misalnya /cek npm test (/cek hapus menghapusnya)" },
     { name: "izin", help: "Ganti mode tulis (juga Shift+Tab)" },
     { name: "usage", help: "Pemakaian token per model (mulai v0.5)" },
@@ -112,7 +109,8 @@
           "Penulis kode dan penguji bekerja di salinan repo (worktree). Tambah @folder atau @file untuk membatasi scope, misalnya @penulis @src/auth perbaiki login",
           ...COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""}: ${c.help}`),
           "Enter mengirim, Shift+Enter baris baru, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
-          "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap, Ctrl+T: panel pekerja, Ctrl+B: sidebar",
+          "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap",
+          "Ctrl+B: sidebar, Ctrl+J: panel kanan, Ctrl+Shift+D: Diff, Ctrl+T: Pekerja",
         ]);
         break;
       case "pakai": {
@@ -173,8 +171,7 @@
       case "diff": {
         const last = [...store.entries].reverse().find((e) => store.writeOf(e.task_id)?.files.length);
         if (last) {
-          diffFor = last.task_id;
-          void scrollDown();
+          store.openDiff(last.task_id);
         } else {
           note(["Belum ada tugas yang mengubah file di percakapan ini"]);
         }
@@ -341,26 +338,33 @@
   }
 
   function onGlobalKey(e: KeyboardEvent) {
-    if (!e.ctrlKey) return;
-    const k = e.key.toLowerCase();
-    if (k === "o") {
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "o") {
       e.preventDefault();
       expandAll = !expandAll;
-    } else if (k === "t") {
-      e.preventDefault();
-      showPanel = !showPanel;
     }
   }
 
   $effect(() => {
     // Reset per folder.
     void store.current;
-    notes = [];
-    defaultAgent = null;
-    historyPos = -1;
-    diffFor = null;
-    store.showUndo = false;
-    void scrollDown();
+    untrack(() => {
+      notes = [];
+      defaultAgent = null;
+      historyPos = -1;
+      store.showUndo = false;
+      if (!store.scrollTo) void scrollDown();
+    });
+  });
+
+  // A task picked in the sidebar or the Diff panel: scroll to it.
+  $effect(() => {
+    const id = store.scrollTo;
+    if (!id || !scroller) return;
+    void tick().then(() => {
+      const el = scroller?.querySelector<HTMLElement>(`[data-task="${CSS.escape(id)}"]`);
+      el?.scrollIntoView({ block: "start", behavior: "smooth" });
+      store.scrollTo = null;
+    });
   });
 
   $effect(() => {
@@ -408,6 +412,7 @@
     </div>
 
     <div class="transcript" bind:this={scroller}>
+      <div class="column">
       {#if !store.entries.length && !notes.length}
         <div class="hint muted">
           {#if store.team}
@@ -421,32 +426,20 @@
         </div>
       {/if}
       {#each store.entries as entry (entry.task_id)}
-        <TaskBlock {entry} {expandAll} openDiff={entry.task_id === diffFor} />
+        <TaskBlock {entry} {expandAll} />
       {/each}
       {#each notes as n (n.id)}
         <div class={["note", { bad: n.error }]}>
           {#each n.lines as l, i (i)}<div>{l}</div>{/each}
         </div>
       {/each}
+      </div>
     </div>
 
     {#if store.showUndo}<UndoList />{/if}
 
-    {#if showPanel && live.length}
-      <div class="panel">
-        {#each live as t (t.task_id)}
-          <div class="worker">
-            <span class={["dot", t.phase]}>●</span>
-            <code>@{t.agent}</code>
-            <span class="muted">{t.phase === "running" ? "berjalan" : "antre"}</span>
-            <span class="goal">{t.goal}</span>
-            <button class="small danger" onclick={() => store.cancel(t.task_id)}>Batalkan</button>
-          </div>
-        {/each}
-      </div>
-    {/if}
-
     <div class="inputwrap">
+      <div class="column composer">
       {#if suggestions.length}
         <div class="suggest">
           {#if searching}<div class="muted small">Cari riwayat (Esc menutup)</div>{/if}
@@ -469,13 +462,16 @@
           onkeydown={onKey}
         ></textarea>
       </div>
+      </div>
     </div>
   </div>
 {/if}
 
 <style>
   .empty { max-width: 560px; margin: 64px auto; padding: 0 16px; }
-  .conv { display: grid; grid-template-rows: auto 1fr auto auto auto; height: 100%; min-height: 0; }
+  .conv { display: grid; grid-template-rows: auto 1fr auto auto; height: 100%; min-height: 0; }
+  .column { max-width: var(--content-w); margin: 0 auto; width: 100%; }
+  .composer { position: relative; }
   .mode { color: var(--accent); }
   .teambar {
     display: flex;
@@ -489,20 +485,14 @@
   .transcript { overflow: auto; padding: 4px 20px 16px; min-height: 0; }
   .hint { margin: 24px 0; }
   .note { margin: 12px 0; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 6px; font-size: 13px; }
-  .panel { border-top: 1px solid var(--line); padding: 6px 16px; background: var(--panel); }
-  .worker { display: flex; gap: 8px; align-items: center; font-size: 13px; padding: 2px 0; }
-  .worker .goal { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dot { font-size: 10px; }
-  .dot.running { color: var(--accent); }
-  .dot.queued { color: var(--muted); }
-  .inputwrap { position: relative; padding: 8px 16px 12px; border-top: 1px solid var(--line); }
+  .inputwrap { padding: 8px 20px 14px; }
   .box {
     display: flex;
     gap: 8px;
     align-items: flex-start;
     border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 8px 10px;
+    border-radius: 12px;
+    padding: 10px 12px;
     background: var(--panel);
   }
   .box:focus-within { border-color: var(--accent); }
@@ -520,8 +510,8 @@
   .suggest {
     position: absolute;
     bottom: 100%;
-    left: 16px;
-    right: 16px;
+    left: 0;
+    right: 0;
     background: var(--panel-2);
     border: 1px solid var(--line);
     border-radius: 8px;
