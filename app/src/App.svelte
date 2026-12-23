@@ -10,6 +10,7 @@
   import StatusLine from "./lib/StatusLine.svelte";
   import FirstRun from "./lib/FirstRun.svelte";
   import ConfirmQuit from "./lib/ConfirmQuit.svelte";
+  import UpdateBanner from "./lib/UpdateBanner.svelte";
 
   let sidebar = $state(true);
 
@@ -90,6 +91,7 @@
       <h1 title={store.view === "conversation" ? (store.current ?? "") : ""}>{title}</h1>
     </header>
     <section class="content">
+      <UpdateBanner />
       {#if store.error}
         <div class="banner bad">
           <span>{store.error}</span>
