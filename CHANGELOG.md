@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-23
+
+Unduh app Windows: **`mandor-dev_0.3.0_x64-setup.exe`** (di bagian **Assets** di bawah).
+File `mandor-cli-*.msi` adalah perintah `mandor` untuk terminal, bukan app-nya.
+
+Safe writes ("Tulis aman"): the Penulis kode and Penguji roles change code in their own git
+worktree, and you apply, discard or undo their changes from a diff. The window gets three
+columns, a "file berubah" card and a better diff viewer; Codex can run through
+`codex app-server` (opt-in) with approval cards and messages added to a running task;
+`mandor.json` and `/setup` prepare the worktree; and Mandor now tells you when a new
+version is out. From this version on, updates install from inside the app.
+
 ### Added
 
 - **Safe writes (Tulis aman)** in the engine, the `mandor` command and the MCP server.

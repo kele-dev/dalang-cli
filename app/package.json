@@ -1,7 +1,7 @@
 {
   "name": "mandor-dev-app",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "description": "The window of Mandor Dev (Tauri 2 + Svelte 5)",
   "license": "MIT OR Apache-2.0",
