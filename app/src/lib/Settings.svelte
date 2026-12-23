@@ -116,6 +116,23 @@
   </label>
   <p class="muted">Selama ada tugas berjalan, menutup jendela selalu menyembunyikannya ke tray, supaya pekerja tidak ikut mati.</p>
 
+  <h2>Codex</h2>
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={store.info?.settings.codex_app_server ?? false}
+      onchange={(e) => update({ codex_app_server: e.currentTarget.checked })}
+    />
+    Jalankan Codex lewat <code>codex app-server</code> (percobaan)
+  </label>
+  <p class="muted">
+    Mandor bicara dengan Codex dalam satu sesi, bukan sekali jalan. Ini dasar untuk kartu izin di percakapan.
+    Dengan API key, key-nya dikirim ke Codex lewat stdin dan hanya disimpan di memori Codex, di folder Codex
+    milik Mandor, jadi login dan pengaturan Codex-mu sendiri tidak disentuh. Dengan login langganan, Codex
+    memakai login-nya sendiri seperti biasa. Butuh Codex yang punya <code>codex app-server</code> (dicoba dengan
+    versi 0.180). Variabel <code>MANDOR_CODEX_APP_SERVER</code> tetap berlaku lebih dulu.
+  </p>
+
   <h2>Adapter eksperimental</h2>
   <p class="muted">
     Adapter ini dibangun dari dokumentasi dan belum dicoba dengan CLI asli. Nyalakan hanya kalau kamu

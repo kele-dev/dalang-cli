@@ -18,3 +18,10 @@ The v0.1 files for Antigravity (`agy/`), OpenCode (`opencode/`) and omp (`omp/`)
 `opencode run --format json` source (version 2.6.6, commit fc2a107), because the docs do not
 describe the JSON events; `omp/` follows `docs/rpc.md` in the oh-my-pi repository (commit
 db511cf). All read 2026-12-21. None of the three CLIs has been run through Mandor yet.
+
+`codex/app_server_ok.jsonl` holds the notifications of one `codex app-server` turn, which
+the fake `codex` prints after `turn/start` (`stdin_mode: codex_app_server`). It is
+**synthetic**, written from the protocol schema in the Codex sources
+(`codex-rs/app-server-protocol`, read 2026-12-23); the handshake, the API key login with
+`cli_auth_credentials_store="ephemeral"`, `thread/start` and `turn/start` were checked
+against a real Codex 0.180.0 the same day (the turn itself could not reach the model).

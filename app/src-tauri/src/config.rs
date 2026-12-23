@@ -24,6 +24,8 @@ pub(crate) struct Settings {
     pub keep_in_tray: bool,
     /// Experimental adapters the user turned on (agy, opencode, omp).
     pub experimental: Vec<CliId>,
+    /// Codex workers run through `codex app-server` instead of `codex exec` (opt-in).
+    pub codex_app_server: bool,
 }
 
 /// What tasks that write may do in a folder (Shift+Tab in the conversation).

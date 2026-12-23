@@ -497,7 +497,9 @@ impl Runner {
         let spec = &worker_spec;
 
         let prompt = prompt::render(spec);
-        let spawn = adapter.build(spec, &prompt, &BuildCtx::new(host, &data_dir))?;
+        let ctx = BuildCtx::new(host, &data_dir);
+        let spawn = adapter.build(spec, &prompt, &ctx)?;
+        let mut decoder = adapter.session_decoder(spec, &prompt, &ctx)?;
         for dir in &spawn.create_dirs {
             fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
         }
@@ -560,7 +562,8 @@ impl Runner {
             None
         };
 
-        let mut decoder = adapter.decoder();
+        // Session protocols answer the worker while it runs (see `Decoder::take_writes`).
+        let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let mut decoded = Decoded::default();
         let mut write_failed = false;
         let on_line = |line: &[u8], _cut: bool| {
@@ -574,6 +577,9 @@ impl Runner {
             for event in decoder.feed(line) {
                 decoded.apply(&event);
                 on_event(&event);
+            }
+            for out in decoder.take_writes() {
+                let _ = input_tx.send(out);
             }
             decoder.input_done()
         };
@@ -595,14 +601,15 @@ impl Runner {
             shell_command: None,
         };
         record.started_at = Some(rfc3339_utc(now_unix()));
-        let outcome = mandor_proc::run(proc_spec, on_line, stderr_log, &mut *cancel)
-            .await
-            .map_err(|e| {
-                MandorError::new(
-                    ErrorKind::SpawnFailed,
-                    format!("cannot start {}: {e}", spec.cli.display_name()),
-                )
-            })?;
+        let outcome =
+            mandor_proc::run_with_input(proc_spec, on_line, stderr_log, &mut *cancel, input_rx)
+                .await
+                .map_err(|e| {
+                    MandorError::new(
+                        ErrorKind::SpawnFailed,
+                        format!("cannot start {}: {e}", spec.cli.display_name()),
+                    )
+                })?;
         record.worker_pid = outcome.pid;
         record.hard_killed = outcome.hard_killed;
         record.stop = Some(match outcome.stop {

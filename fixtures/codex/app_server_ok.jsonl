@@ -1,0 +1,6 @@
+{"method":"turn/started","params":{"threadId":"t-fake","turn":{"id":"u-fake","status":"inProgress"}}}
+{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c1","command":"git status --short","status":"inProgress"},"threadId":"t-fake","turnId":"u-fake"}}
+{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c1","command":"git status --short","status":"completed","exitCode":0},"threadId":"t-fake","turnId":"u-fake"}}
+{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m1","text":"Tidak ada masalah di src.\n\n<mandor-result>\nstatus: done\nsummary: src has no problems.\nfiles: none\n</mandor-result>"},"threadId":"t-fake","turnId":"u-fake"}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t-fake","turnId":"u-fake","tokenUsage":{"total":{"totalTokens":1300,"inputTokens":1200,"cachedInputTokens":800,"cacheWriteInputTokens":0,"outputTokens":100,"reasoningOutputTokens":40},"last":{"totalTokens":1300,"inputTokens":1200,"cachedInputTokens":800,"cacheWriteInputTokens":0,"outputTokens":100,"reasoningOutputTokens":40},"modelContextWindow":null}}}
+{"method":"turn/completed","params":{"threadId":"t-fake","turn":{"id":"u-fake","status":"completed","error":null}}}

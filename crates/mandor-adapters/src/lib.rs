@@ -5,6 +5,7 @@
 pub mod agy;
 pub mod claude;
 pub mod codex;
+pub mod codex_app;
 pub mod env;
 pub mod omp;
 pub mod opencode;
@@ -76,6 +77,17 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
 
     /// A fresh decoder for one run (decoders keep state).
     fn decoder(&self) -> Box<dyn Decoder>;
+
+    /// The decoder for one run of `spec`. Session protocols need the task to answer the
+    /// worker (the prompt, an API key to log in with); building it does no IO.
+    fn session_decoder(
+        &self,
+        _spec: &TaskSpec,
+        _prompt: &str,
+        _ctx: &BuildCtx<'_>,
+    ) -> Result<Box<dyn Decoder>, MandorError> {
+        Ok(self.decoder())
+    }
 }
 
 pub trait Decoder: Send {
@@ -86,6 +98,12 @@ pub trait Decoder: Send {
     /// input and stdin may close.
     fn input_done(&self) -> bool {
         false
+    }
+
+    /// Lines to write to the worker's stdin now (each ends with a newline), for session
+    /// protocols that answer the worker while it runs. Only read while stdin is open.
+    fn take_writes(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
     }
 }
 

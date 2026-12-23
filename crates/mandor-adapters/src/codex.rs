@@ -4,14 +4,20 @@
 //! API key mode Mandor passes `CODEX_API_KEY`, which `codex exec` uses for that run
 //! instead of the saved login. In subscription mode (opt-in, see the ToS table) Mandor
 //! passes no key and Codex uses its own saved login; Mandor never reads it.
+//!
+//! With `MANDOR_CODEX_APP_SERVER=1` the worker runs through `codex app-server` instead
+//! (see [`crate::codex_app`]).
 
 use mandor_core::{
     AgentEvent, AuthMode, CliId, ErrorKind, FileChangeKind, MandorError, TaskSpec, Usage,
 };
 use serde_json::Value;
 
+use crate::codex_app::{self, AppServerDecoder};
 use crate::env::build_env;
-use crate::{Adapter, BuildCtx, Decoder, SpawnSpec, parse_line, short, str_field, u64_field};
+use crate::{
+    Adapter, BuildCtx, Decoder, HostEnv, SpawnSpec, parse_line, short, str_field, u64_field,
+};
 
 /// The variable `codex exec` reads a per-run API key from.
 pub const API_KEY_VAR: &str = "CODEX_API_KEY";
@@ -23,6 +29,52 @@ const EXTRA_ALLOW: &[&str] = &["CODEX_HOME"];
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CodexAdapter;
+
+/// The API key for API key mode, from either variable.
+fn api_key(host: &HostEnv) -> Result<String, MandorError> {
+    host.non_empty(API_KEY_VAR)
+        .or_else(|| host.non_empty(OPENAI_KEY_VAR))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            MandorError::new(
+                ErrorKind::AuthMissing,
+                format!(
+                    "Codex worker in api_key mode needs {API_KEY_VAR} or {OPENAI_KEY_VAR}; \
+                     subscription login is opt-in with --auth subscription"
+                ),
+            )
+        })
+}
+
+impl CodexAdapter {
+    /// `codex app-server`: the key goes to the server over stdin, never into the
+    /// environment. In API key mode Codex gets an empty, Mandor-owned home.
+    fn build_app_server(
+        &self,
+        spec: &TaskSpec,
+        ctx: &BuildCtx<'_>,
+    ) -> Result<SpawnSpec, MandorError> {
+        let mut set = Vec::new();
+        let mut create_dirs = Vec::new();
+        if spec.auth == AuthMode::ApiKey {
+            api_key(ctx.host)?;
+            let home = ctx.data_dir.join("isolated").join("codex");
+            set.push((
+                "CODEX_HOME".to_string(),
+                home.to_string_lossy().into_owned(),
+            ));
+            create_dirs.push(home);
+        }
+        Ok(SpawnSpec {
+            program: self.program(),
+            args: codex_app::args(spec.auth),
+            env: build_env(ctx.host, EXTRA_ALLOW, set),
+            stdin: codex_app::first_input(env!("CARGO_PKG_VERSION")),
+            keep_stdin_open: true,
+            create_dirs,
+        })
+    }
+}
 
 impl Adapter for CodexAdapter {
     fn id(&self) -> CliId {
@@ -44,22 +96,11 @@ impl Adapter for CodexAdapter {
         ctx: &BuildCtx<'_>,
     ) -> Result<SpawnSpec, MandorError> {
         let host = ctx.host;
+        if codex_app::enabled(host) {
+            return self.build_app_server(spec, ctx);
+        }
         let set = match spec.auth {
-            AuthMode::ApiKey => {
-                let key = host
-                    .non_empty(API_KEY_VAR)
-                    .or_else(|| host.non_empty(OPENAI_KEY_VAR))
-                    .ok_or_else(|| {
-                        MandorError::new(
-                            ErrorKind::AuthMissing,
-                            format!(
-                                "Codex worker in api_key mode needs {API_KEY_VAR} or {OPENAI_KEY_VAR}; \
-                                 subscription login is opt-in with --auth subscription"
-                            ),
-                        )
-                    })?;
-                vec![(API_KEY_VAR.to_string(), key.to_string())]
-            }
+            AuthMode::ApiKey => vec![(API_KEY_VAR.to_string(), api_key(host)?)],
             AuthMode::Subscription => vec![],
         };
 
@@ -99,6 +140,22 @@ impl Adapter for CodexAdapter {
 
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(CodexDecoder::default())
+    }
+
+    fn session_decoder(
+        &self,
+        spec: &TaskSpec,
+        prompt: &str,
+        ctx: &BuildCtx<'_>,
+    ) -> Result<Box<dyn Decoder>, MandorError> {
+        if !codex_app::enabled(ctx.host) {
+            return Ok(self.decoder());
+        }
+        let key = match spec.auth {
+            AuthMode::ApiKey => Some(api_key(ctx.host)?),
+            AuthMode::Subscription => None,
+        };
+        Ok(Box::new(AppServerDecoder::new(spec, prompt, key)))
     }
 }
 
@@ -337,6 +394,69 @@ mod tests {
                     .any(|a| a.contains("danger") || a == "--full-auto")
             );
         }
+    }
+
+    #[test]
+    fn app_server_mode_keeps_the_key_out_of_env_and_args() {
+        let host = HostEnv::from_pairs([
+            (API_KEY_VAR, "sk-test"),
+            (codex_app::APP_SERVER_VAR, "1"),
+            ("CODEX_HOME", "/home/me/.codex"),
+        ]);
+        let data = std::path::Path::new("/data");
+        let ctx = BuildCtx::new(&host, data);
+        let sp = CodexAdapter.build(&spec(), "do it", &ctx).expect("build");
+        assert_eq!(sp.args.first().map(String::as_str), Some("app-server"));
+        assert!(sp.keep_stdin_open);
+        assert!(sp.args.iter().all(|a| !a.contains("sk-test")));
+        assert!(sp.env.iter().all(|(_, v)| !v.contains("sk-test")));
+        assert!(!String::from_utf8_lossy(&sp.stdin).contains("sk-test"));
+        assert!(!String::from_utf8_lossy(&sp.stdin).contains("do it"));
+        // A Mandor-owned home, not the user's own.
+        let home = data.join("isolated").join("codex");
+        assert!(
+            sp.env
+                .contains(&("CODEX_HOME".into(), home.to_string_lossy().into_owned()))
+        );
+        assert_eq!(sp.create_dirs, vec![home]);
+        assert!(sp.args.iter().any(|a| a.contains("ephemeral")));
+
+        let mut d = CodexAdapter
+            .session_decoder(&spec(), "do it", &ctx)
+            .expect("decoder");
+        d.feed(br#"{"id":1,"result":{}}"#);
+        let w = d.take_writes();
+        assert!(String::from_utf8_lossy(&w[1]).contains("sk-test"));
+    }
+
+    #[test]
+    fn app_server_subscription_mode_uses_the_users_codex_home() {
+        let host = HostEnv::from_pairs([(codex_app::APP_SERVER_VAR, "1"), ("CODEX_HOME", "/c")]);
+        let mut s = spec();
+        s.auth = AuthMode::Subscription;
+        let sp = CodexAdapter
+            .build(
+                &s,
+                "p",
+                &BuildCtx::new(&host, std::path::Path::new("/data")),
+            )
+            .expect("build");
+        assert!(sp.env.contains(&("CODEX_HOME".into(), "/c".into())));
+        assert!(sp.create_dirs.is_empty());
+        assert_eq!(sp.args, vec!["app-server".to_string()]);
+    }
+
+    #[test]
+    fn app_server_api_key_mode_without_key_is_auth_missing() {
+        let host = HostEnv::from_pairs([(codex_app::APP_SERVER_VAR, "1")]);
+        let err = CodexAdapter
+            .build(
+                &spec(),
+                "p",
+                &BuildCtx::new(&host, std::path::Path::new(".")),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::AuthMissing);
     }
 
     #[test]

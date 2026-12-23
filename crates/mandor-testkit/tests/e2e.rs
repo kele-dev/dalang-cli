@@ -311,6 +311,67 @@ fn codex_api_key_mode_maps_openai_key_to_codex_api_key() {
 }
 
 #[test]
+fn codex_app_server_logs_in_over_stdin_and_runs_one_turn() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-app-server")
+        .set("CODEX_HOME", "/home/me/.codex")
+        .set("MANDOR_CODEX_APP_SERVER", "1");
+    env.install("codex", Some("codex/app_server_ok.jsonl"), 0, false);
+    let cfg = env.bin.path().join("codex.fake.json");
+    let mut c = read_json(&cfg);
+    c["stdin_mode"] = "codex_app_server".into();
+    std::fs::write(&cfg, c.to_string()).expect("config");
+
+    let r = env.run(&["--cli", "codex", "--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(v["auth_mode"], "api_key");
+    assert_eq!(v["summary"], "src has no problems.");
+    assert_eq!(v["usage"]["input_tokens"], 1200);
+    assert_eq!(v["usage"]["output_tokens"], 100);
+
+    let rec = env.record("codex");
+    let methods: Vec<&str> = rec["methods"]
+        .as_array()
+        .expect("methods")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "initialized",
+            "account/login/start",
+            "thread/start",
+            "turn/start"
+        ]
+    );
+    assert_eq!(rec["login_key"], "<key>");
+    assert_eq!(rec["thread_params"]["sandbox"], "read-only");
+    assert_eq!(rec["thread_params"]["approvalPolicy"], "never");
+    // The key reached the server over stdin only.
+    let n = names(&rec);
+    assert!(!n.contains(&"CODEX_API_KEY".to_string()));
+    assert!(!n.contains(&"OPENAI_API_KEY".to_string()));
+    assert!(!rec["args"].to_string().contains("sk-app-server"));
+    // API key mode never touches the user's own Codex home.
+    let home = rec["codex_home"].as_str().expect("CODEX_HOME");
+    assert!(
+        home.starts_with(&*env.data.path().to_string_lossy()),
+        "{home}"
+    );
+    // Nothing in the run folder holds the key.
+    for entry in std::fs::read_dir(env.only_run_dir()).expect("run dir") {
+        let path = entry.expect("entry").path();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            assert!(!text.contains("sk-app-server"), "{}", path.display());
+        }
+    }
+}
+
+#[test]
 fn codex_subscription_mode_passes_no_key() {
     let mut env = Env::new();
     env.set("CODEX_API_KEY", "sk-should-not-pass");

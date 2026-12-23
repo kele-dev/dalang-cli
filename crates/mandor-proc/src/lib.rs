@@ -58,7 +58,8 @@ pub struct ProcSpec {
     /// Written to stdin, which is then closed (see `keep_stdin_open`).
     pub stdin: Vec<u8>,
     /// Keep stdin open after writing until `on_line` returns true or the run stops.
-    /// For workers that end their session when stdin closes (omp in RPC mode).
+    /// For workers that end their session when stdin closes (omp in RPC mode), and for
+    /// session protocols that get more input while they run (see [`run_with_input`]).
     pub keep_stdin_open: bool,
     pub limits: Limits,
     /// One last argument for a shell command (`sh -c CMD`, `cmd.exe /C CMD`). On Windows it
@@ -102,9 +103,28 @@ pub fn resolve_program(name: &str, path_var: Option<&str>, cwd: &Path) -> Option
 /// resolves.
 pub async fn run<F, W, C>(
     spec: ProcSpec,
+    on_line: F,
+    stderr_out: W,
+    cancel: C,
+) -> io::Result<ProcOutcome>
+where
+    F: FnMut(&[u8], bool) -> bool,
+    W: AsyncWrite + Unpin + Send + 'static,
+    C: Future<Output = ()>,
+{
+    let (_tx, input) = mpsc::unbounded_channel();
+    run_with_input(spec, on_line, stderr_out, cancel, input).await
+}
+
+/// Like [`run`], for session protocols: while stdin is kept open, every message received
+/// on `input` is written to it as it is (the sender adds the newline). Input that arrives
+/// after stdin closed is dropped.
+pub async fn run_with_input<F, W, C>(
+    spec: ProcSpec,
     mut on_line: F,
     stderr_out: W,
     cancel: C,
+    mut input: mpsc::UnboundedReceiver<Vec<u8>>,
 ) -> io::Result<ProcOutcome>
 where
     F: FnMut(&[u8], bool) -> bool,
@@ -122,14 +142,31 @@ where
     let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
     let mut close_tx = Some(close_tx);
     if let Some(mut stdin) = child.stdin().take() {
-        let input = spec.stdin;
+        let first = spec.stdin;
         let keep_open = spec.keep_stdin_open;
         tokio::spawn(async move {
             // A worker that does not read stdin may close it early; that is not an error.
-            let _ = stdin.write_all(&input).await;
+            let _ = stdin.write_all(&first).await;
             let _ = stdin.flush().await;
             if keep_open {
-                let _ = close_rx.await;
+                let mut close_rx = close_rx;
+                let mut input_open = true;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut close_rx => break,
+                        msg = input.recv(), if input_open => match msg {
+                            Some(bytes) => {
+                                if stdin.write_all(&bytes).await.is_err()
+                                    || stdin.flush().await.is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            None => input_open = false,
+                        },
+                    }
+                }
             }
             let _ = stdin.shutdown().await;
         });

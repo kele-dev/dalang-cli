@@ -10,6 +10,8 @@
 //! - `chatty`: prints a line every 100 ms forever.
 //! - `empty`: exits 0 without output.
 //! - `echo-stdin`: reads stdin to the end, prints it as `{"stdin": ...}` and exits 0.
+//! - `chat`: answers every stdin line with `{"echo": line}` at once, and `{"eof":true}` at
+//!   the end of stdin.
 //! - `env`: prints the sorted names of its environment variables as JSON and exits 0.
 //! - `bigline N`: prints a line of N bytes, then `{"after":true}`, and exits 0.
 //! - `exit CODE`: exits with CODE.
@@ -73,6 +75,13 @@ fn main() {
                 let _ = std::io::stdout().flush();
             }
             for _ in lines.by_ref() {}
+            println!("{{\"eof\":true}}");
+        }
+        "chat" => {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                println!("{}", serde_json::json!({ "echo": line }));
+                let _ = std::io::stdout().flush();
+            }
             println!("{{\"eof\":true}}");
         }
         "env" => {
