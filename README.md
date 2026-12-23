@@ -19,7 +19,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
 | | |
 | --- | --- |
-| Now | v0.2.0: the Windows desktop app (Tim, project folders, read-only tasks) and the `mandor` command and MCP server for Windows, macOS and Linux |
+| Now | v0.2.1: the Windows desktop app (Tim, project folders, read-only tasks) and the `mandor` command and MCP server for Windows, macOS and Linux |
 | Earlier | v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
 | Next | v0.3: safe writes. See [Roadmap](#roadmap) |
 
@@ -31,7 +31,9 @@ released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
 ### Desktop app (Windows)
 
 Download `mandor-dev_<version>_x64-setup.exe` from the
-[latest release](https://github.com/kele-dev/mandor-dev/releases/latest) and run it. It
+[latest release](https://github.com/kele-dev/mandor-dev/releases/latest) (under **Assets**)
+and run it. The `mandor-cli-*.msi` file there is the `mandor` command for the terminal, not
+the app. It
 installs Mandor for your Windows user only, so it needs no admin rights and no Rust. It is
 not code-signed yet, so SmartScreen warns the first time: choose **More info**, then
 **Run anyway**. Afterwards, open **Mandor** from the Start menu or from the desktop
@@ -67,7 +69,7 @@ What it prints:
     /|_-_|\
 
 > detected macOS (aarch64-apple-darwin)
-> latest release: v0.2.0
+> latest release: v0.2.1
 > downloading mandor-cli-aarch64-apple-darwin.tar.xz
 > checksum verified
 > installed ~/.local/bin/mandor
@@ -79,7 +81,7 @@ ready. run 'mandor' to get started.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.2.0` |
+| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.2.1` |
 | `MANDOR_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\mandor\bin` on Windows | Where the binary goes |
 | `MANDOR_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Optional; only helps when the GitHub API rate limit is hit |
