@@ -134,6 +134,13 @@ pub enum AgentEvent {
         approval_id: String,
         decision: Option<ApprovalDecision>,
     },
+    /// A message the user added to the running task (steering). `accepted` is false when
+    /// the worker refused it (for example because the turn had just ended).
+    Steered {
+        text: String,
+        accepted: bool,
+        message: Option<String>,
+    },
     Other {
         raw_type: String,
     },

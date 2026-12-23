@@ -128,6 +128,13 @@ pub trait Decoder: Send {
     fn waiting_for_user(&self) -> bool {
         false
     }
+
+    /// Adds a message from the user to the running turn (queued for
+    /// [`Decoder::take_writes`]). Returns false when this worker cannot take one now; the
+    /// worker's answer comes later as [`AgentEvent::Steered`].
+    fn steer(&mut self, _text: &str) -> bool {
+        false
+    }
 }
 
 /// The variable that turns experimental adapters on: a comma-separated list of CLI ids,

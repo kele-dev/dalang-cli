@@ -69,6 +69,19 @@ pub struct TaskRequest {
     pub apply: ApplyMode,
 }
 
+/// What the user sends to a running task.
+#[derive(Debug)]
+pub enum LiveInput {
+    /// The answer to one of the worker's approval requests.
+    Approval(ApprovalAnswer),
+    /// A message added to the running turn. `reply` gets whether the worker can take it;
+    /// the worker's own answer comes later as `AgentEvent::Steered`.
+    Steer {
+        text: String,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
+}
+
 /// A task that has an id and a run folder, ready to run (or already known to fail).
 #[derive(Debug)]
 pub struct Task {
@@ -78,17 +91,18 @@ pub struct Task {
     started: SystemTime,
     clock: Instant,
     allow_experimental: bool,
-    /// Answers to the worker's approval requests, when someone can give them.
-    approvals: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ApprovalAnswer>>>,
+    /// Input from the user while the task runs, when someone is there to give it.
+    live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
 
 impl Task {
-    /// Lets the worker ask for approvals while it runs, on adapters that support it
-    /// (Codex through the app server). Requests come as [`mandor_core::AgentEvent::ApprovalRequest`];
-    /// answer them on the returned sender. Without this, workers ask for nothing.
-    pub fn answer_approvals(&mut self) -> tokio::sync::mpsc::UnboundedSender<ApprovalAnswer> {
+    /// Says someone is there while the task runs, on adapters that support it (Codex
+    /// through the app server): the worker may ask for approvals (they come as
+    /// [`mandor_core::AgentEvent::ApprovalRequest`]) and the user may add messages to the
+    /// running turn. Both go on the returned sender. Without this, workers ask for nothing.
+    pub fn live_input(&mut self) -> tokio::sync::mpsc::UnboundedSender<LiveInput> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        if let Ok(mut slot) = self.approvals.lock() {
+        if let Ok(mut slot) = self.live_input.lock() {
             *slot = Some(rx);
         }
         tx
@@ -251,7 +265,7 @@ impl Runner {
             started,
             clock,
             allow_experimental: req.allow_experimental,
-            approvals: Mutex::new(None),
+            live_input: Mutex::new(None),
         };
         if let Err(e) = self.prepare_inner(&mut task, req.cwd, req.origin, started) {
             task.prep_error = Some(e);
@@ -512,8 +526,8 @@ impl Runner {
         let spec = &worker_spec;
 
         let prompt = prompt::render(spec);
-        let approvals = task.approvals.lock().ok().and_then(|mut slot| slot.take());
-        let ctx = BuildCtx::new(host, &data_dir).interactive(approvals.is_some());
+        let live_input = task.live_input.lock().ok().and_then(|mut slot| slot.take());
+        let ctx = BuildCtx::new(host, &data_dir).interactive(live_input.is_some());
         let spawn = adapter.build(spec, &prompt, &ctx)?;
         let decoder = Arc::new(Mutex::new(adapter.session_decoder(spec, &prompt, &ctx)?));
         for dir in &spawn.create_dirs {
@@ -583,17 +597,23 @@ impl Runner {
         // limit is held.
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let hold_idle = Arc::new(AtomicBool::new(false));
-        let answer_task = approvals.map(|mut rx| {
+        let answer_task = live_input.map(|mut rx| {
             let decoder = decoder.clone();
             let input_tx = input_tx.clone();
             let hold_idle = hold_idle.clone();
             tokio::spawn(async move {
-                while let Some(answer) = rx.recv().await {
+                while let Some(msg) = rx.recv().await {
                     let Ok(mut d) = decoder.lock() else { break };
-                    if d.answer(&answer) {
-                        for out in d.take_writes() {
-                            let _ = input_tx.send(out);
+                    match msg {
+                        LiveInput::Approval(answer) => {
+                            d.answer(&answer);
                         }
+                        LiveInput::Steer { text, reply } => {
+                            let _ = reply.send(d.steer(&text));
+                        }
+                    }
+                    for out in d.take_writes() {
+                        let _ = input_tx.send(out);
                     }
                     hold_idle.store(d.waiting_for_user(), Ordering::Relaxed);
                 }

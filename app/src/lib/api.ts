@@ -234,6 +234,7 @@ export type AgentEvent =
       reason: string | null;
     }
   | { type: "approval_resolved"; approval_id: string; decision: ApprovalDecision | null }
+  | { type: "steered"; text: string; accepted: boolean; message: string | null }
   | { type: "other"; raw_type: string };
 
 export type ApprovalKind = "command" | "file_change";
@@ -304,6 +305,7 @@ export const api = {
   cancelTask: (taskId: string) => invoke<boolean>("cancel_task", { taskId }),
   answerApproval: (taskId: string, approvalId: string, decision: ApprovalDecision) =>
     invoke<boolean>("answer_approval", { taskId, approvalId, decision }),
+  steerTask: (taskId: string, text: string) => invoke<boolean>("steer_task", { taskId, text }),
   liveTasks: () => invoke<TaskInfo[]>("live_tasks"),
   counts: () => invoke<Counts>("counts"),
   setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),

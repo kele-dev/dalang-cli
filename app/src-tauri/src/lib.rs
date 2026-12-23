@@ -119,6 +119,7 @@ pub fn run() {
             commands::change_action,
             commands::cancel_task,
             commands::answer_approval,
+            commands::steer_task,
             commands::live_tasks,
             commands::counts,
             commands::set_paused,

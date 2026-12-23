@@ -368,6 +368,19 @@ pub(crate) fn answer_approval(
 }
 
 #[tauri::command]
+pub(crate) async fn steer_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    text: String,
+) -> Result<bool, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Ok(false);
+    }
+    Ok(state.engine.steer(&task_id, text).await)
+}
+
+#[tauri::command]
 pub(crate) fn live_tasks(state: State<'_, AppState>) -> Vec<TaskInfo> {
     state.engine.live_tasks()
 }

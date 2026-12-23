@@ -17,7 +17,7 @@ use mandor_adapters::HostEnv;
 use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
 use mandor_core::{AgentEvent, ApplyMode, ApprovalAnswer, Timeouts, WorkerResult, Ymd};
-use mandor_runner::{Runner, TaskRequest};
+use mandor_runner::{LiveInput, Runner, TaskRequest};
 use mandor_store::Origin;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -87,8 +87,9 @@ pub(crate) struct Counts {
 struct Live {
     info: TaskInfo,
     cancel: watch::Sender<bool>,
-    /// Answers to the worker's approval requests (cards in the conversation).
-    approvals: tokio::sync::mpsc::UnboundedSender<ApprovalAnswer>,
+    /// Answers to the worker's approval requests (cards in the conversation) and
+    /// messages added to its running turn.
+    input: tokio::sync::mpsc::UnboundedSender<LiveInput>,
 }
 
 #[derive(Debug)]
@@ -176,7 +177,21 @@ impl Engine {
     pub fn answer_approval(&self, task_id: &str, answer: ApprovalAnswer) -> bool {
         let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.get(task_id)
-            .is_some_and(|l| l.approvals.send(answer).is_ok())
+            .is_some_and(|l| l.input.send(LiveInput::Approval(answer)).is_ok())
+    }
+
+    /// Adds a message to a running task's turn. False when the task is not running in
+    /// this window or its worker cannot take one (only Codex through the app server can).
+    pub async fn steer(&self, task_id: &str, text: String) -> bool {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let sent = {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.get(task_id).is_some_and(|l| {
+                l.info.phase == Phase::Running
+                    && l.input.send(LiveInput::Steer { text, reply }).is_ok()
+            })
+        };
+        sent && answer.await.unwrap_or(false)
     }
 
     pub fn cancel_all(&self) {
@@ -319,7 +334,7 @@ impl Engine {
         };
         // Someone is at the window to answer approval requests (Codex through the app
         // server asks for them; other workers ask for nothing).
-        let approvals = task.answer_approvals();
+        let input = task.live_input();
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -328,7 +343,7 @@ impl Engine {
                 Live {
                     info: info.clone(),
                     cancel: cancel_tx,
-                    approvals,
+                    input,
                 },
             );
         }

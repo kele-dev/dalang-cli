@@ -53,6 +53,9 @@
   and **Izinkan sekali**, **Izinkan untuk tugas ini** or **Tolak**; the sidebar marks the
   task *Butuh izin*. The task waits without hitting the idle limit. `mandor run` and the MCP
   server still let Codex ask for nothing.
+- Ctrl+Enter adds a message to an agent's running task instead of queueing a new one
+  (Codex through the app server, `turn/steer`). The message shows under the task as
+  *disisipkan*, or *ditolak* with the reason. Enter still queues a new task.
 - `mandor-proc` can write to a worker's stdin while it runs (`run_with_input`), and
   adapters can answer a session protocol (`Decoder::take_writes`).
 - `app/public/THIRD_PARTY_NOTICES.txt` lists the licenses of the npm packages in the window

@@ -64,6 +64,10 @@
   };
 
   const approvals = $derived(store.pendingApprovals(entry.task_id));
+  /** Messages you added to the running task (Ctrl+Enter). */
+  const steered = $derived(
+    (view?.steps ?? []).filter((e): e is Extract<AgentEvent, { type: "steered" }> => e.type === "steered"),
+  );
 
   const lines = $derived(
     (view?.steps ?? []).map(line).filter((l): l is NonNullable<ReturnType<typeof line>> => !!l),
@@ -157,6 +161,15 @@
     </div>
   {/if}
 
+  {#each steered as s, i (i)}
+    <div class="you steer">
+      <div class={["bubble", { refused: !s.accepted }]}>
+        <span class="muted small">{s.accepted ? "disisipkan" : `ditolak${s.message ? `: ${s.message}` : ""}`}</span>
+        {s.text}
+      </div>
+    </div>
+  {/each}
+
   {#each approvals as request (request.approval_id)}
     <ApprovalCard taskId={entry.task_id} {request} />
   {/each}
@@ -190,6 +203,10 @@
     padding: 6px 12px;
   }
   .focused .bubble { border-color: var(--accent); }
+  .steer { margin: 8px 0 4px; }
+  .steer .bubble { font-size: var(--text-sm); }
+  .steer .small { display: block; font-size: 11px; }
+  .bubble.refused { opacity: 0.65; }
   .task { border-left: 2px solid var(--line); padding: 2px 0 2px 12px; margin-left: 4px; }
   .task.running { border-color: var(--accent); }
   .head { display: flex; gap: 8px; align-items: center; }
