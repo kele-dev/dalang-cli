@@ -1,6 +1,7 @@
 <script lang="ts">
   import { authLabel, CLI_NAMES, type AgentEvent, type CliId } from "./api";
   import Changes from "./Changes.svelte";
+  import { clockDuration } from "./tasks";
   import { store, type Entry } from "./store.svelte";
 
   let { entry, expandAll }: { entry: Entry; expandAll: boolean } = $props();
@@ -50,6 +51,17 @@
     (view?.steps ?? []).map(line).filter((l): l is NonNullable<ReturnType<typeof line>> => !!l),
   );
   const toolCount = $derived((view?.steps ?? []).filter((e) => e.type === "tool_call").length);
+
+  // "Bekerja 2m 14d": how long the worker has run, ticking while it runs.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (phase !== "running") return;
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  const worked = $derived(
+    result ? clockDuration(result.duration_ms) : phase === "running" ? clockDuration(now - entry.created) : null,
+  );
 
   // Plain words for the errors people meet most; others keep the runner's message.
   const ERRORS: Record<string, string> = {
@@ -105,7 +117,7 @@
 
   {#if lines.length}
     <button class="fold" onclick={() => (open = !open)}>
-      {showSteps ? "▾" : "▸"} {toolCount} langkah{phase === "running" ? "…" : ""}
+      {showSteps ? "▾" : "▸"} {phase === "running" ? "Bekerja" : "Dikerjakan"}{worked ? ` ${worked}` : ""} · {toolCount} langkah{phase === "running" ? "…" : ""}
       {#if !showSteps && lines.length}
         <span class="muted last">{lines[lines.length - 1]?.text}</span>
       {/if}
@@ -120,7 +132,7 @@
       </div>
     {/if}
   {:else if phase === "running"}
-    <div class="muted">Menunggu keluaran pertama…</div>
+    <div class="muted">Bekerja {worked} · menunggu keluaran pertama…</div>
   {:else if phase === "queued"}
     <div class="muted">
       {store.counts.paused ? "Antrean dijeda dari tray." : "Antre: agen ini sedang mengerjakan tugas lain."}
