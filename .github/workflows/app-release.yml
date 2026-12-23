@@ -10,8 +10,10 @@
 # the key has one, TAURI_SIGNING_PRIVATE_KEY_PASSWORD) and tauri.conf.json has the
 # matching public key, the setup program is signed and the release also gets its .sig
 # file and latest.json, which installed copies of Mandor read to offer the update.
-# Without the secret or the public key the release still goes out, without update
-# files, and the run says so in a warning.
+# Without the secret or the public key the setup program is still added to the release,
+# but the run ends in an error so the missing update files are noticed; re-run it after
+# adding the secret. The run also fails when the secret's key is not the one the app
+# trusts.
 name: App release
 
 on:
@@ -122,4 +124,13 @@ jobs:
             sleep 30
           done
           echo "::error::No GitHub Release for $TAG after 40 minutes; the installer is in this run's artifacts"
+          exit 1
+      - name: Fail if the release has no update files
+        if: env.SIGN_UPDATE != '1'
+        shell: bash
+        run: |
+          # The setup program is on the release, but installed copies of Mandor will not
+          # be offered it. Add the TAURI_SIGNING_PRIVATE_KEY secret (the private key that
+          # belongs to plugins > updater > pubkey), then re-run this workflow.
+          echo "::error::$TAG has no latest.json or .sig, so installed copies of Mandor will not be offered this update. Add the TAURI_SIGNING_PRIVATE_KEY secret and re-run this workflow."
           exit 1

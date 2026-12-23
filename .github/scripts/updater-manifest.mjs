@@ -26,6 +26,32 @@ if (!signature) {
   process.exit(1);
 }
 
+// The key that signed the setup program must be the one the app trusts
+// (plugins > updater > pubkey), or every installed copy refuses the update. minisign
+// puts the 8-byte key ID right after the 2-byte algorithm name in both the public key
+// and the signature.
+function keyId(minisignText, what) {
+  const line = minisignText.split(/\r?\n/).find((l) => l && !l.startsWith("untrusted comment:") && !l.startsWith("trusted comment:"));
+  const raw = Buffer.from(line ?? "", "base64");
+  if (raw.length < 10) {
+    console.error(`cannot read the key ID of the ${what}`);
+    process.exit(1);
+  }
+  return raw.subarray(2, 10).reverse().toString("hex").toUpperCase();
+}
+const conf = JSON.parse(readFileSync("app/src-tauri/tauri.conf.json", "utf8"));
+const pubkey = conf.plugins?.updater?.pubkey ?? "";
+const trusted = keyId(Buffer.from(pubkey, "base64").toString("utf8"), "public key in tauri.conf.json");
+const signedWith = keyId(Buffer.from(signature, "base64").toString("utf8"), "signature");
+if (trusted !== signedWith) {
+  console.error(
+    `::error::The setup program is signed with updater key ${signedWith}, but the app trusts key ${trusted}. ` +
+      "Put the private key that belongs to the public key in tauri.conf.json into the TAURI_SIGNING_PRIVATE_KEY secret.",
+  );
+  process.exit(1);
+}
+console.log(`signed with updater key ${signedWith}, the key the app trusts`);
+
 function changelogNotes(v) {
   let text;
   try {

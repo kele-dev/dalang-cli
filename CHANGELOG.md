@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-23
+
+Unduh app Windows: **`mandor-dev_0.3.1_x64-setup.exe`** (di bagian **Assets** di bawah).
+File `mandor-cli-*.msi` adalah perintah `mandor` untuk terminal, bukan app-nya.
+
+Pasang versi ini sendiri sekali (unduh dan jalankan setup.exe di atas). Setelah itu Mandor
+memberi tahu dan memasang update berikutnya dari dalam app.
+
+### Fixed
+
+- Update notices now work. 0.3.0 trusted an updater key whose private half is no longer
+  available, so no update could ever be signed for it and 0.3.0 shipped without update
+  files. 0.3.1 trusts a new updater key (ID `456E839A20BFB999`), and its releases are signed with
+  it. Install 0.3.1 by hand once; later versions arrive through **Update sekarang**.
+- The App release run now ends in an error when a release has no update files (no
+  `TAURI_SIGNING_PRIVATE_KEY` secret), and when the secret's key is not the one the app
+  trusts, instead of only a warning. The setup program is still added to the release, and
+  re-running the workflow after fixing the secret adds the update files.
+
 ## 0.3.0 - 2026-12-23
 
 Unduh app Windows: **`mandor-dev_0.3.0_x64-setup.exe`** (di bagian **Assets** di bawah).
@@ -12,7 +31,7 @@ worktree, and you apply, discard or undo their changes from a diff. The window g
 columns, a "file berubah" card and a better diff viewer; Codex can run through
 `codex app-server` (opt-in) with approval cards and messages added to a running task;
 `mandor.json` and `/setup` prepare the worktree; and Mandor now tells you when a new
-version is out. From this version on, updates install from inside the app.
+version is out. (Update notices start working in 0.3.1; see above.)
 
 ### Added
 
