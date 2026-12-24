@@ -15,6 +15,9 @@
   another process of the same Windows user can read that file and use the pipe.
 - The folder's write mode, check and setup commands hold for forwarded tasks, which use the
   app's API keys and settings.
+- Windows notifications when the window is not in front: an approval request, changes waiting
+  for Terapkan or Buang, or a task that ends. Tasks from MCP notify only when they need you.
+  A click opens the task. Turn it off in **Pengaturan > Jendela dan tray**.
 
 ### Changed
 

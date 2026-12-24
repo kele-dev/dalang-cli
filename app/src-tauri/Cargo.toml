@@ -37,6 +37,8 @@ tokio = { workspace = true, features = ["sync", "time", "macros", "process"] }
 # environment only (the app is Windows-first).
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+# Toasts with a click handler (the official Tauri plugin does not report clicks on desktop).
+tauri-winrt-notification = "0.9"
 
 [dev-dependencies]
 tempfile.workspace = true

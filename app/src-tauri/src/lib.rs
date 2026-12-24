@@ -4,8 +4,8 @@
 //! CLI) hands tasks to it, and it runs the workers with the same crates as the CLI
 //! (`mandor-runner`, `mandor-adapters`, `mandor-core`). This crate holds the window's
 //! commands, the task engine, the app's settings and Tim (`app.json`), API keys in
-//! Credential Manager, the tray, update notices (`updater`) and the terminal panel
-//! (`terminal`).
+//! Credential Manager, the tray, update notices (`updater`), the terminal panel
+//! (`terminal`) and Windows notifications (`notify`).
 
 mod commands;
 mod config;
@@ -14,6 +14,8 @@ mod engine;
 mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mcp;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod notify;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rules;
 mod terminal;
