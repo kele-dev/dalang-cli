@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- A terminal in the window for the folder's main agent. The **Terminal** tab next to
+  **Percakapan** (or Ctrl+`) runs Claude Code or Codex, as the Tim's main agent, in the
+  folder in a real pseudo-terminal (ConPTY), and you type in it yourself. Mandor sends it
+  only what you type or paste, never presses Enter for you and never reads its screen.
+  With a subscription login the CLI's API key variables are left out of the session; with
+  an API key login the stored key is passed on. Ctrl+C copies a selection, Ctrl+V pastes,
+  **Mulai ulang** starts it again. Closing the window while it runs hides Mandor to the
+  tray. xterm.js (MIT) draws it and loads the first time a terminal opens.
+- `mandor-term`, the crate behind the panel (`portable-pty`).
+
 ## 0.3.1 - 2026-12-23
 
 Unduh app Windows: **`mandor-dev_0.3.1_x64-setup.exe`** (di bagian **Assets** di bawah).

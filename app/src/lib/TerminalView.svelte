@@ -1,0 +1,76 @@
+<script lang="ts">
+  // The folder's main agent in a terminal, typed in by the user.
+  import { onDestroy, onMount } from "svelte";
+  import { store } from "./store.svelte";
+  import { terms } from "./terminal.svelte";
+  import { termStatus } from "./termstate.svelte";
+
+  let { project }: { project: string } = $props();
+
+  let host: HTMLDivElement;
+  let observer: ResizeObserver | null = null;
+
+  const status = $derived(termStatus[project]);
+  const authText = $derived(
+    status?.auth === "subscription" ? "login langganan" : status?.auth === "api_key" ? "API key" : "",
+  );
+
+  onMount(() => {
+    terms.attach(project, host);
+    observer = new ResizeObserver(() => terms.fit(project));
+    observer.observe(host);
+  });
+
+  onDestroy(() => observer?.disconnect());
+
+  function restart() {
+    void terms.restart(project, host);
+  }
+</script>
+
+<div class="wrap">
+  <div class="bar">
+    {#if status?.cliName}
+      <span><strong>{status.cliName}</strong> <span class="muted">· {authText}</span></span>
+    {:else if status?.state === "starting"}
+      <span class="muted">Menjalankan agen utama…</span>
+    {/if}
+    {#if status?.state === "exited"}<span class="muted">{status.message}</span>{/if}
+    <span class="spacer"></span>
+    <span class="muted hint">Kamu yang mengetik di sini. Ctrl+` kembali ke percakapan.</span>
+    {#if status && status.state !== "starting"}
+      <button class="small" onclick={restart}>{status.state === "running" ? "Mulai ulang" : "Jalankan lagi"}</button>
+    {/if}
+  </div>
+  {#if status?.state === "failed"}
+    <div class="failed">
+      <p>{status.message}</p>
+      <div class="row">
+        <button class="small primary" onclick={restart}>Coba lagi</button>
+        {#if !store.team}
+          <span class="muted">Terminal menjalankan agen utama Tim folder ini.</span>
+        {/if}
+      </div>
+    </div>
+  {/if}
+  <div class="screen" bind:this={host}></div>
+</div>
+
+<style>
+  .wrap { display: grid; grid-template-rows: auto auto 1fr; height: 100%; min-height: 0; }
+  .bar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--text-sm);
+  }
+  .spacer { flex: 1; }
+  .hint { font-size: var(--text-xs); }
+  .failed { margin: 12px 16px; padding: 10px 12px; border: 1px solid var(--bad); border-radius: var(--radius); }
+  .failed p { margin: 0 0 8px; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .screen { min-height: 0; padding: 6px 0 6px 12px; overflow: hidden; }
+  .screen :global(.term-host) { width: 100%; height: 100%; }
+</style>

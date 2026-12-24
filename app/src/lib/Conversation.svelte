@@ -13,6 +13,7 @@
   import { store } from "./store.svelte";
   import ProjectFileBanner from "./ProjectFileBanner.svelte";
   import TaskBlock from "./TaskBlock.svelte";
+  import { fromTerminal, termRunning } from "./termstate.svelte";
   import UndoList from "./UndoList.svelte";
 
   let { onPickFolder }: { onPickFolder: () => void } = $props();
@@ -390,6 +391,7 @@
   }
 
   function onGlobalKey(e: KeyboardEvent) {
+    if (fromTerminal(e)) return;
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "o") {
       e.preventDefault();
       expandAll = !expandAll;
@@ -457,12 +459,38 @@
       {:else}
         <button class="small" onclick={() => { store.view = "teams"; store.editTeam = "new:claude-codex"; }}>Susun Tim</button>
       {/if}
-      <button class="small mode right" title="Mode tulis (Shift+Tab)" onclick={cycleMode}>
+      <div class="seg right" role="tablist" aria-label="Tampilan tengah">
+        <button role="tab" aria-selected={store.centerTab === "chat"} class={["small", { on: store.centerTab === "chat" }]} onclick={() => (store.centerTab = "chat")}>Percakapan</button>
+        <button
+          role="tab"
+          aria-selected={store.centerTab === "terminal"}
+          class={["small", { on: store.centerTab === "terminal" }]}
+          title="Agen utama di terminal, kamu yang mengetik (Ctrl+`)"
+          disabled={!store.team}
+          onclick={() => (store.centerTab = "terminal")}
+        >
+          Terminal{#if termRunning(store.current)}<span class="dot" aria-label="berjalan"></span>{/if}
+        </button>
+      </div>
+      <button class="small mode" title="Mode tulis (Shift+Tab)" onclick={cycleMode}>
         {writeModeLabel(writeMode)}
       </button>
       <button class="small" title="Lupakan folder ini dari daftar" onclick={() => store.current && store.forgetProject(store.current)}>Lupakan folder</button>
     </div>
 
+    {#if store.centerTab === "terminal" && store.team && store.current}
+      {#key store.current}
+        <div class="termarea">
+          {#await import("./TerminalView.svelte")}
+            <div class="muted loading">Memuat terminal…</div>
+          {:then m}
+            <m.default project={store.current} />
+          {:catch e}
+            <div class="note bad">Terminal tidak bisa dimuat: {errorText(e)}</div>
+          {/await}
+        </div>
+      {/key}
+    {:else}
     <div class="transcript" bind:this={scroller}>
       <div class="column">
       <ProjectFileBanner />
@@ -517,6 +545,7 @@
       </div>
       </div>
     </div>
+    {/if}
   </div>
 {/if}
 
@@ -526,6 +555,12 @@
   .column { max-width: var(--content-w); margin: 0 auto; width: 100%; }
   .composer { position: relative; }
   .mode { color: var(--accent); }
+  .seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+  .seg button { border: none; background: transparent; }
+  .seg button.on { background: var(--panel-2); color: var(--text); }
+  .dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--ok); vertical-align: middle; }
+  .termarea { grid-row: 2 / -1; min-height: 0; }
+  .loading { padding: 16px; }
   .teambar {
     display: flex;
     gap: 12px;

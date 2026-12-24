@@ -16,7 +16,9 @@
     "@pierre/diffs": "1.7.3",
     "@shikijs/langs": "4.8.2",
     "@tauri-apps/api": "^2.13.0",
-    "@tauri-apps/plugin-dialog": "^2.9.0"
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
