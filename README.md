@@ -19,9 +19,9 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 
 | | |
 | --- | --- |
-| Now | v0.3.1: a new updater key, so update notices work from here on. v0.3.0: safe writes (Tulis aman) in the Windows desktop app, the `mandor` command and the MCP server, a three-column window, approval cards for Codex, `mandor.json`, and update notices |
-| Earlier | v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | v0.4: the main CLI inside Mandor. See [Roadmap](#roadmap) |
+| Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
+| Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
+| Next | The rest of v0.4: `mandor mcp` over a named pipe and notifications. See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -77,7 +77,7 @@ What it prints:
     /|_-_|\
 
 > detected macOS (aarch64-apple-darwin)
-> latest release: v0.3.1
+> latest release: v0.4.0
 > downloading mandor-cli-aarch64-apple-darwin.tar.xz
 > checksum verified
 > installed ~/.local/bin/mandor
@@ -89,7 +89,7 @@ ready. run 'mandor' to get started.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.3.1` |
+| `MANDOR_VERSION` | latest release | Tag to install, for example `v0.4.0` |
 | `MANDOR_INSTALL_DIR` | `~/.local/bin`, or `%LOCALAPPDATA%\Programs\mandor\bin` on Windows | Where the binary goes |
 | `MANDOR_NO_MODIFY_PATH` | unset | Leave your shell profile or user `PATH` alone |
 | `GITHUB_TOKEN` / `GH_TOKEN` | `gh auth token` if `gh` is signed in | Optional; only helps when the GitHub API rate limit is hit |
@@ -347,7 +347,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 - **Windows first.** A per-user NSIS setup program that needs no admin rights. The first
   builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
   comes later.
-- **A real terminal for the main agent (v0.4, first part in Unreleased).** The **Terminal**
+- **A real terminal for the main agent (v0.4.0).** The **Terminal**
   tab next to **Percakapan** (or Ctrl+`) runs the main agent of the folder's Tim, Claude
   Code or Codex, in a pseudo-terminal (ConPTY) in the folder, and you type in it yourself.
   It is the CLI's own program with its own login: with a subscription login Mandor removes
@@ -423,7 +423,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | --- | --- |
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
-| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex, `mandor mcp` over a named pipe, notifications |
+| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` over a named pipe, notifications |
 | v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
