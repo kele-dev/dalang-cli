@@ -1,7 +1,7 @@
 <script lang="ts">
   // The undo list of the open folder: tasks whose changes are applied, newest first.
   // Opened with /undo or by pressing Esc twice.
-  import { errorText, type WriteOutcome } from "./api";
+  import { errorText, taskAgentLabel, type WriteOutcome } from "./api";
   import { store } from "./store.svelte";
 
   let items: [string, WriteOutcome][] = $state([]);
@@ -51,7 +51,7 @@
   {:else}
     {#each items as [id, w] (id)}
       <div class="item">
-        <code>@{goalOf(id)?.agent ?? "?"}</code>
+        <code>{goalOf(id) ? taskAgentLabel(goalOf(id)!) : "?"}</code>
         <span class="goal">{goalOf(id)?.goal ?? id}</span>
         <span class="muted small">{w.files.length} file</span>
         <button class="small" disabled={busy !== null} onclick={() => undo(id)}>

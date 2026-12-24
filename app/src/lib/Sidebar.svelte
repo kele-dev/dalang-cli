@@ -2,7 +2,7 @@
   // The left column: folders with their tasks and each task's status, newest first.
   // Tasks that wait for you or are running stay on top; finished ones fold under
   // "Selesai". Tim, Pekerja and Pengaturan sit at the bottom.
-  import { folderName } from "./api";
+  import { folderName, taskAgentLabel } from "./api";
   import { store, type Entry, type View } from "./store.svelte";
   import { ago, taskStatus, type Status } from "./tasks";
   import Badge from "./ui/Badge.svelte";
@@ -81,7 +81,7 @@
   >
     <span class="goal">{r.entry.goal || "(tanpa judul)"}</span>
     <span class="meta">
-      <span class="muted">@{r.entry.agent} · {ago(r.entry.created, now)}</span>
+      <span class="muted">{taskAgentLabel(r.entry)} · {ago(r.entry.created, now)}</span>
       <Badge tone={r.status.tone} dot={r.status.tone === "accent"}>{r.status.label}</Badge>
     </span>
   </button>

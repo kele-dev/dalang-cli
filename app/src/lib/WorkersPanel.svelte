@@ -1,6 +1,6 @@
 <script lang="ts">
   // The Pekerja tab of the right panel: running and queued tasks of every folder.
-  import { authLabel, CLI_NAMES, folderName, type CliId } from "./api";
+  import { authLabel, CLI_NAMES, folderName, taskAgentLabel, type CliId } from "./api";
   import { store } from "./store.svelte";
   import { taskStatus } from "./tasks";
   import Badge from "./ui/Badge.svelte";
@@ -33,7 +33,7 @@
       <div class="row">
         <div class="top">
           <Badge tone={s.tone} dot={t.phase === "running"}>{s.label}</Badge>
-          <code>@{t.agent}</code>
+          <code>{taskAgentLabel(t)}</code>
           <span class="muted small">{CLI_NAMES[t.cli as CliId] ?? t.cli_name} · {authLabel(t.auth)}</span>
           <span class="spacer"></span>
           <button class="small danger" onclick={() => store.cancel(t.task_id)}>Batalkan</button>

@@ -200,8 +200,6 @@ impl Runner {
                                 .to_string(),
                         );
                     }
-                    let now = now_unix();
-                    let _ = store.sweep_orphans(&rfc3339_utc(now), now, mandor_proc::process_alive);
                     Some(StoreHandle(Arc::new(Mutex::new(store))))
                 }
                 Err(e) => {
@@ -210,11 +208,24 @@ impl Runner {
                 }
             },
         };
-        Self {
+        let runner = Self {
             host,
             data_dir,
             store,
             store_warning,
+        };
+        runner.sweep_orphans();
+        runner
+    }
+
+    /// Marks tasks whose owner process died as orphaned.
+    pub fn sweep_orphans(&self) {
+        if let Some(store) = &self.store {
+            let now = now_unix();
+            store.call_sync(|s| {
+                s.sweep_orphans(&rfc3339_utc(now), now, mandor_proc::process_alive)
+                    .ok()
+            });
         }
     }
 

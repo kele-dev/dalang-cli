@@ -81,7 +81,7 @@ pub enum ChangeKind {
     Deleted,
 }
 
-/// One changed file. `path` is relative to the task's working directory, with `/`.
+/// One changed file. `path` is relative to the repository root, with `/`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDiff {
     pub path: String,

@@ -22,6 +22,7 @@ mandor-term = { path = "crates/mandor-term", version = "0.4.0" }
 clap = { version = "4.5", features = ["derive"] }
 directories = "6"
 fd-lock = "4"
+getrandom = "0.4"
 libc = "0.2"
 process-wrap = { version = "11", default-features = false }
 rmcp = { version = "3.16", default-features = false }

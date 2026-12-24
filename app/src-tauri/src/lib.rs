@@ -12,6 +12,10 @@ mod config;
 mod detect;
 mod engine;
 mod keys;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mcp;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod rules;
 mod terminal;
 mod tray;
 mod updater;
@@ -31,6 +35,8 @@ pub(crate) struct AppState {
     pub engine: Arc<Engine>,
     /// Open terminal panels (the folder's main agent, typed in by the user).
     pub terms: terminal::TermHub,
+    /// The named pipe the `mandor mcp` CLI reaches the app through.
+    pub pipe: mcp::PipeState,
     config: Mutex<AppConfig>,
     data_dir: Option<PathBuf>,
     /// Why `app.json` could not be read, if it could not.
@@ -51,6 +57,7 @@ impl AppState {
         Self {
             engine: Arc::new(Engine::new(&config.settings)),
             terms: terminal::TermHub::default(),
+            pipe: mcp::PipeState::default(),
             config: Mutex::new(config),
             data_dir,
             config_warning,
@@ -90,6 +97,7 @@ pub fn run() {
         .manage(updater::PendingUpdate::default())
         .setup(|app| {
             tray::create(app.handle())?;
+            mcp::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -151,7 +159,11 @@ pub fn run() {
         Ok(app) => app.run(|app, event| {
             // The user's terminal sessions end with the app, not after it.
             if let RunEvent::Exit = event {
-                app.state::<AppState>().terms.close_all();
+                let state = app.state::<AppState>();
+                state.terms.close_all();
+                if let Some(dir) = &state.data_dir {
+                    state.pipe.remove_descriptor(dir);
+                }
             }
         }),
         Err(e) => {
@@ -184,6 +196,13 @@ pub(crate) fn request_quit(app: &tauri::AppHandle) {
 /// Cancels every task, waits a little for the process trees to stop and their results
 /// to be written, then quits.
 pub(crate) async fn quit_after_cancel(app: &tauri::AppHandle, engine: &Engine) {
+    engine.set_closing(true);
+    {
+        let state = app.state::<AppState>();
+        if let Some(dir) = &state.data_dir {
+            state.pipe.remove_descriptor(dir);
+        }
+    }
     engine.cancel_all();
     for _ in 0..100 {
         if engine.active() == 0 {

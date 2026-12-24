@@ -564,3 +564,129 @@ fn writing_needs_a_repository_and_a_known_cli() {
     assert_eq!(env.worktrees_left(), 0);
     assert_eq!(env.git_worktrees(), 1);
 }
+
+#[test]
+fn a_repository_with_its_files_elsewhere_is_refused() {
+    let env = Env::new();
+    env.install("claude", json!({}));
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    std::fs::write(elsewhere.path().join("keep.txt"), "untouched\n").expect("write");
+    let before = std::fs::read(elsewhere.path().join("keep.txt")).expect("read");
+    git(
+        env.work.path(),
+        &[
+            "config",
+            "core.worktree",
+            &elsewhere.path().to_string_lossy(),
+        ],
+    );
+
+    let w = env.work.path().to_string_lossy().into_owned();
+    let r = env.cmd(&[
+        "run",
+        "--json",
+        "-C",
+        &w,
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "Ubah a.txt",
+    ]);
+    assert_ne!(r.code, 0, "{r:?}");
+    let text = format!("{}{}", r.stdout, r.stderr);
+    assert!(text.contains("keeps its files in another folder"), "{text}");
+
+    let after = std::fs::read(elsewhere.path().join("keep.txt")).expect("read");
+    assert_eq!(before, after);
+    let entries = std::fs::read_dir(elsewhere.path()).expect("dir").count();
+    assert_eq!(entries, 1);
+}
+
+/// Points `link` at `target`: a junction on Windows (no administrator needed), a symlink
+/// elsewhere.
+fn make_link(link: &Path, target: &Path) {
+    #[cfg(windows)]
+    {
+        let out = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("cmd");
+        assert!(
+            out.status.success(),
+            "mklink: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("symlink");
+}
+
+#[test]
+fn a_write_behind_a_link_to_another_folder_is_held_and_never_applied() {
+    let env = Env::new();
+    let outside = tempfile::tempdir().expect("tempdir");
+    let work = env.work.path();
+    make_link(&work.join("link"), outside.path());
+    env.install(
+        "claude",
+        json!({ "write_files": { "link/x.txt": "escaped\n" } }),
+    );
+    let (r, v) = env.run(&["--cli", "claude", "--kind", "edit", "Write link/x.txt"]);
+    assert_eq!(v["write"]["state"], "pending", "{r:?} {v}");
+    assert_eq!(v["write"]["held"], "out_of_scope", "{v}");
+    assert_eq!(std::fs::read_dir(outside.path()).expect("read").count(), 0);
+
+    let task = id(&v);
+    let a = env.cmd(&["apply", "--force", &task]);
+    assert_eq!(a.code, 2, "{a:?}");
+    assert!(a.stderr.contains("behind a link"), "{}", a.stderr);
+    assert_eq!(std::fs::read_dir(outside.path()).expect("read").count(), 0);
+}
+
+#[test]
+fn a_link_to_a_sibling_folder_of_the_same_repository_is_held_too() {
+    let env = Env::new();
+    let work = env.work.path().to_path_buf();
+    std::fs::create_dir_all(work.join("app")).expect("mkdir");
+    std::fs::create_dir_all(work.join("ro")).expect("mkdir");
+    std::fs::write(work.join("app").join("a.txt"), "app\n").expect("write");
+    std::fs::write(work.join("ro").join("a.txt"), "read only\n").expect("write");
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "folders"]);
+    // Inside the task's folder, a link to the read-only sibling of the same repository.
+    make_link(&work.join("app").join("link"), &work.join("ro"));
+
+    env.install(
+        "claude",
+        json!({ "write_files": { "link/x.txt": "escaped\n" } }),
+    );
+    let app = work.join("app").to_string_lossy().into_owned();
+    let r = env.cmd(&[
+        "run",
+        "--json",
+        "-C",
+        &app,
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "Write link/x.txt",
+    ]);
+    let v: Value = serde_json::from_str(&r.stdout).unwrap_or_else(|e| panic!("{e}: {r:?}"));
+    assert_eq!(v["write"]["state"], "pending", "{r:?} {v}");
+    assert_eq!(v["write"]["held"], "out_of_scope", "{v}");
+    assert!(!work.join("ro").join("x.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(work.join("ro").join("a.txt")).expect("read"),
+        "read only\n"
+    );
+
+    let task = id(&v);
+    let a = env.cmd(&["apply", "--force", &task]);
+    assert_eq!(a.code, 2, "{a:?}");
+    assert!(a.stderr.contains("behind a link"), "{}", a.stderr);
+    assert!(!work.join("ro").join("x.txt").exists());
+}

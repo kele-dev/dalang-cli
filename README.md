@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4: `mandor mcp` over a named pipe and notifications. See [Roadmap](#roadmap) |
+| Next | The rest of v0.4: notifications. Finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -220,10 +220,11 @@ claude mcp add mandor -- mandor mcp
 codex mcp add mandor -- mandor mcp
 ```
 
-The server needs the worker keys in its own environment (for example `CODEX_API_KEY` when
-Claude Code delegates to Codex, `ANTHROPIC_API_KEY` when Codex delegates to Claude Code).
-Check how your main CLI passes environment variables to MCP servers. Keys are never sent
-through MCP and never shown by `mandor_workers`.
+Without the app, the server needs the worker keys in its own environment (for example
+`CODEX_API_KEY` when Claude Code delegates to Codex, `ANTHROPIC_API_KEY` when Codex delegates
+to Claude Code). Check how your main CLI passes environment variables to MCP servers. Keys are
+never sent through MCP and never shown by `mandor_workers`. A task forwarded to the app (see
+[Forwarding to the app](#forwarding-to-the-app-windows)) uses the app's environment instead.
 
 | Tool | Input | Notes |
 | --- | --- | --- |
@@ -240,9 +241,43 @@ subscription; the rest wait as `queued`. The worker's summary comes back fenced 
 as data, because a worker can read files or pages that contain prompt injection. When the
 server is started from inside a worker (`MANDOR_DEPTH` set), it refuses to delegate.
 
-Tasks from MCP never get an `accept` command, so a model never picks a shell command for
-Mandor to run; give checks with `mandor run --accept` or in the app. Undo is yours too
-(`mandor undo` or the app), never a tool.
+Tasks from MCP never get an `accept` command from the model, so a model never picks a shell
+command for Mandor to run; give checks with `mandor run --accept`, or in the app, where the
+folder's own settings supply them (see below). Undo is yours too (`mandor undo` or the app),
+never a tool.
+
+### Forwarding to the app (Windows)
+
+On Windows, while the Mandor app runs, `mandor mcp` forwards each tool call to the app over a
+local named pipe. The choice is made per call: with the app reachable the task runs in the
+app, otherwise in `mandor mcp` as before. Opening or closing the app does not end the main
+CLI's MCP session. There is no setup and no setting.
+
+- A forwarded task shows live in the window as `<cli> lewat MCP` when its folder is in the
+  app's folder list, always in the **Pekerja** tab, and it can be cancelled there. Codex
+  through the app server can ask for approval there (see
+  [Codex through `codex app-server`](#codex-through-codex-app-server-opt-in)). It keeps running
+  when the main CLI closes; tasks that `mandor mcp` ran itself still stop with it.
+- The folder's write mode holds. **Baca saja** refuses tasks that write. **Tulis dengan
+  persetujuan** keeps the changes for you and refuses `mandor_apply`. **Tulis otomatis**
+  applies as requested. The folder's own check and setup commands run for a task in the
+  project folder itself; a task in a subfolder of a project with such commands waits for you
+  instead. A model still never supplies a shell command. When Mandor cannot tell which folder
+  a path is (some network paths), a task that writes is refused. Without the app,
+  `mandor mcp` does not know the folder's mode, so the mode protects a folder from MCP tasks
+  only while the app is reachable. The mode is read when the task is accepted: changing it
+  later does not affect a task that already waits or runs. At most 32 main CLI sessions use
+  the app at once; further ones run as without the app.
+- When the app closes during a call that starts or applies something, the tool answers that
+  it may or may not have taken effect, and it never runs it a second time by itself.
+- A forwarded task uses the app's environment: its API keys (environment or Credential
+  Manager), experimental adapters and Codex transport, not those of the process that started
+  `mandor mcp`.
+- Security: the pipe name is random on each start, and remote clients are refused. The name
+  and two secrets are in `app-pipe.json` in your data folder, and both sides check the
+  secrets before any MCP byte. Forwarding never happens inside a worker or in CI. Known limit:
+  another process of the same Windows user can read that file and use the
+  pipe.
 
 ### Safe writes (Tulis aman)
 
@@ -253,6 +288,9 @@ touches your folder while it runs:
    `HEAD`, or a snapshot of your uncommitted changes to tracked files (`git stash create`,
    which leaves your folder, index and stash list alone). Files git does not track are
    not in it. Your folder must be in a git repository with at least one commit.
+   The repository's root must be the folder or one of its parents: a repository that keeps its
+   files elsewhere (`core.worktree`) is refused, for every task that writes, from the app, the
+   CLI or MCP.
 2. With `--setup <command>` (or `/setup` in the app), the command runs first in the
    worktree, with the same environment and limits as the accept check below, for example
    `npm ci` because a worktree has no installed packages. What it makes or changes is not
@@ -263,6 +301,8 @@ touches your folder while it runs:
    Codex with `--sandbox workspace-write`. Agy, OpenCode and omp stay read-only.
 4. Mandor collects the changes as a patch (`changes.patch`) and checks every file against
    the scope. A file outside the scope holds the patch (`out_of_scope`, exit code 1).
+   A change behind a link (junction or symlink) to another folder is held and cannot be
+   applied, also not with force.
 5. Your `accept` command runs in the worktree, with your environment minus anything that
    looks like a key, token or password, and `MANDOR_DEPTH=1`. A failing check holds the
    patch (`accept_failed`, exit code 1). It may run 10 minutes.
@@ -358,9 +398,10 @@ Windows setup program on every pull request (see Testing). The design in short:
   type or paste (and the terminal's standard replies to the program's own queries, as in
   any terminal). Ctrl+C copies when text is selected, Ctrl+V pastes. Closing the window
   while a terminal runs hides Mandor to the tray; quitting ends the session.
-- **The `mandor` command and `mandor mcp` stay.** From v0.4, `mandor mcp` forwards tool
-  calls to the running app over a local named pipe on Windows; without the app (macOS,
-  Linux) it runs tasks itself, as it does today.
+- **The `mandor` command and `mandor mcp` stay.** Not released yet: on Windows, `mandor mcp`
+  forwards tool calls to the running app over a local named pipe (see
+  [Forwarding to the app](#forwarding-to-the-app-windows)). Without the app (macOS, Linux) it
+  runs tasks itself, as it does today.
 
 ### What the app does in v0.2
 
@@ -423,7 +464,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | --- | --- |
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
-| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` over a named pipe, notifications |
+| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications |
 | v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
@@ -501,9 +542,10 @@ The same session is what steering a running worker and a clean interrupt will bu
   new task, which waits in the agent's queue. The conversation shows the message under the
   task as *disisipkan* (or *ditolak* with Codex's reason). Other workers cannot take one, and
   the window says so.
-- **`mandor run` and `mandor mcp`** run with approval policy `never`: nobody is there to
-  answer, so Codex stays in the sandbox and asks for nothing; any request it still sends is
-  declined.
+- **`mandor run` and `mandor mcp`** run with approval policy `never` when the task does not
+  run in the app: nobody is there to answer, so Codex stays in the sandbox and asks for
+  nothing; any request it still sends is declined. A task that `mandor mcp` forwards to the
+  app asks for approval there, like a task from the window.
 
 - API key mode: Mandor starts Codex with an empty, Mandor-owned `CODEX_HOME`
   (`isolated/codex` in the data folder) and `cli_auth_credentials_store="ephemeral"`, then

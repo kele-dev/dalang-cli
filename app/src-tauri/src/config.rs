@@ -295,7 +295,7 @@ pub(crate) fn canonical_folder(path: &str) -> Result<PathBuf, String> {
 
 /// `canonicalize` on Windows returns `\\?\C:\...`; the plain form is what users and
 /// worker CLIs expect.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));

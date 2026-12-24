@@ -20,6 +20,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 mandor-core.workspace = true
 mandor-adapters.workspace = true
+mandor-mcp.workspace = true
 mandor-proc.workspace = true
 mandor-runner.workspace = true
 mandor-store.workspace = true
