@@ -8,7 +8,13 @@ use std::path::Path;
 use mandor_core::{ApplyState, ApprovalKind, RunStatus, WorkerResult};
 use tauri::AppHandle;
 #[cfg(windows)]
-use tauri::{Emitter, Manager};
+use tauri::Manager;
+#[cfg(windows)]
+use windows::Data::Xml::Dom::XmlDocument;
+#[cfg(windows)]
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+#[cfg(windows)]
+use windows::core::HSTRING;
 
 #[cfg(windows)]
 use crate::AppState;
@@ -16,6 +22,60 @@ use crate::engine::TaskInfo;
 
 /// Event that asks the window to open a task, after its notification was clicked.
 pub(crate) const EVENT_OPEN_TASK: &str = "mandor://open-task";
+
+/// The scheme of the links a notification opens. The installer registers it from
+/// `plugins.deep-link` in `tauri.conf.json`.
+const SCHEME: &str = "mandor";
+
+/// A task that a `mandor://open-task` link names. The window gets it as `project` and `task_id`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct OpenTask {
+    pub project: String,
+    pub task_id: String,
+}
+
+/// The task id becomes part of a path, so it must be exactly 26 ASCII letters or digits.
+fn valid_task_id(id: &str) -> bool {
+    id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The link that opens a task, or `None` when the task id is not valid.
+fn link(task: &OpenTask) -> Option<String> {
+    if !valid_task_id(&task.task_id) {
+        return None;
+    }
+    let mut url = tauri::Url::parse(&format!("{SCHEME}://open-task")).ok()?;
+    url.query_pairs_mut()
+        .append_pair("project", &task.project)
+        .append_pair("task", &task.task_id);
+    Some(url.to_string())
+}
+
+/// The task of the first valid link among the arguments of a second start.
+pub(crate) fn opened(args: &[String]) -> Option<OpenTask> {
+    args.iter().find_map(|arg| {
+        let url = tauri::Url::parse(arg).ok()?;
+        if url.scheme() != SCHEME || url.host_str() != Some("open-task") {
+            return None;
+        }
+        if !matches!(url.path(), "" | "/") {
+            return None;
+        }
+        let (mut project, mut task) = (None, None);
+        for (key, value) in url.query_pairs() {
+            match &*key {
+                "project" => project = Some(value.into_owned()),
+                "task" => task = Some(value.into_owned()),
+                _ => {}
+            }
+        }
+        let task_id = task.filter(|id| valid_task_id(id))?;
+        Some(OpenTask {
+            project: project?,
+            task_id,
+        })
+    })
+}
 
 /// The app id the installer sets on the Start menu shortcut. A build that was never
 /// installed has no such shortcut, so its notifications do not show.
@@ -123,10 +183,9 @@ pub(crate) fn show(app: &AppHandle, info: &TaskInfo, notice: Notice) {
     if muted || state.engine.is_closing() || main_window_in_front(app) {
         return;
     }
-    let app = app.clone();
     let project = info.project.clone();
     let task_id = info.task_id.clone();
-    tauri::async_runtime::spawn_blocking(move || toast(&app, &notice, project, task_id));
+    tauri::async_runtime::spawn_blocking(move || toast(&notice, OpenTask { project, task_id }));
 }
 
 #[cfg(not(windows))]
@@ -142,23 +201,31 @@ fn main_window_in_front(app: &AppHandle) -> bool {
     })
 }
 
-/// Shows the toast. A click opens the window and asks it to open the task.
+/// Shows the toast. A click opens the task's `mandor://` link, which starts Mandor or
+/// wakes the running one. An error is ignored, as `show` documents.
 #[cfg(windows)]
-fn toast(app: &AppHandle, notice: &Notice, project: String, task_id: String) {
-    let app = app.clone();
-    let _ = tauri_winrt_notification::Toast::new(APP_ID)
-        .title(notice.title)
-        .text1(&notice.line1)
-        .text2(&notice.line2)
-        .on_activated(move |_| {
-            crate::show_main_window(&app);
-            let _ = app.emit(
-                EVENT_OPEN_TASK,
-                serde_json::json!({ "project": project, "task_id": task_id }),
-            );
-            Ok(())
-        })
-        .show();
+fn toast(notice: &Notice, task: OpenTask) {
+    let Some(link) = link(&task) else { return };
+    let _ = document(notice, &link).and_then(|doc| {
+        let toast = ToastNotification::CreateToastNotification(&doc)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
+    });
+}
+
+/// The toast XML. The texts are set as text nodes, never formatted into the markup.
+#[cfg(windows)]
+fn document(notice: &Notice, link: &str) -> windows::core::Result<XmlDocument> {
+    const XML: &str = r#"<toast activationType="protocol"><visual><binding template="ToastGeneric"><text/><text/><text/></binding></visual></toast>"#;
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(XML))?;
+    doc.DocumentElement()?
+        .SetAttribute(&HSTRING::from("launch"), &HSTRING::from(link))?;
+    let texts = doc.GetElementsByTagName(&HSTRING::from("text"))?;
+    let values = [notice.title, &notice.line1, &notice.line2];
+    for (i, value) in values.into_iter().enumerate() {
+        texts.Item(i as u32)?.SetInnerText(&HSTRING::from(value))?;
+    }
+    Ok(doc)
 }
 
 #[cfg(test)]
@@ -340,5 +407,77 @@ mod tests {
         assert_eq!(folder_label(r"C:\Users\ana\proyek\mandor"), "mandor");
         assert_eq!(folder_label("/home/ana/mandor/"), "mandor");
         assert_eq!(folder_label("C:\\"), "C:\\");
+    }
+
+    fn open_task(project: &str, task_id: &str) -> OpenTask {
+        OpenTask {
+            project: project.into(),
+            task_id: task_id.into(),
+        }
+    }
+
+    fn raw_link(project: &str, task: &str) -> String {
+        format!("mandor://open-task?project={project}&task={task}")
+    }
+
+    #[test]
+    fn opened_returns_what_link_got() {
+        let id = "abcdefghijklmnopqrstuvwxyz";
+        let task = open_task(r"C:\Proyek saya\a&b+c%20é", id);
+        let url = link(&task).unwrap();
+        let args = vec!["--flag".to_string(), "x".to_string(), url];
+        assert_eq!(opened(&args), Some(task));
+    }
+
+    #[test]
+    fn link_with_slash_before_query_parses() {
+        let id = "abcdefghijklmnopqrstuvwxyz";
+        let args = vec![format!("mandor://open-task/?project=C%3A%5Cx&task={id}")];
+        assert_eq!(opened(&args), Some(open_task(r"C:\x", id)));
+    }
+
+    #[test]
+    fn opened_rejects_other_links() {
+        let id = "abcdefghijklmnopqrstuvwxyz";
+        let rejected = [
+            format!("other://open-task?project=p&task={id}"),
+            format!("mandor://other?project=p&task={id}"),
+            format!("mandor://open-task?task={id}"),
+            "mandor://open-task?project=p".to_string(),
+            raw_link("p", r"..\..\x"),
+            raw_link("p", &"a".repeat(25)),
+            raw_link("p", &"a".repeat(27)),
+        ];
+        for url in rejected {
+            assert_eq!(opened(std::slice::from_ref(&url)), None, "{url}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn document_keeps_text_and_holds_protocol_and_link() {
+        let notice = Notice {
+            title: "Tugas selesai",
+            line1: r#"<b>&""#.into(),
+            line2: "agen · mandor".into(),
+        };
+        let link = raw_link("p", "abcdefghijklmnopqrstuvwxyz");
+        let doc = document(&notice, &link).unwrap();
+        let root = doc.DocumentElement().unwrap();
+        assert_eq!(
+            root.GetAttribute(&HSTRING::from("activationType"))
+                .unwrap()
+                .to_string(),
+            "protocol"
+        );
+        assert_eq!(
+            root.GetAttribute(&HSTRING::from("launch"))
+                .unwrap()
+                .to_string(),
+            link
+        );
+        let texts = doc.GetElementsByTagName(&HSTRING::from("text")).unwrap();
+        let line1 = texts.Item(1).unwrap().InnerText().unwrap();
+        assert_eq!(line1.to_string(), r#"<b>&""#);
     }
 }

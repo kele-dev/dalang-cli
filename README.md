@@ -460,9 +460,10 @@ Windows setup program on every pull request (see Testing). The design in short:
 - **Notifications (Windows).** When the window is not in front, Mandor shows a Windows
   notification for a task that needs you: an approval request, changes that wait for your
   Terapkan or Buang, or a task that ends (not one you cancelled). Tasks from MCP notify only
-  when they need you. A click opens the task in the window. The command of an approval request
-  is never in the notification; answer it in the window. Turn it off under **Pengaturan >
-  Jendela dan tray**. Windows' Focus Assist can hide the notification.
+  when they need you. A click opens the task in the window, through a `mandor://` link the
+  installer registers. The command of an approval request is never in the notification; answer
+  it in the window. Turn it off under **Pengaturan > Jendela dan tray**. Windows' Focus Assist
+  can hide the notification.
 
 ## Roadmap
 
