@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-24
+
+Unduh app Windows: **`mandor-dev_0.4.0_x64-setup.exe`** (di bagian **Assets** di bawah).
+File `mandor-cli-*.msi` adalah perintah `mandor` untuk terminal, bukan app-nya.
+
+Kalau Mandor 0.3.1 sudah terpasang, versi ini muncul sebagai notif update di dalam app.
+
+The main agent in the window: Claude Code or Codex runs in a terminal inside Mandor, and
+you type in it yourself. The rest of v0.4 (`mandor mcp` over a named pipe, notifications)
+comes later.
+
 ### Added
 
 - A terminal in the window for the folder's main agent. The **Terminal** tab next to
