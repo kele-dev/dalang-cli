@@ -8,19 +8,21 @@
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::Semaphore;
 use tokio::time::{Duration, timeout};
 
+#[cfg(windows)]
+use std::sync::Arc;
 #[cfg(windows)]
 use std::time::Instant;
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
+#[cfg(windows)]
+use tokio::sync::Semaphore;
 #[cfg(windows)]
 use tokio::time::sleep;
 
