@@ -439,6 +439,7 @@ impl Engine {
             setup,
             route: None,
             budget_usd: None,
+            context: vec![],
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),

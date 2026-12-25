@@ -32,17 +32,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mandor_adapters::env::DEPTH_VAR;
 use mandor_adapters::{BuildCtx, HostEnv, adapter_for, experimental_enabled};
+use mandor_core::context::{self, MAX_CONTEXT_REFS};
 use mandor_core::date::rfc3339_utc;
 use mandor_core::policy::{self, PolicyCtx};
 use mandor_core::prompt::{self, PROMPT_VERSION};
 use mandor_core::result::RESULT_SCHEMA;
 use mandor_core::{
-    ApplyMode, ApprovalAnswer, AuthMode, CliId, Decoded, ErrorInfo, ErrorKind, ExitInfo,
-    MandorError, Route, RunStatus, SPEC_SCHEMA, StopReason, SummarySource, TaskKind, TaskSpec,
-    Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
+    ApplyMode, ApprovalAnswer, AuthMode, CliId, ContextRef, Decoded, ErrorInfo, ErrorKind,
+    ExitInfo, MandorError, PastTask, Route, RunStatus, SPEC_SCHEMA, StopReason, SummarySource,
+    TaskKind, TaskSpec, Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
 };
 use mandor_proc::{Limits, ProcSpec, Stop};
-use mandor_store::{NewTask, Origin, Store, TaskRow, TokenTotals};
+use mandor_store::{NewTask, Origin, Store, TaskRow, TaskState, TokenTotals};
 use tokio::sync::Notify;
 
 /// Folder under the data directory that holds one folder per task.
@@ -85,6 +86,8 @@ pub struct TaskRequest {
     pub route: Option<Route>,
     /// What the task may cost in USD, all runs together. `None` is no limit.
     pub budget_usd: Option<f64>,
+    /// Earlier tasks of the conversation, oldest first; the newest 10 count.
+    pub context: Vec<ContextRef>,
 }
 
 /// What the user sends to a running task.
@@ -113,6 +116,8 @@ pub struct Task {
     setup: Option<String>,
     /// See [`TaskRequest::route`].
     route: Option<Route>,
+    /// See [`TaskRequest::context`]; emptied once the results are read.
+    context: Vec<ContextRef>,
     /// Input from the user while the task runs, when someone is there to give it.
     live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
@@ -299,7 +304,10 @@ impl Runner {
             timeouts: req.timeouts,
             prompt_version: PROMPT_VERSION.into(),
             budget_usd: req.budget_usd,
+            context: vec![],
         };
+        let mut context = req.context;
+        context.drain(..context.len().saturating_sub(MAX_CONTEXT_REFS));
         let mut task = Task {
             spec,
             run_dir: None,
@@ -312,6 +320,7 @@ impl Runner {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             route: req.route,
+            context,
             live_input: Mutex::new(None),
         };
         let checked = self
@@ -457,7 +466,7 @@ impl Runner {
                 )),
                 None => {
                     self.run_worker(
-                        &task,
+                        &mut task,
                         turn.as_ref(),
                         &mut cancel,
                         &mut meter,
@@ -526,7 +535,6 @@ impl Runner {
             run.result.warnings.insert(0, warning);
         }
         let ladder::Run { result, record, .. } = run;
-        drop(write.gate.take());
         if let Some(dir) = &task.run_dir {
             // Best effort: the result is still returned if the file cannot be written.
             let _ = write_json(&dir.join("result.json"), &result);
@@ -535,6 +543,9 @@ impl Runner {
             let r = result.clone();
             store.call(move |s| s.finish(&r, &record).ok()).await;
         }
+        // Only now: a task that waits for the gate may be told about this one, so its
+        // result and its ended state have to be there first.
+        drop(write.gate.take());
         Finished {
             result,
             run_dir: task.run_dir,
@@ -612,7 +623,7 @@ impl Runner {
 
     async fn run_worker<F, E>(
         &self,
-        task: &Task,
+        task: &mut Task,
         turn: Option<&ladder::Turn>,
         cancel: &mut safe::CancelSignal<F>,
         meter: &mut ladder::Meter,
@@ -673,6 +684,16 @@ impl Runner {
             if let Some(wt) = &write.worktree {
                 worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
             }
+        }
+        // Read now and not when the task was sent: it may have waited behind the very
+        // tasks it is about, and the copy made above has to agree with what is said.
+        // Emptied by the first run that gets here, so later runs keep the same context.
+        let refs = std::mem::take(&mut task.context);
+        if !refs.is_empty() {
+            task.spec.context = self.read_context(task.spec.cwd.clone(), refs).await;
+            worker_spec.context.clone_from(&task.spec.context);
+            // Best effort: the run itself uses the spec in memory.
+            let _ = write_json(&run_dir.join("spec.json"), &task.spec);
         }
         let spec = &worker_spec;
 
@@ -872,6 +893,35 @@ impl Runner {
             },
             warnings,
         })
+    }
+
+    /// What the prompt says about the referenced tasks. One that has not ended, ran in
+    /// another folder or has no readable result is left out.
+    async fn read_context(&self, cwd: String, refs: Vec<ContextRef>) -> Vec<PastTask> {
+        let runner = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let past = refs
+                .iter()
+                .filter(|r| valid_task_id(&r.task_id))
+                .filter_map(|r| {
+                    let row = runner.task_row(&r.task_id)?;
+                    if row.cwd != cwd || !matches!(row.state, TaskState::Done(_)) {
+                        return None;
+                    }
+                    let result = runner.load_result(&r.task_id)?;
+                    let write = runner.write_record(&r.task_id);
+                    Some(PastTask::from_result(
+                        &r.agent,
+                        &r.goal,
+                        &result,
+                        write.as_ref(),
+                    ))
+                })
+                .collect();
+            context::bounded(past)
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// The result of a finished task, from its `result.json`.
@@ -1257,6 +1307,7 @@ mod tests {
             setup: None,
             route: None,
             budget_usd: None,
+            context: vec![],
         }
     }
 

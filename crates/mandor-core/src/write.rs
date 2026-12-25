@@ -155,7 +155,7 @@ pub struct WriteOutcome {
     /// The scope the task had (normalized); empty is the whole working directory.
     pub scope: Vec<String>,
     /// Commit the worktree started from: `HEAD`, or a snapshot of your uncommitted
-    /// changes to tracked files (`git stash create`).
+    /// changes (`git stash create`) and new files.
     pub base: String,
     /// The repository root and the working directory inside it (`""` for the root).
     pub repo_root: String,

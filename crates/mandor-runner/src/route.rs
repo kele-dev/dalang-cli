@@ -227,6 +227,7 @@ impl Runner {
             timeouts: Timeouts::default(),
             prompt_version: PROMPT_VERSION.into(),
             budget_usd: None,
+            context: vec![],
         };
         let data_dir = self.data_dir.clone().unwrap_or_default();
         adapter.build(&probe, "", &BuildCtx::new(host, &data_dir))?;
@@ -313,6 +314,7 @@ mod tests {
             setup: None,
             route: None,
             budget_usd: None,
+            context: vec![],
         }
     }
 

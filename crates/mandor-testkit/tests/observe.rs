@@ -75,6 +75,7 @@ async fn events_reach_the_observer_and_the_result() {
         setup: None,
         route: None,
         budget_usd: None,
+        context: vec![],
     });
     let id = task.task_id().to_string();
 
@@ -155,6 +156,7 @@ async fn an_approval_waits_for_the_answer_from_the_app() {
         setup: None,
         route: None,
         budget_usd: None,
+        context: vec![],
     });
     let answers = task.live_input();
 
@@ -257,6 +259,7 @@ async fn a_message_reaches_the_running_turn() {
         setup: None,
         route: None,
         budget_usd: None,
+        context: vec![],
     });
     let input = task.live_input();
     let (took_tx, took_rx) = std::sync::mpsc::channel::<bool>();

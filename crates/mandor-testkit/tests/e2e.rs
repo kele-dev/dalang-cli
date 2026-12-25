@@ -1139,8 +1139,8 @@ fn catalog_config_check_and_workers_read_the_file() {
 
 use std::time::Duration;
 
-use mandor_core::{AgentEvent, AuthMode, CliId, Route, TaskKind};
-use mandor_runner::{Finished, Runner, TaskRequest};
+use mandor_core::{AgentEvent, AuthMode, CliId, ContextRef, Route, TaskKind};
+use mandor_runner::{Action, Finished, Runner, TaskRequest};
 
 /// A cheap Claude worker and a stronger Codex one, both for explore and edit.
 const LADDER: &str = r#"
@@ -1557,6 +1557,7 @@ fn request(env: &Env, kind: TaskKind, accept: Option<&str>) -> TaskRequest {
             reason: "test".into(),
         }),
         budget_usd: None,
+        context: vec![],
     }
 }
 
@@ -2303,4 +2304,157 @@ fn the_left_out_warning_stays_when_the_setup_command_fails() {
     let v = r.json();
     assert_eq!(v["error"]["kind"], "setup_failed", "{r:?}");
     assert_eq!(left_out_warnings(&v).len(), 1, "{v}");
+}
+
+fn refers(task_id: &str, agent: &str, goal: &str) -> ContextRef {
+    ContextRef {
+        task_id: task_id.into(),
+        agent: agent.into(),
+        goal: goal.into(),
+    }
+}
+
+/// The prompt and the spec a finished task left in its run folder.
+fn told(done: &Finished) -> (String, Value) {
+    let dir = done.run_dir.clone().expect("run folder");
+    (
+        read(dir.join("prompt.txt")),
+        read_json(&dir.join("spec.json")),
+    )
+}
+
+#[tokio::test]
+async fn context_tells_what_ended_in_this_folder_and_where_its_changes_are() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n"), {}]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let run = async |wanted: TaskRequest| {
+        runner
+            .execute(runner.prepare(wanted), std::future::pending())
+            .await
+    };
+    let first = run(request(&env, TaskKind::Edit, None)).await;
+    assert_eq!(first.result.error, None, "{:?}", first.result);
+    let mut wanted = request(&env, TaskKind::Explore, None);
+    let other = tempfile::tempdir().expect("tempdir");
+    wanted.cwd = Some(other.path().to_path_buf());
+    let elsewhere = run(wanted).await;
+    let unfinished = runner.prepare(request(&env, TaskKind::Explore, None));
+    let refs = vec![
+        refers(&first.result.task_id, "coder", "Change a.txt"),
+        refers(&elsewhere.result.task_id, "other", "in another folder"),
+        refers(unfinished.task_id(), "slow", "not ended"),
+        refers("../nope", "bad", "not an id"),
+    ];
+
+    for (expected, undo) in [
+        ("(in the working directory)", true),
+        ("(taken back, not in the working directory)", false),
+    ] {
+        let mut wanted = request(&env, TaskKind::Review, None);
+        wanted.context = refs.clone();
+        let done = run(wanted).await;
+        let (prompt, spec) = told(&done);
+        assert!(prompt.contains("[1] @coder, ended ok\n"), "{prompt}");
+        assert!(
+            prompt.contains(&format!("Changed files: a.txt {expected}")),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("[2]"), "{prompt}");
+        assert_eq!(spec["context"].as_array().map(Vec::len), Some(1), "{spec}");
+        assert_eq!(spec["context"][0]["goal"], "Change a.txt");
+        if undo {
+            runner
+                .act_on_changes(&first.result.task_id, Action::Undo)
+                .await
+                .expect("undo");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn context_of_a_task_that_waits_at_the_write_gate_has_the_result_it_waited_for() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n"), {}]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let first = runner.prepare(request(&env, TaskKind::Edit, None));
+    let mut wanted = request(&env, TaskKind::Edit, None);
+    wanted.context = vec![refers(first.task_id(), "coder", "Change a.txt")];
+    let mut second = Some(runner.prepare(wanted));
+    let mut waiting = None;
+    let done = runner
+        .execute_observed(first, std::future::pending(), |_| {
+            // The first task holds the gate now. Its thread is held back here so that the
+            // second one reaches the gate while the first has no result yet.
+            if let Some(task) = second.take() {
+                let runner = runner.clone();
+                waiting = Some(tokio::spawn(async move {
+                    runner.execute(task, std::future::pending()).await
+                }));
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    let second = waiting.expect("started").await.expect("join");
+    let (prompt, _) = told(&second);
+    assert!(prompt.contains("[1] @coder, ended ok\n"), "{prompt}");
+    assert!(
+        prompt.contains("Changed files: a.txt (in the working directory)"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn context_stays_for_a_later_run_of_the_ladder() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([{}, claude_writes("two\n"), claude_writes("three\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }, { "exit_code": 0 }]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let earlier = runner
+        .execute(
+            runner.prepare(request(&env, TaskKind::Explore, None)),
+            std::future::pending(),
+        )
+        .await;
+    let mut wanted = request(&env, TaskKind::Edit, Some("mcheck"));
+    wanted.context = vec![refers(&earlier.result.task_id, "scout", "Look around")];
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    assert_eq!(done.result.attempts.len(), 2);
+    let (second, spec) = told(&done);
+    let first = read(
+        done.run_dir
+            .clone()
+            .expect("run folder")
+            .join("run-1")
+            .join("prompt.txt"),
+    );
+    for prompt in [&first, &second] {
+        assert!(prompt.contains("[1] @scout, ended ok\n"), "{prompt}");
+    }
+    assert!(second.contains("<<<EARLIER"), "{second}");
+    assert_eq!(spec["context"][0]["agent"], "scout", "{spec}");
 }

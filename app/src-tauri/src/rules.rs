@@ -334,6 +334,7 @@ mod tests {
             setup: Some("client setup".into()),
             route: None,
             budget_usd: None,
+            context: vec![],
         }
     }
 

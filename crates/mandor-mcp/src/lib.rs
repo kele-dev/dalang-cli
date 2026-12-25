@@ -786,6 +786,7 @@ impl MandorServer {
             setup: None,
             route,
             budget_usd: input.budget_usd,
+            context: vec![],
         })
     }
 

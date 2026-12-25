@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::context::PastTask;
 use crate::error::{ErrorKind, MandorError};
 use crate::write::ApplyMode;
 
@@ -188,6 +189,10 @@ pub struct TaskSpec {
     /// What the task may cost in USD, all runs together. `None` is no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<f64>,
+    /// The earlier tasks of the conversation, oldest first; filled right before the
+    /// first prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<PastTask>,
 }
 
 impl TaskSpec {
@@ -252,6 +257,7 @@ pub fn test_spec(cli: CliId, kind: TaskKind) -> TaskSpec {
         timeouts: Timeouts::default(),
         prompt_version: crate::prompt::PROMPT_VERSION.into(),
         budget_usd: None,
+        context: vec![],
     }
 }
 
@@ -324,6 +330,7 @@ mod tests {
             timeouts: Timeouts::default(),
             prompt_version: "mandor.prompt/v0".into(),
             budget_usd: None,
+            context: vec![],
         }
     }
 

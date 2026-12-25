@@ -5,6 +5,7 @@
 //! prompt template. Everything here can be tested without spawning a process.
 
 pub mod catalog;
+pub mod context;
 pub mod date;
 pub mod error;
 pub mod event;
@@ -22,6 +23,7 @@ pub mod tokens;
 pub mod write;
 
 pub use catalog::{Catalog, CatalogWorker, Price};
+pub use context::{ContextRef, PastChanges, PastTask};
 pub use date::Ymd;
 pub use error::{ErrorKind, MandorError};
 pub use event::{
