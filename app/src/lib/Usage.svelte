@@ -175,7 +175,7 @@
 
     {#if error}
       <section>
-        <p class="bad">{error}</p>
+        <p class="bad" role="alert">{error}</p>
         <button onclick={() => load(period)}>{t("Try again", "Coba lagi")}</button>
       </section>
     {:else if !report}

@@ -87,7 +87,7 @@
   </div>
   <div class="body">
     {#if error}
-      <div class="bad">{error}</div>
+      <div class="bad" role="alert">{error}</div>
     {:else if patch === null}
       <div class="muted">{t("Loading the diff…", "Memuat diff…")}</div>
     {:else if !patch.trim()}

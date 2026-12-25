@@ -129,13 +129,13 @@
     <section class="content">
       <UpdateBanner />
       {#if store.error}
-        <div class="banner bad">
+        <div class="banner bad" role="alert">
           <span>{store.error}</span>
           <button class="small" onclick={() => (store.error = null)}>{t("Close", "Tutup")}</button>
         </div>
       {/if}
       {#each store.info?.warnings ?? [] as w (w)}
-        <div class="banner warn">{w}</div>
+        <div class="banner warn" role="status">{w}</div>
       {/each}
       {#if store.view === "conversation"}
         <Conversation onPickFolder={pickFolder} />

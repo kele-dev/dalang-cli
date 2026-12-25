@@ -133,7 +133,7 @@
       <button class="small danger" title={active.view.info?.goal} onclick={() => cancel(active.id)}>{t("Cancel", "Batalkan")}</button>
     {/if}
   </header>
-  {#if error}<div class="bad failed">{error}</div>{/if}
+  {#if error}<div class="bad failed" role="alert">{error}</div>{/if}
 
   <div class="body">
     <!-- A scrollable log is focusable so keyboard users can read back; the check does not know it. -->
@@ -177,7 +177,7 @@
   </div>
 
   {#if approvals.length}
-    <div class="approvals">
+    <div class="approvals" aria-live="polite">
       {#each approvals as a (`${a.taskId}:${a.request.approval_id}`)}
         <ApprovalCard taskId={a.taskId} request={a.request} compact />
       {/each}

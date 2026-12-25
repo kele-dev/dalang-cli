@@ -56,7 +56,7 @@
     {/if}
   </span>
 {/if}
-{#if error}<div class="bad error">{error}</div>{/if}
+{#if error}<div class="bad error" role="alert">{error}</div>{/if}
 
 <style>
   .actions { display: inline-flex; gap: 6px; }

@@ -184,13 +184,17 @@
     </div>
   {/each}
 
-  {#each approvals as request (request.approval_id)}
-    <ApprovalCard taskId={entry.task_id} {request} />
-  {/each}
+  {#if approvals.length}
+    <div aria-live="polite">
+      {#each approvals as request (request.approval_id)}
+        <ApprovalCard taskId={entry.task_id} {request} />
+      {/each}
+    </div>
+  {/if}
 
   {#if result}
     {#if result.error}
-      <div class={result.status === "cancelled" ? "warn" : "bad"}>{errorLine(result.error)}</div>
+      <div class={result.status === "cancelled" ? "warn" : "bad"} role={result.status === "cancelled" ? "status" : "alert"}>{errorLine(result.error)}</div>
     {/if}
     {#if answer()}
       <div class="final"><Markdown text={answer()} /></div>

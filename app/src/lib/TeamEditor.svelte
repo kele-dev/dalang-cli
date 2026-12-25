@@ -150,7 +150,7 @@
     + {t("Add a helper", "Tambah agen pembantu")} ({draft.helpers.length}/{MAX_HELPERS})
   </button>
 
-  {#if error}<p class="bad">{error}</p>{/if}
+  {#if error}<p class="bad" role="alert">{error}</p>{/if}
   <div class="actions">
     <button onclick={() => onDone(null)}>{t("Cancel", "Batalkan")}</button>
     <button class="primary" onclick={save} disabled={saving || hasErrors}>

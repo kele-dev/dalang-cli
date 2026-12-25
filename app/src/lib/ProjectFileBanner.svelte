@@ -52,7 +52,7 @@
         <code>/setup</code>, <code>/{commandName("check")}</code> {t("and", "dan")} Shift+Tab.
       </p>
     {/if}
-    {#if failed}<p class="bad small">{failed}</p>{/if}
+    {#if failed}<p class="bad small" role="alert">{failed}</p>{/if}
     <div class="actions">
       {#if !file.error}
         <button class="small primary" disabled={busy !== null} onclick={() => answer(true)}>

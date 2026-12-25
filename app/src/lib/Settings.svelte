@@ -74,9 +74,9 @@
 <div class="page">
   <LanguageChoice />
 
-  {#if error}<p class="bad">{error}</p>{/if}
+  {#if error}<p class="bad" role="alert">{error}</p>{/if}
   {#if done}
-    <p class="ok">
+    <p class="ok" role="status">
       {done.deleted
         ? t(`${done.v} removed from Credential Manager`, `${done.v} dihapus dari Credential Manager`)
         : t(`${done.v} saved in Credential Manager`, `${done.v} tersimpan di Credential Manager`)}

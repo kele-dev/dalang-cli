@@ -52,7 +52,7 @@
         "Ini CLI yang Mandor temukan di komputermu. Tiap pasangan CLI dan mode login ditandai boleh atau ditolak menurut tabel ToS. Mandor tidak membaca isi kredensial apa pun, dan login langganan Claude tidak pernah dibaca atau disimpan.",
       )}
     </p>
-    {#if error}<p class="bad">{error}</p>{/if}
+    {#if error}<p class="bad" role="alert">{error}</p>{/if}
     {#if detection}
       <WorkerTable report={detection.report} {detection} />
     {:else if !error}

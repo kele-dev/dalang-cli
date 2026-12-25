@@ -59,7 +59,7 @@
         "Tim adalah satu agen utama dan sampai tiga agen pembantu dengan perannya. Pemeriksaan ToS terjadi saat Tim disusun. Tim disimpan di folder data Mandor, bukan di repo.",
       )}
     </p>
-    {#if error}<p class="bad">{error}</p>{/if}
+    {#if error}<p class="bad" role="alert">{error}</p>{/if}
 
     <h2>{t("Start from a template", "Mulai dari template")}</h2>
     <div class="cards">

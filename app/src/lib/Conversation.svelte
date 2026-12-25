@@ -820,7 +820,7 @@
         <TaskBlock {entry} {expandAll} />
       {/each}
       {#each notes as n (n.id)}
-        <div class={["note", { bad: n.error }]}>
+        <div class={["note", { bad: n.error }]} role={n.error ? "alert" : "status"}>
           {#each n.lines as l, i (i)}<div>{l}</div>{/each}
         </div>
       {/each}

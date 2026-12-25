@@ -137,7 +137,7 @@
     {:then m}
       <m.default {project} />
     {:catch e}
-      <div class="bad loading">{t("The terminal could not load", "Terminal tidak bisa dimuat")}: {errorText(e)}</div>
+      <div class="bad loading" role="alert">{t("The terminal could not load", "Terminal tidak bisa dimuat")}: {errorText(e)}</div>
     {/await}
   </div>
   {@render divider(-1, t("Width of the main agent", "Lebar agen utama"))}
