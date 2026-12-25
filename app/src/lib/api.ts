@@ -1,5 +1,6 @@
 // Typed wrappers around the commands in app/src-tauri/src/commands.rs.
 import { invoke } from "@tauri-apps/api/core";
+import { mentionLabel, t, type Lang } from "./i18n";
 
 export type CliId = "claude" | "codex" | "agy" | "opencode" | "omp";
 export type AuthMode = "api_key" | "subscription";
@@ -14,18 +15,19 @@ export const CLI_NAMES: Record<CliId, string> = {
 };
 export const ALL_CLIS: CliId[] = ["claude", "codex", "agy", "opencode", "omp"];
 
+/** The labels are getters: they follow the language. `mention` is the stored name. */
 export const ROLES: {
   id: Role;
-  label: string;
+  readonly label: string;
   mention: string;
   available: boolean;
   since: string;
   writes: boolean;
 }[] = [
-  { id: "researcher", label: "Peneliti", mention: "peneliti", available: true, since: "v0.2", writes: false },
+  { id: "researcher", get label() { return t("Researcher", "Peneliti"); }, mention: "peneliti", available: true, since: "v0.2", writes: false },
   { id: "reviewer", label: "Reviewer", mention: "reviewer", available: true, since: "v0.2", writes: false },
-  { id: "tester", label: "Penguji", mention: "penguji", available: true, since: "v0.3", writes: true },
-  { id: "coder", label: "Penulis kode", mention: "penulis", available: true, since: "v0.3", writes: true },
+  { id: "tester", get label() { return t("Tester", "Penguji"); }, mention: "penguji", available: true, since: "v0.3", writes: true },
+  { id: "coder", get label() { return t("Coder", "Penulis kode"); }, mention: "penulis", available: true, since: "v0.3", writes: true },
 ];
 /** Roles that write run on Claude Code or Codex only. */
 export const WRITE_CLIS: CliId[] = ["claude", "codex"];
@@ -33,14 +35,31 @@ export const roleWrites = (r: Role) => ROLES.find((x) => x.id === r)?.writes ?? 
 
 /** What tasks that write may do in a folder (Shift+Tab). */
 export type WriteMode = "read_only" | "approve" | "auto";
-export const WRITE_MODES: { id: WriteMode; label: string; help: string }[] = [
-  { id: "auto", label: "tulis otomatis dengan undo", help: "Perubahan diterapkan kalau scope bersih dan cek lulus; bisa di-undo" },
-  { id: "approve", label: "tulis dengan persetujuan", help: "Perubahan menunggu kamu menekan Terapkan atau Buang" },
-  { id: "read_only", label: "baca saja", help: "Tugas untuk Penulis kode dan Penguji tidak dikirim" },
+export const WRITE_MODES: { id: WriteMode; readonly label: string; readonly help: string }[] = [
+  {
+    id: "auto",
+    get label() { return t("write automatically with undo", "tulis otomatis dengan undo"); },
+    get help() {
+      return t(
+        "Changes are applied when the scope is clean and the check passes; you can undo them",
+        "Perubahan diterapkan kalau scope bersih dan cek lulus; bisa di-undo",
+      );
+    },
+  },
+  {
+    id: "approve",
+    get label() { return t("write with approval", "tulis dengan persetujuan"); },
+    get help() { return t("Changes wait until you press Apply or Discard", "Perubahan menunggu kamu menekan Terapkan atau Buang"); },
+  },
+  {
+    id: "read_only",
+    get label() { return t("read only", "baca saja"); },
+    get help() { return t("Tasks for the Coder and the Tester are not sent", "Tugas untuk Penulis kode dan Penguji tidak dikirim"); },
+  },
 ];
 export const writeModeLabel = (m: WriteMode) => WRITE_MODES.find((x) => x.id === m)?.label ?? m;
 export const roleLabel = (r: Role) => ROLES.find((x) => x.id === r)?.label ?? r;
-export const authLabel = (m: AuthMode | string) => (m === "api_key" ? "API key" : "Langganan");
+export const authLabel = (m: AuthMode | string) => (m === "api_key" ? "API key" : t("Subscription", "Langganan"));
 
 export interface Settings {
   first_run_done: boolean;
@@ -48,6 +67,7 @@ export interface Settings {
   experimental: CliId[];
   codex_app_server: boolean;
   mute_notifications: boolean;
+  language: Lang;
 }
 
 export interface AppInfo {
@@ -145,6 +165,15 @@ export interface Project {
   accept: string | null;
   setup?: string | null;
   mandor_json_seen?: string | null;
+  limit_minutes?: number | null;
+  budget_usd?: number | null;
+}
+
+/** An earlier task of the conversation that goes along with a new one. */
+export interface TaskContextRef {
+  task_id: string;
+  agent: string;
+  goal: string;
 }
 
 /** What a folder's mandor.json suggests; nothing in it is used until the user agrees. */
@@ -210,6 +239,48 @@ export interface Usage {
   cost_source: string;
 }
 
+export interface ModelUsage {
+  model: string;
+  usage: Usage;
+}
+
+/** What one row of the usage report adds up to. Unknown stays null. */
+export interface UsageSum {
+  runs: number;
+  runs_without_tokens: number;
+  total_tokens: number | null;
+  input_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  output_tokens: number | null;
+  reasoning_tokens: number | null;
+  cost_usd: number | null;
+  runs_without_cost: number;
+}
+
+export interface UsageReport {
+  schema: string;
+  /** The first local day covered, null for all of it. */
+  since: string | null;
+  until: string;
+  total: UsageSum;
+  models: (UsageSum & { cli: CliId; name: string; model: string | null; auth_mode: string })[];
+  clis: (UsageSum & { cli: CliId; name: string; auth_mode: string })[];
+  days: (UsageSum & { day: string; clis: { cli: CliId; total_tokens: number | null }[] })[];
+  tasks: (UsageSum & {
+    task_id: string;
+    cli: CliId;
+    name: string;
+    models: string[];
+    auth_mode: string;
+    day: string;
+    kind: string;
+    goal: string;
+    cwd: string;
+    state: string;
+  })[];
+}
+
 export type RunStatus = "ok" | "failed" | "timeout" | "cancelled" | "denied" | "unavailable";
 
 export interface WorkerResult {
@@ -224,18 +295,39 @@ export interface WorkerResult {
   files_changed: string[];
   warnings: string[];
   usage: Usage;
+  /** Left out when the CLI does not report usage per model. */
+  usage_by_model?: ModelUsage[];
   duration_ms: number;
   write?: WriteOutcome | null;
+  /** One entry per run when the router tried more than once. */
+  attempts?: RunAttempt[];
+  /** Left out, or null, when the cost of some run is unknown. */
+  total_cost_usd?: number | null;
+}
+
+export interface RunAttempt {
+  number: number;
+  worker: string;
+  tier: number;
+  cli: CliId;
+  model: string | null;
+  auth_mode: AuthMode;
+  error: { kind: string; message: string } | null;
+  usage: Usage;
+  duration_ms: number;
 }
 
 export type AgentEvent =
   | { type: "started"; session_id: string | null; model: string | null }
-  | { type: "message"; text: string }
+  /** The pieces of one streamed message have the same `part_of`. */
+  | { type: "message"; text: string; part_of?: string }
   | { type: "reasoning"; text: string }
-  | { type: "tool_call"; name: string; detail: string | null }
-  | { type: "tool_result"; ok: boolean }
-  | { type: "file_change"; path: string; change: string }
+  | { type: "tool_call"; name: string; detail: string | null; call_id?: string; diff?: string }
+  /** `output` holds the end of a tool's output; `lines` counts all of it. */
+  | { type: "tool_result"; ok: boolean; call_id?: string; output?: { text: string; lines: number } }
+  | { type: "file_change"; path: string; change: string; diff?: string }
   | { type: "usage"; usage: Usage; cumulative: boolean }
+  | { type: "model_usage"; models: ModelUsage[] }
   | { type: "final"; text: string; is_error: boolean }
   | { type: "error"; message: string }
   | {
@@ -245,6 +337,15 @@ export type AgentEvent =
       command: string | null;
       cwd: string | null;
       reason: string | null;
+    }
+  | {
+      type: "next_run";
+      number: number;
+      worker: string;
+      cli: CliId;
+      model: string | null;
+      auth: AuthMode;
+      reason: string;
     }
   | { type: "approval_resolved"; approval_id: string; decision: ApprovalDecision | null }
   | { type: "steered"; text: string; accepted: boolean; message: string | null }
@@ -298,6 +399,8 @@ export interface Snapshot {
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   workersReport: () => invoke<WorkersReport>("workers_report"),
+  /** The last `days` local days, today included; null is all time. */
+  usageReport: (days: number | null) => invoke<UsageReport>("usage_report", { days }),
   detect: () => invoke<Detection>("detect"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   listTeams: () => invoke<TeamsView>("list_teams"),
@@ -309,8 +412,11 @@ export const api = {
   setProjectTeam: (path: string, teamId: string | null) =>
     invoke<void>("set_project_team", { path, teamId }),
   forgetProject: (path: string) => invoke<void>("forget_project", { path }),
-  startTask: (project: string, mention: string, goal: string, scope: string[]) =>
-    invoke<TaskInfo>("start_task", { project, mention, goal, scope }),
+  startTask: (project: string, mention: string, goal: string, scope: string[], context: TaskContextRef[]) =>
+    invoke<TaskInfo>("start_task", { project, mention, goal, scope, context }),
+  setProjectLimits: (path: string, limitMinutes: number | null, budgetUsd: number | null) =>
+    invoke<Project>("set_project_limits", { path, limitMinutes, budgetUsd }),
+  projectFiles: (project: string, query: string) => invoke<string[]>("project_files", { project, query }),
   setProjectWrite: (path: string, mode: WriteMode, accept: string | null) =>
     invoke<Project>("set_project_write", { path, mode, accept }),
   setProjectSetup: (path: string, setup: string | null) =>
@@ -344,9 +450,9 @@ export function folderName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-/** The name of an agent in a task: `@<agent>`, or `<agent> lewat MCP` for a task a main CLI started. */
+/** The shown name of an agent in a task: `@<agent>`, or `<agent> via MCP` for a task a main CLI started. */
 export function taskAgentLabel(x: { agent: string; origin?: "app" | "mcp" }): string {
-  return x.origin === "mcp" ? `${x.agent} lewat MCP` : `@${x.agent}`;
+  return x.origin === "mcp" ? t(`${x.agent} via MCP`, `${x.agent} lewat MCP`) : `@${mentionLabel(x.agent)}`;
 }
 
 export function agentLabel(a: AgentSpec): string {

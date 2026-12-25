@@ -2,14 +2,25 @@
 //! worker CLI, and record the result. `mandor run` and the MCP server both use it, so
 //! the rules (ToS policy, recursion, experimental adapters, time limits) live in one place.
 
+mod files;
 mod gate;
 mod git;
+mod ladder;
+mod route;
 mod safe;
+mod usage;
 mod workers;
 mod worktree;
 
+pub use route::Routed;
 pub use safe::{ACCEPT_TIMEOUT, Action, PATCH_FILE, WRITE_FILE};
-pub use workers::{ModeInfo, TokensToday, WORKERS_SCHEMA, WorkerInfo, WorkersReport};
+pub use usage::{
+    CliRow, CliTokens, DayRow, ModelRow, TaskUsage, USAGE_SCHEMA, USAGE_TASKS, UsagePeriod,
+    UsageReport, UsageSum,
+};
+pub use workers::{
+    CatalogEntry, CatalogInfo, ModeInfo, TokensToday, WORKERS_SCHEMA, WorkerInfo, WorkersReport,
+};
 pub use worktree::WORKTREES_DIR;
 
 use std::fs;
@@ -22,17 +33,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mandor_adapters::env::DEPTH_VAR;
 use mandor_adapters::{BuildCtx, HostEnv, adapter_for, experimental_enabled};
+use mandor_core::context::{self, MAX_CONTEXT_REFS};
 use mandor_core::date::rfc3339_utc;
 use mandor_core::policy::{self, PolicyCtx};
 use mandor_core::prompt::{self, PROMPT_VERSION};
 use mandor_core::result::RESULT_SCHEMA;
 use mandor_core::{
-    ApplyMode, ApprovalAnswer, AuthMode, CliId, Decoded, ErrorInfo, ErrorKind, ExitInfo,
-    MandorError, RunStatus, SPEC_SCHEMA, StopReason, SummarySource, TaskKind, TaskSpec, Timeouts,
-    Usage, WorkerResult, WriteOutcome, Ymd, classify,
+    ApplyMode, ApprovalAnswer, AuthMode, CliId, ContextRef, Decoded, ErrorInfo, ErrorKind,
+    ExitInfo, MandorError, PastTask, Route, RunStatus, SPEC_SCHEMA, StopReason, SummarySource,
+    TaskKind, TaskSpec, Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
 };
 use mandor_proc::{Limits, ProcSpec, Stop};
-use mandor_store::{NewTask, Origin, RunRecord, Store, TaskRow, TokenTotals};
+use mandor_store::{NewTask, Origin, Store, TaskRow, TaskState, TokenTotals};
+use tokio::sync::Notify;
 
 /// Folder under the data directory that holds one folder per task.
 pub const RUNS_DIR: &str = "runs";
@@ -70,6 +83,12 @@ pub struct TaskRequest {
     /// Tasks that write: a shell command run in the fresh worktree before the worker
     /// starts, for example `npm ci` (a worktree has no installed dependencies).
     pub setup: Option<String>,
+    /// Why `auto` took `cli`, `model` and `auth`; `None` when the caller named the worker.
+    pub route: Option<Route>,
+    /// What the task may cost in USD, all runs together. `None` is no limit.
+    pub budget_usd: Option<f64>,
+    /// Earlier tasks of the conversation, oldest first; the newest 10 count.
+    pub context: Vec<ContextRef>,
 }
 
 /// What the user sends to a running task.
@@ -96,6 +115,10 @@ pub struct Task {
     allow_experimental: bool,
     /// Tasks that write: see [`TaskRequest::setup`].
     setup: Option<String>,
+    /// See [`TaskRequest::route`].
+    route: Option<Route>,
+    /// See [`TaskRequest::context`]; emptied once the results are read.
+    context: Vec<ContextRef>,
     /// Input from the user while the task runs, when someone is there to give it.
     live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
@@ -195,10 +218,10 @@ impl Runner {
             Some(dir) => match Store::open(&dir.join(STATE_DB)) {
                 Ok(store) => {
                     if store.is_read_only() {
-                        store_warning = Some(
-                            "state.db was made by a newer Mandor; tasks are not recorded in it"
-                                .to_string(),
-                        );
+                        store_warning = Some(format!(
+                            "{}; tasks are not recorded in it",
+                            mandor_store::StoreError::ReadOnly
+                        ));
                     }
                     Some(StoreHandle(Arc::new(Mutex::new(store))))
                 }
@@ -251,6 +274,14 @@ impl Runner {
         self.host.flag("CI") || self.host.flag("GITHUB_ACTIONS")
     }
 
+    /// What the policy table needs to know, for the day of `unix_time`.
+    fn policy_ctx(&self, unix_time: i64) -> PolicyCtx {
+        PolicyCtx {
+            today: Ymd::from_days_since_epoch(unix_time.div_euclid(86_400)),
+            in_ci: self.in_ci(),
+        }
+    }
+
     /// Gives the task an id, resolves the working directory, writes `spec.json` and the
     /// `state.db` row. Never fails: a problem is kept in the task and reported when it runs.
     pub fn prepare(&self, req: TaskRequest) -> Task {
@@ -273,7 +304,11 @@ impl Runner {
             apply: req.apply,
             timeouts: req.timeouts,
             prompt_version: PROMPT_VERSION.into(),
+            budget_usd: req.budget_usd,
+            context: vec![],
         };
+        let mut context = req.context;
+        context.drain(..context.len().saturating_sub(MAX_CONTEXT_REFS));
         let mut task = Task {
             spec,
             run_dir: None,
@@ -285,6 +320,8 @@ impl Runner {
                 .setup
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            route: req.route,
+            context,
             live_input: Mutex::new(None),
         };
         let checked = self
@@ -386,7 +423,12 @@ impl Runner {
     /// Like [`Runner::execute`], and calls `on_event` with every normalized worker event
     /// as it arrives, so a window can show the task live. The events are the same ones
     /// written to `events.jsonl` (decoded) and folded into the result.
-    pub async fn execute_observed<C, E>(&self, task: Task, cancel: C, mut on_event: E) -> Finished
+    pub async fn execute_observed<C, E>(
+        &self,
+        mut task: Task,
+        cancel: C,
+        mut on_event: E,
+    ) -> Finished
     where
         C: Future<Output = ()>,
         E: FnMut(&mandor_core::AgentEvent) + Send,
@@ -407,37 +449,93 @@ impl Runner {
         };
         let mut cancel = safe::CancelSignal::new(both);
 
-        let mut record = RunRecord::default();
+        let data_dir = self.data_dir.clone().unwrap_or_default();
+        let run_dir = task.run_dir.clone().unwrap_or_default();
         let mut write = WriteSlot::default();
-        let outcome = match &task.prep_error {
-            Some(e) => Err(e.clone()),
-            None => {
-                self.run_worker(&task, &mut cancel, &mut record, &mut on_event, &mut write)
+        let mut ladder = ladder::Ladder::default();
+        let mut turn: Option<ladder::Turn> = None;
+        // One pass is one run. Only a task that `auto` routed can have more than one.
+        let mut run = loop {
+            let clock = Instant::now();
+            let mut meter = ladder::Meter::default();
+            let outcome = match &task.prep_error {
+                Some(e) => Err(e.clone()),
+                // Cancelled between two runs: the next worker is not started.
+                None if turn.is_some() && cancel.fired() => Err(MandorError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled before the next worker started",
+                )),
+                None => {
+                    self.run_worker(
+                        &mut task,
+                        turn.as_ref(),
+                        &mut cancel,
+                        &mut meter,
+                        &mut on_event,
+                        &mut write,
+                    )
                     .await
-            }
+                }
+            };
+            ladder.worked += meter.worked;
+            let mut result = build_result(&task, outcome, task.clock.elapsed());
+            // Before anything is written, so result.json, state.db and the usage report agree.
+            self.price_result(&task.spec, &mut result);
+            let checked = match &write.worktree {
+                Some(wt) => Some(
+                    safe::check(
+                        &self.host,
+                        &task.spec,
+                        &run_dir,
+                        wt,
+                        &mut result,
+                        &mut cancel,
+                    )
+                    .await,
+                ),
+                None => None,
+            };
+            let mut run = ladder::Run {
+                result,
+                record: meter.record,
+                checked,
+                duration: clock.elapsed(),
+            };
+            let Some((next, event)) = self
+                .follow_up(&mut task, &mut run, &mut ladder, &write, &mut cancel)
+                .await
+            else {
+                break run;
+            };
+            on_event(&event);
+            self.cancel_now(&task.spec.task_id, &mut cancel).await;
+            turn = Some(next);
         };
-        let mut result = build_result(&task, outcome, task.clock.elapsed());
-        if let Some(wt) = write.worktree.take() {
-            let data_dir = self.data_dir.clone().unwrap_or_default();
-            let run_dir = task.run_dir.clone().unwrap_or_default();
-            let w = safe::finish(
-                &self.host,
+        if let Some(wt) = write.worktree.take()
+            && let Some(checked) = run.checked.take()
+        {
+            let mut w = safe::settle(
                 &data_dir,
                 &task.spec,
                 &run_dir,
                 &wt,
-                &mut result,
-                &mut cancel,
+                &mut run.result,
+                cancel.fired(),
+                checked,
             )
             .await;
-            let mut w = w;
             w.setup = write.setup.take();
-            result.write = Some(w);
+            run.result.write = Some(w);
             let elapsed = task.clock.elapsed();
-            result.finished_at = rfc3339_utc(unix(task.started + elapsed));
-            result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+            run.result.finished_at = rfc3339_utc(unix(task.started + elapsed));
+            run.result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         }
-        drop(write.gate.take());
+        ladder.report(task.route.as_ref(), &task.spec, &mut run);
+        // Once per task, not per run: the copy is made once.
+        if let Some(warning) = write.left_out.take() {
+            run.result.warnings.insert(0, warning);
+        }
+        let ladder::Run { result, record, .. } = run;
         if let Some(dir) = &task.run_dir {
             // Best effort: the result is still returned if the file cannot be written.
             let _ = write_json(&dir.join("result.json"), &result);
@@ -446,6 +544,9 @@ impl Runner {
             let r = result.clone();
             store.call(move |s| s.finish(&r, &record).ok()).await;
         }
+        // Only now: a task that waits for the gate may be told about this one, so its
+        // result and its ended state have to be there first.
+        drop(write.gate.take());
         Finished {
             result,
             run_dir: task.run_dir,
@@ -470,11 +571,64 @@ impl Runner {
         }
     }
 
-    async fn run_worker<F, E>(
+    /// Finds the repository, takes the write gate, makes the worktree and runs the setup
+    /// command. Whatever was made stays in `write` when a later step fails, so the caller
+    /// cleans it up and reports it.
+    async fn prepare_write<F>(
         &self,
         task: &Task,
         cancel: &mut safe::CancelSignal<F>,
-        record: &mut RunRecord,
+        write: &mut WriteSlot,
+    ) -> Result<(), MandorError>
+    where
+        F: Future<Output = ()>,
+    {
+        let spec = &task.spec;
+        let host = &self.host;
+        let data_dir = self.data_dir.clone().unwrap_or_default();
+        let user_cwd = PathBuf::from(&spec.cwd);
+
+        let located = worktree::locate(host, &data_dir, &user_cwd).await?;
+        let scope = gate::repo_scope(&located.prefix, &spec.scope);
+        let gate = tokio::select! {
+            g = gate::acquire(located.repo_root.clone(), scope) => g,
+            () = &mut *cancel => {
+                return Err(MandorError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled while waiting for another task that writes the same files",
+                ));
+            }
+        };
+        write.gate = Some(gate);
+        let mut wt =
+            worktree::create_until(located, &data_dir, &spec.task_id, &mut *cancel).await?;
+        // Kept at once, so it is reported also when the setup command fails.
+        write.left_out = wt.left_out.take();
+        if let Some(cmd) = &task.setup {
+            let run_dir = task.run_dir.clone().unwrap_or_default();
+            let outcome = safe::run_setup(host, cmd, &wt.worker_cwd(), &run_dir, cancel).await;
+            let passed = outcome.passed;
+            let detail = setup_failure(&outcome);
+            write.setup = Some(outcome);
+            // Whatever setup made, even when it failed, is not the worker's work.
+            let marked = worktree::mark_setup(&mut wt).await;
+            write.worktree = Some(wt);
+            if !passed {
+                return Err(MandorError::new(ErrorKind::SetupFailed, detail));
+            }
+            marked?;
+        } else {
+            write.worktree = Some(wt);
+        }
+        Ok(())
+    }
+
+    async fn run_worker<F, E>(
+        &self,
+        task: &mut Task,
+        turn: Option<&ladder::Turn>,
+        cancel: &mut safe::CancelSignal<F>,
+        meter: &mut ladder::Meter,
         on_event: &mut E,
         write: &mut WriteSlot,
     ) -> Result<RunOutput, MandorError>
@@ -485,10 +639,7 @@ impl Runner {
         let spec = &task.spec;
         let host = &self.host;
         if self.inside_worker() {
-            return Err(MandorError::new(
-                ErrorKind::Recursion,
-                "Mandor was started from inside a worker; workers may not start other workers",
-            ));
+            return Err(recursion_error());
         }
 
         let adapter = adapter_for(spec.cli)?;
@@ -496,34 +647,23 @@ impl Runner {
             && !task.allow_experimental
             && !experimental_enabled(host, spec.cli)
         {
-            return Err(MandorError::new(
-                ErrorKind::AdapterDisabled,
-                format!(
-                    "the {} adapter is experimental and off; turn it on with {}={} (or --experimental)",
-                    spec.cli.display_name(),
-                    mandor_adapters::EXPERIMENTAL_VAR,
-                    spec.cli
-                ),
-            ));
+            return Err(experimental_error(spec.cli));
         }
 
-        let today = Ymd::from_days_since_epoch(unix(task.started).div_euclid(86_400));
-        let decision = policy::check(
-            spec.cli,
-            spec.auth,
-            PolicyCtx {
-                today,
-                in_ci: self.in_ci(),
-            },
-        )?;
+        let decision = policy::check(spec.cli, spec.auth, self.policy_ctx(unix(task.started)))?;
 
         let data_dir = self.data_dir.clone().unwrap_or_default();
         let run_dir = task.run_dir.clone().unwrap_or_default();
-        let user_cwd = PathBuf::from(&spec.cwd);
 
         // Tasks that write run in their own worktree. The checks above come first, so a
         // refused task never makes one.
         let mut worker_spec = spec.clone();
+        // A later run gets what is left of the task's time, not the whole limit again.
+        if let Some(turn) = turn {
+            worker_spec.timeouts.total_ms =
+                u64::try_from(turn.time.as_millis()).unwrap_or(u64::MAX);
+            worker_spec.budget_usd = turn.budget;
+        }
         if !spec.kind.is_read_only() {
             if !matches!(spec.cli, CliId::Claude | CliId::Codex) {
                 return Err(MandorError::new(
@@ -535,41 +675,37 @@ impl Runner {
                     ),
                 ));
             }
-            let located = worktree::locate(host, &data_dir, &user_cwd).await?;
-            let scope = gate::repo_scope(&located.prefix, &spec.scope);
-            let gate = tokio::select! {
-                g = gate::acquire(located.repo_root.clone(), scope) => g,
-                () = &mut *cancel => {
-                    return Err(MandorError::new(
-                        ErrorKind::Cancelled,
-                        "cancelled while waiting for another task that writes the same files",
-                    ));
-                }
-            };
-            write.gate = Some(gate);
-            let wt = worktree::create(located, &data_dir, &spec.task_id).await?;
-            worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
-            if let Some(cmd) = &task.setup {
-                let run_dir = task.run_dir.clone().unwrap_or_default();
-                let outcome = safe::run_setup(host, cmd, &wt.worker_cwd(), &run_dir, cancel).await;
-                let passed = outcome.passed;
-                let detail = setup_failure(&outcome);
-                write.setup = Some(outcome);
-                // Whatever setup made, even when it failed, is not the worker's work.
-                let mut wt = wt;
-                let marked = worktree::mark_setup(&mut wt).await;
-                write.worktree = Some(wt);
-                if !passed {
-                    return Err(MandorError::new(ErrorKind::SetupFailed, detail));
-                }
-                marked?;
-            } else {
-                write.worktree = Some(wt);
+            // The gate and the worktree belong to the task, not to one run. Asking for the
+            // gate a second time would wait forever on the task's own hold.
+            if write.worktree.is_none()
+                && let Err(e) = self.prepare_write(task, cancel, write).await
+            {
+                write.unprepared = true;
+                return Err(e);
             }
+            if let Some(wt) = &write.worktree {
+                worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
+            }
+        }
+        // Read now and not when the task was sent: it may have waited behind the very
+        // tasks it is about, and the copy made above has to agree with what is said.
+        // Emptied by the first run that gets here, so later runs keep the same context.
+        let refs = std::mem::take(&mut task.context);
+        if !refs.is_empty() {
+            task.spec.context = self.read_context(task.spec.cwd.clone(), refs).await;
+            worker_spec.context.clone_from(&task.spec.context);
+            // Best effort: the run itself uses the spec in memory.
+            let _ = write_json(&run_dir.join("spec.json"), &task.spec);
         }
         let spec = &worker_spec;
 
-        let prompt = prompt::render(spec);
+        let prompt = prompt::render(spec, turn.map(|t| &t.earlier));
+        // Looked up once, before the worker starts. A config.toml that cannot be read means
+        // no live cost, not a failed run.
+        let price = match spec.budget_usd {
+            Some(_) => self.price_of(spec).ok().flatten(),
+            None => None,
+        };
         let live_input = task.live_input.lock().ok().and_then(|mut slot| slot.take());
         let ctx = BuildCtx::new(host, &data_dir).interactive(live_input.is_some());
         let spawn = adapter.build(spec, &prompt, &ctx)?;
@@ -580,16 +716,7 @@ impl Runner {
 
         let cwd = PathBuf::from(&spec.cwd);
         let program = mandor_proc::resolve_program(spawn.program, host.get("PATH"), &cwd)
-            .ok_or_else(|| {
-                MandorError::new(
-                    ErrorKind::CliNotFound,
-                    format!(
-                        "{} ({}) is not on PATH; install it first",
-                        spec.cli.display_name(),
-                        spawn.program
-                    ),
-                )
-            })?;
+            .ok_or_else(|| not_on_path_error(spec.cli, spawn.program))?;
 
         // At most `max_concurrent` (1) subscription task per CLI, across Mandor processes.
         let locks = data_dir.join("locks");
@@ -665,6 +792,8 @@ impl Runner {
         });
         let mut decoded = Decoded::default();
         let mut write_failed = false;
+        let budget_stop = Arc::new(Notify::new());
+        let fire_budget = budget_stop.clone();
         let on_line = |line: &[u8], _cut: bool| {
             if events
                 .write_all(line)
@@ -679,6 +808,10 @@ impl Runner {
             for event in d.feed(line) {
                 decoded.apply(&event);
                 on_event(&event);
+            }
+            // After the whole line: its usage may come with the final answer.
+            if ladder::over_budget(spec, price, &decoded) {
+                fire_budget.notify_one();
             }
             for out in d.take_writes() {
                 let _ = input_tx.send(out);
@@ -703,13 +836,16 @@ impl Runner {
             },
             shell_command: None,
         };
-        record.started_at = Some(rfc3339_utc(now_unix()));
+        meter.record.started_at = Some(rfc3339_utc(now_unix()));
         let input = mandor_proc::Input {
             rx: input_rx,
             hold_idle: hold_idle.clone(),
+            budget: budget_stop,
         };
+        let clock = Instant::now();
         let outcome =
             mandor_proc::run_with_input(proc_spec, on_line, stderr_log, &mut *cancel, input).await;
+        meter.worked = clock.elapsed();
         if let Some(t) = answer_task {
             t.abort();
         }
@@ -719,13 +855,14 @@ impl Runner {
                 format!("cannot start {}: {e}", spec.cli.display_name()),
             )
         })?;
-        record.worker_pid = outcome.pid;
-        record.hard_killed = outcome.hard_killed;
-        record.stop = Some(match outcome.stop {
+        meter.record.worker_pid = outcome.pid;
+        meter.record.hard_killed = outcome.hard_killed;
+        meter.record.stop = Some(match outcome.stop {
             Stop::Exited => "exited",
             Stop::TimeoutTotal => "timeout_total",
             Stop::TimeoutIdle => "timeout_idle",
             Stop::Cancelled => "cancelled",
+            Stop::Budget => "budget",
         });
         if events.flush().is_err() || write_failed {
             return Err(io_err(
@@ -754,9 +891,39 @@ impl Runner {
                 Stop::TimeoutTotal => StopReason::TimeoutTotal,
                 Stop::TimeoutIdle => StopReason::TimeoutIdle,
                 Stop::Cancelled => StopReason::Cancelled,
+                Stop::Budget => StopReason::Budget,
             },
             warnings,
         })
+    }
+
+    /// What the prompt says about the referenced tasks. One that has not ended, ran in
+    /// another folder or has no readable result is left out.
+    async fn read_context(&self, cwd: String, refs: Vec<ContextRef>) -> Vec<PastTask> {
+        let runner = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let past = refs
+                .iter()
+                .filter(|r| valid_task_id(&r.task_id))
+                .filter_map(|r| {
+                    let row = runner.task_row(&r.task_id)?;
+                    if row.cwd != cwd || !matches!(row.state, TaskState::Done(_)) {
+                        return None;
+                    }
+                    let result = runner.load_result(&r.task_id)?;
+                    let write = runner.write_record(&r.task_id);
+                    Some(PastTask::from_result(
+                        &r.agent,
+                        &r.goal,
+                        &result,
+                        write.as_ref(),
+                    ))
+                })
+                .collect();
+            context::bounded(past)
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// The result of a finished task, from its `result.json`.
@@ -840,14 +1007,16 @@ impl Runner {
             .unwrap_or(false)
     }
 
-    /// Token totals per CLI for today (UTC).
+    /// Token totals per CLI for today (the computer's local day).
     pub fn tokens_today(&self) -> Vec<TokenTotals> {
         let Some(store) = &self.store else {
             return vec![];
         };
-        let day = rfc3339_utc(now_unix())[..10].to_string();
         store
-            .call_sync(|s| s.tokens_for_day(&day).ok())
+            .call_sync(|s| {
+                let day = s.local_day(now_unix()).ok()?;
+                s.tokens_for_day(&day).ok()
+            })
             .unwrap_or_default()
     }
 
@@ -858,6 +1027,38 @@ impl Runner {
         }
         Some(self.data_dir.as_ref()?.join(RUNS_DIR).join(task_id))
     }
+}
+
+// The refusals below are also what the router says about a worker it cannot use, so a run
+// and `auto` explain a problem in the same words.
+
+fn recursion_error() -> MandorError {
+    MandorError::new(
+        ErrorKind::Recursion,
+        "Mandor was started from inside a worker; workers may not start other workers",
+    )
+}
+
+fn experimental_error(cli: CliId) -> MandorError {
+    MandorError::new(
+        ErrorKind::AdapterDisabled,
+        format!(
+            "the {} adapter is experimental and off; turn it on with {}={} (or --experimental)",
+            cli.display_name(),
+            mandor_adapters::EXPERIMENTAL_VAR,
+            cli
+        ),
+    )
+}
+
+fn not_on_path_error(cli: CliId, program: &str) -> MandorError {
+    MandorError::new(
+        ErrorKind::CliNotFound,
+        format!(
+            "{} ({program}) is not on PATH; install it first",
+            cli.display_name()
+        ),
+    )
 }
 
 /// Task ids are 26 Crockford base32 characters; anything else is refused before it is
@@ -873,6 +1074,10 @@ struct WriteSlot {
     worktree: Option<worktree::Worktree>,
     gate: Option<gate::GateGuard>,
     setup: Option<mandor_core::write::AcceptOutcome>,
+    /// The warning about new files that are not in the worktree.
+    left_out: Option<String>,
+    /// The worktree could not be made ready, so no other worker is tried either.
+    unprepared: bool,
 }
 
 /// One line for a setup command that did not pass, for the task's error.
@@ -923,11 +1128,15 @@ fn build_result(
         files_changed: vec![],
         warnings: vec![],
         usage: Usage::default(),
+        usage_by_model: vec![],
         exit: None,
         started_at: rfc3339_utc(started),
         finished_at: rfc3339_utc(unix(task.started + elapsed)),
         duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         write: None,
+        route: task.route.clone(),
+        attempts: vec![],
+        total_cost_usd: None,
     };
     match outcome {
         Err(e) => {
@@ -947,6 +1156,7 @@ fn build_result(
                 r.model = out.decoded.model;
             }
             r.usage = out.decoded.usage;
+            r.usage_by_model = out.decoded.usage_by_model;
             r.exit = Some(out.exit);
             r.warnings = out.warnings;
         }
@@ -1097,6 +1307,9 @@ mod tests {
             accept: None,
             apply: ApplyMode::Auto,
             setup: None,
+            route: None,
+            budget_usd: None,
+            context: vec![],
         }
     }
 

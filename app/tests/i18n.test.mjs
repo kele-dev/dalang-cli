@@ -1,0 +1,166 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parse } from "svelte/compiler";
+import ts from "typescript";
+import { counted, date, mentionId, mentionLabel, number, setReader, t } from "../src/lib/i18n.ts";
+import { commandId, commandName, historyLines, isRemoveWord, parseBudget, parseLine, scopeOf } from "../src/lib/recipient.ts";
+import { ago, clockDuration, shortDuration, taskStatus } from "../src/lib/tasks.ts";
+import { formatCost, formatDay, PERIODS } from "../src/lib/usage.ts";
+import { tileLines } from "../src/lib/tiles.ts";
+
+let language = "en";
+setReader(() => language);
+const both = (f) => ["en", "id"].map((l) => ((language = l), f()));
+
+const TEAM = ["peneliti", "penulis", "penulis2", "penguji", "reviewer"];
+
+test("agent names are shown in the language and typed in either", () => {
+  const stored = [...TEAM, "utama"];
+  const [en, id] = both(() => stored.map(mentionLabel));
+  assert.deepStrictEqual(en, ["researcher", "coder", "coder2", "tester", "reviewer", "main"]);
+  assert.deepStrictEqual(id, stored);
+  assert.deepStrictEqual(en.map(mentionId), stored);
+  assert.deepStrictEqual(id.map(mentionId), stored);
+  assert.equal(mentionLabel("codex"), "codex");
+  assert.equal(mentionId("Codex"), "codex");
+});
+
+test("a line typed with a name of either language goes to the stored agent", () => {
+  for (const l of ["en", "id"]) {
+    language = l;
+    for (const [typed, agent] of [["coder", "penulis"], ["Coder2", "penulis2"], ["penulis", "penulis"], ["tester", "penguji"], ["researcher", "peneliti"], ["main", "utama"], ["utama", "utama"]]) {
+      assert.equal(parseLine(`@${typed} go`, TEAM).agent, agent, `${l} ${typed}`);
+    }
+    // A folder or file of that name still needs a "/" or ".".
+    assert.equal(parseLine("@coder/ go", TEAM).agent, null);
+    assert.deepStrictEqual(scopeOf("@coder @main @coder/x", TEAM), ["coder/x"]);
+    assert.equal(parseLine("@coder go", ["reviewer"]).unknown, "coder");
+  }
+});
+
+test("both names of a command work; the list shows the chosen one", () => {
+  const pairs = [["use", "pakai"], ["new", "baru"], ["limit", "batas"], ["budget", "anggaran"], ["team", "tim"], ["check", "cek"], ["permissions", "izin"]];
+  for (const [en, id] of pairs) {
+    assert.deepStrictEqual(both(() => [commandId(en), commandId(id)]), [[en, en], [en, en]]);
+    assert.deepStrictEqual(both(() => commandName(en)), [en, id]);
+  }
+  assert.equal(commandId("help"), "help");
+  assert.equal(commandId("nope"), null);
+  assert.ok(isRemoveWord("remove") && isRemoveWord("Hapus") && !isRemoveWord("90"));
+});
+
+test("durations, numbers and dates follow the language", () => {
+  const times = () => [shortDuration(45_000), shortDuration(3 * 3_600_000), shortDuration(4 * 86_400_000), clockDuration(134_000), clockDuration(3_900_000), ago(0, 5 * 60_000), ago(0, 1000)];
+  assert.deepStrictEqual(both(times), [
+    ["45s", "3h", "4d", "2m 14s", "1h 5m", "5m ago", "just now"],
+    ["45d", "3j", "4h", "2m 14d", "1j 5m", "5m lalu", "baru saja"],
+  ]);
+  assert.deepStrictEqual(both(() => number(12345.5)), ["12,345.5", "12.345,5"]);
+  assert.match(both(() => formatCost(0.02)).join("|"), /0\.0200\|.*0,0200/);
+  const [en, id] = both(() => [formatDay("2026-08-01", true), date(new Date("2026-05-02T00:00:00Z"), { month: "long", timeZone: "UTC" })]);
+  assert.deepStrictEqual(en, ["Aug 1, 2026", "May"]);
+  assert.deepStrictEqual(id, ["1 Agu 2026", "Mei"]);
+  assert.equal(((language = "en"), counted(1, "file", "files")), "1 file");
+  assert.equal(counted(2, "file", "files"), "2 files");
+});
+
+test("a change of language shows in the next call, also in tables", () => {
+  assert.deepStrictEqual(both(() => t("Cancel", "Batalkan")), ["Cancel", "Batalkan"]);
+  assert.deepStrictEqual(both(() => PERIODS[0].label), ["Today", "Hari ini"]);
+  assert.deepStrictEqual(both(() => taskStatus("ok", null).label), ["Done", "Selesai"]);
+  const tasks = [{ id: "a", goal: "g", steps: [{ type: "tool_result", ok: false, output: { lines: 3, text: "x" } }], phase: "done", status: "failed", durationMs: 1000 }];
+  const texts = () => tileLines(tasks, clockDuration).map((l) => l.text);
+  assert.deepStrictEqual(both(texts), [
+    ["> g", "3 lines", "failed", "Failed · 1s"],
+    ["> g", "3 baris", "gagal", "Gagal · 1d"],
+  ]);
+});
+
+// Words that only Indonesian has. A text with one of them must be the second argument of t().
+const WORDS = new Set(
+  `agen aktif akan anggaran angka antre antrean apa atas ada atau baca bagian baris baru batal batalkan batas bawah belum
+  berjalan berkas bisa biaya bentrok buang buka bukan butuh cari cek coba dan dari dengan di diikuti dipakai ditolak dtk
+  folderku gagal ganti hanya hapus hari ini itu izin izinkan jadi jalan jalankan jendela juga kalau kamu ke kembali keluar
+  keluaran ketik kirim kosong lagi lalu langganan langkah lebar lewat lihat lipat masuk memakai memeriksa memuat mengirim
+  menit menulis menunggu menyimpan mulai nanti pakai pekerja pembantu peneliti pemakaian penguji pengaturan penulis perintah
+  percakapan percobaan perlu periksa persetujuan persiapan perubahan pesan peran pilih pilihan proyek ringkas sampai saja
+  saran sebelum sedang selesai semua sendiri setelah simpan sudah susun tambah tampilan tampilkan tanpa tanggal tekan
+  terapkan tersedia tersimpan terpasang tidak tim tolak tugas tulis tutup ubah untuk utama versi yang`.split(/\s+/),
+);
+/** Stored names, the Indonesian command names and the language's own name. */
+const NAMES = new Set(["peneliti", "penguji", "penulis", "utama", "pakai", "baru", "batas", "anggaran", "tim", "cek", "izin", "hapus", "ini", "Language / Bahasa", "Bahasa Indonesia"]);
+
+const indonesian = (text) =>
+  !NAMES.has(text.trim()) &&
+  (text.toLowerCase().match(/(?<![\w./-])[a-z]+(?![\w/-]|\.\w)/g) ?? []).some((w) => WORDS.has(w));
+
+/** The Indonesian texts of a source file that are not the second argument of t(). */
+function findTs(code) {
+  const found = [];
+  const file = ts.createSourceFile("x.ts", code, ts.ScriptTarget.Latest, true);
+  const walk = (node) => {
+    if (ts.isImportDeclaration(node)) return;
+    if (ts.isCallExpression(node) && node.expression.getText() === "t" && node.arguments.length === 2) return walk(node.arguments[0]);
+    if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
+      if (indonesian(node.text)) found.push(node.text);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(file);
+  return found;
+}
+
+function findSvelte(code) {
+  const found = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node.type !== "string") return;
+    if (node.type === "StyleSheet" || node.type === "ImportDeclaration" || node.type.startsWith("TS")) {
+      if (!node.expression) return;
+    }
+    if (node.type === "CallExpression" && node.callee.name === "t" && node.arguments.length === 2) return walk(node.arguments[0]);
+    const text = node.type === "Text" ? node.data : node.type === "Literal" ? node.value : node.type === "TemplateElement" ? node.value.cooked : null;
+    if (typeof text === "string" && indonesian(text)) found.push(text.trim());
+    for (const [key, value] of Object.entries(node)) {
+      if (key !== "parent" && typeof value === "object") walk(value);
+    }
+  };
+  const ast = parse(code, { modern: true });
+  walk([ast.instance?.content, ast.module?.content, ast.fragment]);
+  return found;
+}
+
+test("the check finds Indonesian outside the second argument of t", () => {
+  assert.deepStrictEqual(findTs('t("Cancel", "Batalkan"); const a = "Batalkan"; t(`x ${n}`, `${n} tugas`);'), ["Batalkan"]);
+  assert.deepStrictEqual(findSvelte('<script lang="ts">const a: string = t("x", "dan y");</script><b title="Buang">{n} baris</b>{t("File", "Berkas")}'), ["Buang", "baris"]);
+});
+
+test("no Indonesian text outside the second argument of t, and no em dash", () => {
+  const src = fileURLToPath(new URL("../src", import.meta.url));
+  const files = readdirSync(src, { recursive: true }).filter((f) => /\.(ts|svelte)$/.test(f));
+  assert.ok(files.length > 30);
+  const found = [];
+  for (const f of files) {
+    const code = readFileSync(`${src}/${f}`, "utf8");
+    for (const text of f.endsWith(".ts") ? findTs(code) : findSvelte(code)) found.push(`${f}: ${text}`);
+    if (code.includes("\u2014")) found.push(`${f}: em dash`);
+  }
+  assert.deepStrictEqual(found, []);
+});
+
+test("a budget with what could be a thousands separator is refused", () => {
+  for (const l of ["en", "id"]) {
+    language = l;
+    for (const bad of ["1,000", "1.000", "1,000.50", "10.000", "1000,125", " 2.500 "]) assert.equal(parseBudget(bad), null, bad);
+    assert.deepStrictEqual(["1000", "0.5", "0,125", "0.125", "2,5", "1.2345"].map(parseBudget), [1000, 0.5, 0.125, 0.125, 2.5, 1.2345]);
+  }
+});
+
+test("history: agent names in the chosen language, then the newest of equal lines", () => {
+  const stored = ["@penulis fix", "@reviewer look", "@coder fix", "@penguji2, run", "@coder/ fix", "@coder.rs fix", "@codex fix", "say @penulis", "/help"];
+  const [en, id] = both(() => historyLines(stored));
+  assert.deepStrictEqual(en, ["@reviewer look", "@coder fix", "@tester2, run", "@coder/ fix", "@coder.rs fix", "@codex fix", "say @penulis", "/help"]);
+  assert.deepStrictEqual(id, ["@reviewer look", "@penulis fix", "@penguji2, run", "@coder/ fix", "@coder.rs fix", "@codex fix", "say @penulis", "/help"]);
+});

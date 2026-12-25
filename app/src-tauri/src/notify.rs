@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use mandor_core::{ApplyState, ApprovalKind, RunStatus, WorkerResult};
+use mandor_core::team::mention_label;
+use mandor_core::{ApplyState, ApprovalKind, RunStatus, WorkerResult, tr};
 use tauri::AppHandle;
 #[cfg(windows)]
 use tauri::Manager;
@@ -107,14 +108,17 @@ pub(crate) fn ended(info: &TaskInfo, result: &WorkerResult, approve_mode: bool) 
         if from_mcp && !approve_mode {
             return None;
         }
-        "Perubahan menunggu persetujuanmu"
+        tr(
+            "Changes wait for your approval",
+            "Perubahan menunggu persetujuanmu",
+        )
     } else if from_mcp {
         return None;
     } else {
         match result.status {
-            RunStatus::Ok => "Tugas selesai",
-            RunStatus::Timeout => "Tugas kehabisan waktu",
-            _ => "Tugas gagal",
+            RunStatus::Ok => tr("Task done", "Tugas selesai"),
+            RunStatus::Timeout => tr("Task timed out", "Tugas kehabisan waktu"),
+            _ => tr("Task failed", "Tugas gagal"),
         }
     };
     Some(notice(title, info, ""))
@@ -123,10 +127,14 @@ pub(crate) fn ended(info: &TaskInfo, result: &WorkerResult, approve_mode: bool) 
 /// The notice for a request that waits for the user's answer in the window.
 pub(crate) fn approval(info: &TaskInfo, kind: ApprovalKind) -> Notice {
     let what = match kind {
-        ApprovalKind::Command => "ingin menjalankan perintah",
-        ApprovalKind::FileChange => "ingin mengubah file",
+        ApprovalKind::Command => tr("wants to run a command", "ingin menjalankan perintah"),
+        ApprovalKind::FileChange => tr("wants to change files", "ingin mengubah file"),
     };
-    notice("Tugas butuh izinmu", info, &format!(" · {what}"))
+    notice(
+        tr("A task needs your permission", "Tugas butuh izinmu"),
+        info,
+        &format!(" · {what}"),
+    )
 }
 
 fn notice(title: &'static str, info: &TaskInfo, suffix: &str) -> Notice {
@@ -159,9 +167,9 @@ fn goal_line(goal: &str) -> String {
 
 fn agent_label(info: &TaskInfo) -> String {
     if info.origin == "mcp" {
-        format!("{} lewat MCP", info.agent)
+        tr!("{} via MCP", "{} lewat MCP", mention_label(&info.agent))
     } else {
-        format!("@{}", info.agent)
+        format!("@{}", mention_label(&info.agent))
     }
 }
 
@@ -291,11 +299,15 @@ mod tests {
             files_changed: vec![],
             warnings: vec![],
             usage: Usage::default(),
+            usage_by_model: vec![],
             exit: None,
             started_at: String::new(),
             finished_at: String::new(),
             duration_ms: 0,
             write: state.map(outcome),
+            route: None,
+            attempts: vec![],
+            total_cost_usd: None,
         }
     }
 
@@ -307,21 +319,21 @@ mod tests {
     fn approval_notifies_both_origins() {
         for origin in ["app", "mcp"] {
             let n = approval(&info(origin), ApprovalKind::Command);
-            assert_eq!(n.title, "Tugas butuh izinmu");
+            assert_eq!(n.title, "A task needs your permission");
         }
         let app = approval(&info("app"), ApprovalKind::Command);
-        assert_eq!(app.line2, "@reviewer · mandor · ingin menjalankan perintah");
+        assert_eq!(app.line2, "@reviewer · mandor · wants to run a command");
         let mut task = info("mcp");
         task.agent = "claude".into();
         let mcp = approval(&task, ApprovalKind::FileChange);
-        assert_eq!(mcp.line2, "claude lewat MCP · mandor · ingin mengubah file");
+        assert_eq!(mcp.line2, "claude via MCP · mandor · wants to change files");
     }
 
     #[test]
     fn changes_waiting_notify_from_window_and_from_mcp_only_in_approve_mode() {
         for state in [ApplyState::Pending, ApplyState::Conflict] {
             let r = result(RunStatus::Ok, Some(state));
-            let t = Some("Perubahan menunggu persetujuanmu");
+            let t = Some("Changes wait for your approval");
             assert_eq!(title(ended(&info("app"), &r, false)), t);
             assert_eq!(title(ended(&info("app"), &r, true)), t);
             assert_eq!(title(ended(&info("mcp"), &r, false)), None);
@@ -332,12 +344,12 @@ mod tests {
     #[test]
     fn ok_notifies_window_only() {
         let r = result(RunStatus::Ok, None);
-        assert_eq!(title(ended(&info("app"), &r, false)), Some("Tugas selesai"));
+        assert_eq!(title(ended(&info("app"), &r, false)), Some("Task done"));
         assert_eq!(title(ended(&info("mcp"), &r, true)), None);
         let applied = result(RunStatus::Ok, Some(ApplyState::Applied));
         assert_eq!(
             title(ended(&info("app"), &applied, false)),
-            Some("Tugas selesai")
+            Some("Task done")
         );
         assert_eq!(title(ended(&info("mcp"), &applied, true)), None);
     }
@@ -345,10 +357,10 @@ mod tests {
     #[test]
     fn failures_notify_window_only() {
         let cases = [
-            (RunStatus::Failed, "Tugas gagal"),
-            (RunStatus::Timeout, "Tugas kehabisan waktu"),
-            (RunStatus::Denied, "Tugas gagal"),
-            (RunStatus::Unavailable, "Tugas gagal"),
+            (RunStatus::Failed, "Task failed"),
+            (RunStatus::Timeout, "Task timed out"),
+            (RunStatus::Denied, "Task failed"),
+            (RunStatus::Unavailable, "Task failed"),
         ];
         for (status, t) in cases {
             let r = result(status, None);
@@ -374,7 +386,7 @@ mod tests {
         for r in [ok, failed, timeout] {
             assert_eq!(
                 title(ended(&info("app"), &r, false)),
-                Some("Perubahan menunggu persetujuanmu")
+                Some("Changes wait for your approval")
             );
         }
     }

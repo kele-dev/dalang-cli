@@ -31,11 +31,11 @@ use std::collections::HashMap;
 
 use mandor_core::{
     AgentEvent, ApprovalAnswer, ApprovalDecision, ApprovalKind, AuthMode, FileChangeKind, TaskSpec,
-    Usage,
+    ToolOutput, Usage, tr,
 };
 use serde_json::{Value, json};
 
-use crate::{Decoder, HostEnv, parse_line, short, str_field, u64_field};
+use crate::{Decoder, DiffLines, HostEnv, parse_line, short, str_field, u64_field};
 
 /// Turns the app server transport on for Codex workers.
 pub const APP_SERVER_VAR: &str = "MANDOR_CODEX_APP_SERVER";
@@ -266,7 +266,8 @@ impl AppServerDecoder {
                     command: str_field(params, "command").map(|c| short(&c)),
                     cwd: str_field(params, "cwd"),
                     reason: str_field(params, "reason").or_else(|| {
-                        str_field(params, "grantRoot").map(|r| format!("menulis di {r}"))
+                        str_field(params, "grantRoot")
+                            .map(|r| tr!("writes in {r}", "menulis di {r}"))
                     }),
                 }];
             }
@@ -309,6 +310,8 @@ impl AppServerDecoder {
                     vec![AgentEvent::ToolCall {
                         name: "shell".into(),
                         detail: str_field(item, "command").map(|c| short(&c)),
+                        call_id: str_field(item, "id"),
+                        diff: None,
                     }]
                 }
                 _ => vec![other(method)],
@@ -399,7 +402,10 @@ impl AppServerDecoder {
             "agentMessage" => {
                 let text = str_field(item, "text").unwrap_or_default();
                 self.last_message = Some(text.clone());
-                vec![AgentEvent::Message { text }]
+                vec![AgentEvent::Message {
+                    part_of: None,
+                    text,
+                }]
             }
             "reasoning" => {
                 let parts = |k: &str| {
@@ -430,7 +436,15 @@ impl AppServerDecoder {
                     Some(code) => code == 0,
                     None => str_field(item, "status").as_deref() == Some("completed"),
                 };
-                vec![AgentEvent::ToolResult { ok }]
+                let output = item
+                    .get("aggregatedOutput")
+                    .and_then(Value::as_str)
+                    .and_then(ToolOutput::from_raw);
+                vec![AgentEvent::ToolResult {
+                    ok,
+                    call_id: str_field(item, "id"),
+                    output,
+                }]
             }
             "fileChange" => item
                 .get("changes")
@@ -445,7 +459,11 @@ impl AppServerDecoder {
                         Some("delete") => FileChangeKind::Delete,
                         _ => FileChangeKind::Update,
                     };
-                    Some(AgentEvent::FileChange { path, change })
+                    let diff = c
+                        .get("diff")
+                        .and_then(Value::as_str)
+                        .and_then(|d| change_diff(change, d));
+                    Some(AgentEvent::FileChange { path, change, diff })
                 })
                 .collect(),
             "mcpToolCall" => vec![AgentEvent::ToolCall {
@@ -455,10 +473,14 @@ impl AppServerDecoder {
                     str_field(item, "tool").unwrap_or_default()
                 ),
                 detail: None,
+                call_id: str_field(item, "id"),
+                diff: None,
             }],
             "webSearch" => vec![AgentEvent::ToolCall {
                 name: "web_search".into(),
                 detail: str_field(item, "query").map(|q| short(&q)),
+                call_id: str_field(item, "id"),
+                diff: None,
             }],
             "userMessage" => vec![],
             _ => vec![AgentEvent::Other {
@@ -546,6 +568,20 @@ fn other(ty: &str) -> AgentEvent {
     }
 }
 
+/// The bounded diff of one changed file. An update comes as a unified diff; a new or a
+/// deleted file may come as its text alone, whose lines then get their mark here.
+fn change_diff(change: FileChangeKind, diff: &str) -> Option<String> {
+    let unified = diff.starts_with("@@") || diff.starts_with("--- ");
+    let mark = match change {
+        FileChangeKind::Add if !unified => Some('+'),
+        FileChangeKind::Delete if !unified => Some('-'),
+        _ => None,
+    };
+    let mut lines = DiffLines::default();
+    lines.add(mark, diff);
+    lines.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,22 +651,33 @@ mod tests {
             ev,
             vec![AgentEvent::ToolCall {
                 name: "shell".into(),
-                detail: Some("ls -la".into())
+                detail: Some("ls -la".into()),
+                call_id: Some("c".into()),
+                diff: None,
             }]
         );
         let ev = d.feed(br#"{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c","exitCode":0,"status":"completed"}}}"#);
-        assert_eq!(ev, vec![AgentEvent::ToolResult { ok: true }]);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::ToolResult {
+                ok: true,
+                call_id: Some("c".into()),
+                output: None,
+            }]
+        );
         let ev = d.feed(br#"{"method":"item/completed","params":{"item":{"type":"fileChange","id":"f","changes":[{"path":"a.rs","kind":{"type":"add"},"diff":""},{"path":"b.rs","kind":{"type":"update","move_path":null},"diff":""}]}}}"#);
         assert_eq!(
             ev,
             vec![
                 AgentEvent::FileChange {
                     path: "a.rs".into(),
-                    change: FileChangeKind::Add
+                    change: FileChangeKind::Add,
+                    diff: None,
                 },
                 AgentEvent::FileChange {
                     path: "b.rs".into(),
-                    change: FileChangeKind::Update
+                    change: FileChangeKind::Update,
+                    diff: None,
                 },
             ]
         );

@@ -14,7 +14,9 @@
 //! passed, so other permission requests are refused.
 
 use mandor_core::event::CostSource;
-use mandor_core::{AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, Usage};
+use mandor_core::{
+    AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, ToolOutput, Usage,
+};
 use serde_json::Value;
 
 use crate::env::build_env;
@@ -151,24 +153,37 @@ impl Decoder for OpencodeDecoder {
                     self.text.clear();
                 }
                 self.text.push_str(&delta);
-                vec![AgentEvent::Message { text: delta }]
+                vec![AgentEvent::Message {
+                    text: delta,
+                    part_of: self.message_id.clone(),
+                }]
             }
             "reasoning" => vec![AgentEvent::Reasoning {
                 text: str_field(part, "text").unwrap_or_default(),
             }],
             "tool_use" => {
                 let state = part.get("state").unwrap_or(&Value::Null);
-                let detail = state
-                    .get("input")
-                    .filter(|i| !i.is_null())
-                    .map(|i| short(&i.to_string()));
+                // A shell call reads best as its command.
+                let detail = state.get("input").filter(|i| !i.is_null()).map(|i| {
+                    match i.get("command").and_then(Value::as_str) {
+                        Some(command) => short(command),
+                        None => short(&i.to_string()),
+                    }
+                });
                 vec![
                     AgentEvent::ToolCall {
                         name: str_field(part, "tool").unwrap_or_else(|| "tool".into()),
                         detail,
+                        call_id: str_field(part, "id"),
+                        diff: None,
                     },
                     AgentEvent::ToolResult {
                         ok: str_field(state, "status").as_deref() != Some("error"),
+                        call_id: str_field(part, "id"),
+                        output: state
+                            .get("output")
+                            .and_then(Value::as_str)
+                            .and_then(ToolOutput::from_raw),
                     },
                 ]
             }
@@ -195,8 +210,11 @@ impl Decoder for OpencodeDecoder {
                         cumulative: false,
                     });
                 }
-                // The last step's text is the answer; a later step replaces it.
-                if !self.text.trim().is_empty() {
+                // The last step's text is the answer. A step that ends in tool calls is not the
+                // end: calling its text final would make a running worker look finished.
+                if str_field(part, "reason").as_deref() != Some("tool-calls")
+                    && !self.text.trim().is_empty()
+                {
                     out.push(AgentEvent::Final {
                         text: self.text.clone(),
                         is_error: false,
@@ -284,6 +302,22 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_call_is_named_by_its_command() {
+        let mut d = OpencodeDecoder::default();
+        let mut detail = |input: &str| {
+            let line = format!(r#"{{"type":"tool_use","part":{{"state":{{"input":{input}}}}}}}"#);
+            match d.feed(line.as_bytes()).remove(0) {
+                AgentEvent::ToolCall { detail, .. } => detail,
+                other => panic!("{other:?}"),
+            }
+        };
+        let command = detail(r#"{"command":"npm test","description":"run"}"#);
+        assert_eq!(command.as_deref(), Some("npm test"));
+        let other = detail(r#"{"command":["a"]}"#);
+        assert_eq!(other.as_deref(), Some(r#"{"command":["a"]}"#));
+    }
+
+    #[test]
     fn needs_a_provider_model() {
         let host = HostEnv::from_pairs([("ANTHROPIC_API_KEY", "k")]);
         let ctx = BuildCtx::new(&host, std::path::Path::new("."));
@@ -300,6 +334,29 @@ mod tests {
                 .unwrap_err()
                 .kind,
             ErrorKind::AuthMissing
+        );
+    }
+
+    #[test]
+    fn a_step_that_calls_tools_is_not_the_final_answer() {
+        let mut d = OpencodeDecoder::default();
+        d.feed(br#"{"type":"text","part":{"messageID":"m1","text":"Let me look."}}"#);
+        let step = d.feed(
+            br#"{"type":"step_finish","part":{"reason":"tool-calls","cost":0.01,"tokens":{"input":5,"output":2}}}"#,
+        );
+        assert!(
+            matches!(step.as_slice(), [AgentEvent::Usage { .. }]),
+            "{step:?}"
+        );
+        d.feed(br#"{"type":"text","part":{"messageID":"m2","text":"Found it."}}"#);
+        let last = d.feed(
+            br#"{"type":"step_finish","part":{"reason":"stop","cost":0.01,"tokens":{"input":5,"output":2}}}"#,
+        );
+        assert!(
+            last.iter().any(
+                |e| matches!(e, AgentEvent::Final { text, is_error: false } if text == "Found it.")
+            ),
+            "{last:?}"
         );
     }
 

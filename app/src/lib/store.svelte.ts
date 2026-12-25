@@ -11,12 +11,20 @@ import {
   type ChangeAction,
   type Project,
   type ProjectFileSuggestion,
+  type Settings,
+  type TaskContextRef,
   type TaskInfo,
   type Team,
   type TeamsView,
   type WriteMode,
   type WriteOutcome,
 } from "./api";
+import { lang, mentionLabel, t } from "./i18n";
+import { applyLang } from "./i18n.svelte";
+import { historyLines } from "./recipient";
+import { termStatus } from "./termstate.svelte";
+import { appendStep, MAIN_SHARE } from "./tiles";
+import { updater } from "./updater.svelte";
 
 export interface Entry {
   task_id: string;
@@ -32,9 +40,17 @@ export interface TaskView {
   steps: AgentEvent[];
   /** Earlier tasks only have their result. */
   state: string;
+  /** Tool calls so far; `steps` loses the oldest ones of a long task. */
+  tools: number;
+  /** Approval requests not answered yet, oldest first. */
+  asks: ApprovalRequest[];
+  /** When this window began to follow the task; null for a task of an earlier session. */
+  since: number | null;
+  /** When the worker began to run, or when the window first saw it running. */
+  began: number | null;
 }
 
-export type View = "conversation" | "teams" | "workers" | "settings";
+export type View = "conversation" | "teams" | "workers" | "usage" | "settings";
 export type PanelTab = "diff" | "workers";
 
 interface UiPrefs {
@@ -42,15 +58,22 @@ interface UiPrefs {
   panel: boolean;
   tab: PanelTab;
   width: number;
+  /** The main agent's share of the Terminal tab's width. */
+  tileMain: number;
+  /** The worker tiles' shares of the height; they count only for that many tiles. */
+  tileRows: number[];
 }
 const UI_KEY = "mandor.ui";
 export const PANEL_MIN = 320;
 export const PANEL_MAX = 900;
 /** Tasks per folder whose state the sidebar reads when the app starts. */
 const SIDEBAR_SNAPSHOT = 30;
+/** `mandor run` and `mandor mcp` also write runs this window gets no event for. */
+const USAGE_REFRESH_MS = 5 * 60_000;
 
 function loadUi(): UiPrefs {
-  const d: UiPrefs = { sidebar: true, panel: false, tab: "diff", width: 420 };
+  const d: UiPrefs = { sidebar: true, panel: false, tab: "diff", width: 420, tileMain: MAIN_SHARE, tileRows: [] };
+  const share = (x: unknown) => typeof x === "number" && x > 0 && x <= 1;
   try {
     const v = JSON.parse(localStorage.getItem(UI_KEY) ?? "{}") as Partial<UiPrefs>;
     return {
@@ -58,6 +81,8 @@ function loadUi(): UiPrefs {
       panel: typeof v.panel === "boolean" ? v.panel : d.panel,
       tab: v.tab === "workers" ? "workers" : "diff",
       width: typeof v.width === "number" ? Math.min(PANEL_MAX, Math.max(PANEL_MIN, v.width)) : d.width,
+      tileMain: share(v.tileMain) && v.tileMain! < 1 ? v.tileMain! : d.tileMain,
+      tileRows: Array.isArray(v.tileRows) && v.tileRows.every(share) ? v.tileRows : d.tileRows,
     };
   } catch {
     return d;
@@ -74,13 +99,18 @@ function readEntries(project: string): Entry[] {
 }
 
 const MAX_ENTRIES = 200;
-const MAX_STEPS = 2000;
 
 function convKey(project: string) {
   return `mandor.conversation.${project}`;
 }
 function historyKey(project: string) {
   return `mandor.history.${project}`;
+}
+function pickKey(project: string) {
+  return `mandor.pick.${project}`;
+}
+function markKey(project: string) {
+  return `mandor.mark.${project}`;
 }
 
 const UI = loadUi();
@@ -96,7 +126,7 @@ class AppStore {
   entries: Entry[] = $state([]);
   /** The conversation of every folder in the list, for the sidebar. */
   allEntries: Record<string, Entry[]> = $state({});
-  /** The task picked in the sidebar or with "Buka diff"; the Diff panel shows it. */
+  /** The task picked in the sidebar or with "Open diff"; the Diff panel shows it. */
   focusTask: string | null = $state(null);
   /** The Diff panel scrolls to this file once, then clears it. */
   focusFile: string | null = $state(null);
@@ -106,9 +136,13 @@ class AppStore {
   panelOpen = $state(UI.panel);
   panelTab: PanelTab = $state(UI.tab);
   panelWidth = $state(UI.width);
+  tileMain = $state(UI.tileMain);
+  tileRows: number[] = $state(UI.tileRows);
   tasks: Record<string, TaskView> = $state({});
-  /** The newest record of each task's changes, after Terapkan, Buang or Undo. */
+  /** The newest record of each task's changes, after Apply, Discard or Undo. */
   changes: Record<string, WriteOutcome> = $state({});
+  /** The message box's text of each folder; it stays when another page is opened. */
+  drafts: Record<string, string> = $state({});
   /** The undo list is open (/undo, or Esc twice). */
   showUndo = $state(false);
   /** What the middle column shows: the conversation or the main agent's terminal. */
@@ -117,8 +151,13 @@ class AppStore {
   projectFile: ProjectFileSuggestion | null = $state(null);
   showFirstRun = $state(false);
   confirmQuit = $state(false);
-  /** A Tim to open in the editor (id, or "new:<template>"). */
+  /** A team to open in the editor (id, or "new:<template>"). */
   editTeam: string | null = $state(null);
+  /** Today's tokens for the status line, null while unknown. */
+  usageToday: number | null = $state(null);
+  /** Goes up when the usage may have changed; the Usage page reloads then. */
+  usageTick = $state(0);
+  private usageRequest = 0;
 
   get project(): Project | null {
     return this.projects.find((p) => p.path === this.current) ?? null;
@@ -148,17 +187,19 @@ class AppStore {
       this.counts = e.payload;
       this.confirmQuit = true;
     });
-    // A click on a Windows notification: open the task, or the Pekerja tab if its folder is gone.
+    // A click on a Windows notification: open the task, or the Workers tab if its folder is gone.
     await listen<{ project: string; task_id: string }>("mandor://open-task", async (e) => {
       if (this.projects.some((p) => p.path === e.payload.project)) {
-        this.centerTab = "chat";
         await this.selectTask(e.payload.project, e.payload.task_id);
       } else {
         this.setPanel(true, "workers");
       }
     });
+    void this.loadUsageToday();
+    setInterval(() => this.refreshUsage(), USAGE_REFRESH_MS);
     try {
       this.info = await api.appInfo();
+      applyLang(this.info.settings.language);
       this.showFirstRun = !this.info.settings.first_run_done;
       await Promise.all([this.loadTeams(), this.loadProjects()]);
       // MCP tasks seen before the project list was loaded got no entry then.
@@ -173,6 +214,42 @@ class AppStore {
     } catch (e) {
       this.error = errorText(e);
     }
+  }
+
+  private refreshUsage() {
+    this.usageTick++;
+    void this.loadUsageToday();
+  }
+
+  private async loadUsageToday() {
+    const mine = ++this.usageRequest;
+    const total = await api.usageReport(1).then(
+      (r) => r.total.total_tokens,
+      () => null,
+    );
+    if (mine === this.usageRequest) this.usageToday = total;
+  }
+
+  /** Saves the app settings. A new language also reads again what Rust had worded. */
+  async saveSettings(patch: Partial<Settings>) {
+    if (!this.info) return;
+    const before = lang();
+    const settings = await api.saveSettings({ ...this.info.settings, ...patch });
+    this.info.settings = settings;
+    applyLang(settings.language);
+    if (lang() === before) return;
+    // Texts of the old language that are kept: errors, and a terminal that could not start
+    // (the next visit tries again).
+    this.error = null;
+    updater.error = null;
+    if (Object.values(termStatus).some((s) => s.state === "failed")) {
+      // Loaded already: a terminal has failed.
+      void import("./terminal.svelte").then((m) => m.terms.dropFailed());
+    }
+    this.info = await api.appInfo();
+    await this.loadTeams();
+    if (this.current) await this.loadProjectFile(this.current);
+    if (updater.last?.state === "off" || updater.last?.state === "failed") void updater.check();
   }
 
   async loadTeams() {
@@ -215,7 +292,7 @@ class AppStore {
     if (this.current === path) this.projectFile = found;
   }
 
-  /** Pakai or Abaikan on the mandor.json question. */
+  /** Use or Ignore on the mandor.json question. */
   async answerProjectFile(useIt: boolean) {
     const f = this.projectFile;
     if (!this.current || !f) return;
@@ -231,6 +308,8 @@ class AppStore {
   /** Opens a task from the sidebar: its folder, the conversation scrolled to it. */
   async selectTask(project: string, taskId: string) {
     if (this.current !== project || this.view !== "conversation") await this.selectProject(project);
+    // The conversation is hidden while the Terminal tab is open.
+    this.centerTab = "chat";
     this.focusTask = taskId;
     this.scrollTo = taskId;
   }
@@ -259,8 +338,22 @@ class AppStore {
     this.saveUi();
   }
 
+  /** Keeps the sizes of the Terminal tab's tiles, after a divider moved. */
+  setTiles(main: number, rows: number[]) {
+    this.tileMain = main;
+    this.tileRows = rows;
+    this.saveUi();
+  }
+
   private saveUi() {
-    const ui: UiPrefs = { sidebar: this.sidebarOpen, panel: this.panelOpen, tab: this.panelTab, width: this.panelWidth };
+    const ui: UiPrefs = {
+      sidebar: this.sidebarOpen,
+      panel: this.panelOpen,
+      tab: this.panelTab,
+      width: this.panelWidth,
+      tileMain: this.tileMain,
+      tileRows: this.tileRows,
+    };
     localStorage.setItem(UI_KEY, JSON.stringify(ui));
   }
 
@@ -270,10 +363,12 @@ class AppStore {
     if (!missing.length) return;
     try {
       for (const s of await api.taskSnapshots(missing)) {
+        // An event may have come while the answer was on its way.
+        if (this.tasks[s.task_id]) continue;
         // A queued or running row that this app is not running belongs to a session
         // that ended (or to the mandor command); this window cannot follow it.
         const state = !s.result && (s.state === "queued" || s.state === "running") ? "detached" : s.state;
-        this.tasks[s.task_id] = { info: null, steps: [], state };
+        this.tasks[s.task_id] = { info: null, steps: [], state, tools: 0, asks: [], since: null, began: null };
         if (s.result) {
           const entry = entries.find((e) => e.task_id === s.task_id);
           this.tasks[s.task_id]!.state = s.result.status;
@@ -303,7 +398,10 @@ class AppStore {
     await api.forgetProject(path);
     localStorage.removeItem(convKey(path));
     localStorage.removeItem(historyKey(path));
+    localStorage.removeItem(pickKey(path));
+    localStorage.removeItem(markKey(path));
     delete this.allEntries[path];
+    delete this.drafts[path];
     if (this.current === path) {
       this.current = null;
       this.entries = [];
@@ -318,17 +416,15 @@ class AppStore {
     await this.loadProjects();
   }
 
-  async send(mention: string, goal: string, scope: string[] = []) {
-    if (!this.current) throw new Error("Buka folder proyek dulu");
-    const info = await api.startTask(this.current, mention, goal, scope);
+  async send(mention: string, goal: string, scope: string[] = [], context: TaskContextRef[] = []) {
+    // The folder may change while the task starts: the entry belongs to the one it was sent in.
+    const project = this.current;
+    if (!project) throw new Error(t("Open a project folder first", "Buka folder proyek dulu"));
+    const info = await api.startTask(project, mention, goal, scope, context);
     this.onTask(info);
-    this.saveEntries(
-      this.current,
-      [...this.entries, { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now() }].slice(
-        -MAX_ENTRIES,
-      ),
-    );
-    this.pushHistory(`@${info.agent} ${goal}`);
+    const entry = { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now() };
+    this.saveEntries(project, [...(this.allEntries[project] ?? []), entry].slice(-MAX_ENTRIES));
+    this.pushHistory(project, `@${mentionLabel(info.agent)} ${goal}`);
   }
 
   /** Adds a message to a running task. False when its worker cannot take one. */
@@ -359,7 +455,7 @@ class AppStore {
     return this.changes[taskId] ?? this.tasks[taskId]?.info?.result?.write ?? null;
   }
 
-  /** Terapkan, Buang or Undo. Throws the message to show when it fails. */
+  /** Apply, Discard or Undo. Throws the message to show when it fails. */
   async act(taskId: string, action: ChangeAction) {
     try {
       this.changes[taskId] = await api.changeAction(taskId, action);
@@ -389,13 +485,7 @@ class AppStore {
   /** Approval requests of a running task that wait for the user, oldest first. */
   pendingApprovals(taskId: string): ApprovalRequest[] {
     const t = this.tasks[taskId];
-    if (!t || t.info?.phase === "done") return [];
-    const open = new Map<string, ApprovalRequest>();
-    for (const e of t.steps) {
-      if (e.type === "approval_request") open.set(e.approval_id, e);
-      else if (e.type === "approval_resolved") open.delete(e.approval_id);
-    }
-    return [...open.values()];
+    return !t || t.info?.phase === "done" ? [] : t.asks;
   }
 
   /** Running and queued tasks of every folder. */
@@ -411,26 +501,51 @@ class AppStore {
       .filter((i): i is TaskInfo => !!i && i.phase !== "done" && i.project === this.current);
   }
 
+  /** The agent picked with /use in a folder; null when none. */
+  pickOf(project: string): string | null {
+    return localStorage.getItem(pickKey(project));
+  }
+
+  setPick(project: string, agent: string | null) {
+    if (agent) localStorage.setItem(pickKey(project), agent);
+    else localStorage.removeItem(pickKey(project));
+  }
+
+  /** The time of the last /new in a folder; 0 when none. Tasks before it are not context. */
+  markOf(project: string): number {
+    return Number(localStorage.getItem(markKey(project))) || 0;
+  }
+
+  setMark(project: string, at: number) {
+    localStorage.setItem(markKey(project), String(at));
+  }
+
+  async setLimits(limitMinutes: number | null, budgetUsd: number | null) {
+    if (!this.current) return;
+    await api.setProjectLimits(this.current, limitMinutes, budgetUsd);
+    await this.loadProjects();
+  }
+
   clearConversation() {
     if (!this.current) return;
     this.saveEntries(this.current, []);
     this.focusTask = null;
   }
 
-  history(): string[] {
-    if (!this.current) return [];
+  /** The sent lines of a folder, oldest first, with agent names in the chosen language. */
+  history(project = this.current): string[] {
+    if (!project) return [];
     try {
-      return JSON.parse(localStorage.getItem(historyKey(this.current)) ?? "[]") as string[];
+      return historyLines(JSON.parse(localStorage.getItem(historyKey(project)) ?? "[]") as string[]);
     } catch {
       return [];
     }
   }
 
-  private pushHistory(line: string) {
-    if (!this.current) return;
-    const h = this.history().filter((x) => x !== line);
+  private pushHistory(project: string, line: string) {
+    const h = this.history(project).filter((x) => x !== line);
     h.push(line);
-    localStorage.setItem(historyKey(this.current), JSON.stringify(h.slice(-100)));
+    localStorage.setItem(historyKey(project), JSON.stringify(h.slice(-100)));
   }
 
   private onTask(info: TaskInfo) {
@@ -438,15 +553,22 @@ class AppStore {
     // Events can overtake the answer of start_task, and liveTasks can be older than an event:
     // never go back to an earlier phase.
     const rank = { queued: 0, running: 1, done: 2 } as const;
+    // A task first seen as done ended before this window followed it.
+    const ended = info.phase === "done" && !!t && t.info?.phase !== "done";
     if (!(t?.info && rank[t.info.phase] > rank[info.phase])) {
       if (t) {
         t.info = info;
         t.state = info.result?.status ?? info.phase;
+        t.since ??= Date.now();
       } else {
-        this.tasks[info.task_id] = { info, steps: [], state: info.result?.status ?? info.phase };
+        const state = info.result?.status ?? info.phase;
+        this.tasks[info.task_id] = { info, steps: [], state, tools: 0, asks: [], since: Date.now(), began: null };
       }
+      // The time in the queue does not count as work.
+      if (info.phase === "running") this.tasks[info.task_id]!.began ??= Date.now();
     }
     this.addMcpEntry(info);
+    if (ended) this.refreshUsage();
   }
 
   /** A task a main CLI started through MCP gets a conversation entry in its folder, once. */
@@ -465,12 +587,22 @@ class AppStore {
   }
 
   private onStep(taskId: string, event: AgentEvent) {
-    const t = this.tasks[taskId];
+    let t = this.tasks[taskId];
     if (!t) {
-      this.tasks[taskId] = { info: null, steps: [event], state: "running" };
-      return;
+      this.tasks[taskId] = { info: null, steps: [], state: "running", tools: 0, asks: [], since: Date.now(), began: null };
+      t = this.tasks[taskId]!;
     }
-    if (t.steps.length < MAX_STEPS) t.steps.push(event);
+    t.since ??= Date.now();
+    // Only a worker that runs sends steps.
+    t.began ??= Date.now();
+    if (event.type === "tool_call") t.tools++;
+    else if (event.type === "approval_request") {
+      t.asks = [...t.asks.filter((a) => a.approval_id !== event.approval_id), event];
+    } else if (event.type === "approval_resolved") {
+      t.asks = t.asks.filter((a) => a.approval_id !== event.approval_id);
+      // The worker that asked is gone when the next run starts, so its requests go with it.
+    } else if (event.type === "next_run") t.asks = [];
+    t.steps = appendStep(t.steps, event);
   }
 }
 

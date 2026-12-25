@@ -12,7 +12,9 @@
 //! never passes `--dangerously-skip-permissions`. Stdin is closed after the one prompt,
 //! and exit 0 without a `result` event counts as empty output (issue #76).
 
-use mandor_core::{AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, Usage};
+use mandor_core::{
+    AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, ToolOutput, Usage,
+};
 use serde_json::{Value, json};
 
 use crate::env::build_env;
@@ -96,6 +98,8 @@ impl Adapter for AgyAdapter {
 pub struct AgyDecoder {
     text: String,
     tool_steps: Vec<u64>,
+    /// Counts the messages of the answer that are over; it names the one being written.
+    message: u32,
 }
 
 /// An event's fields may sit under a key named after the event or at the top level.
@@ -146,22 +150,44 @@ impl AgyDecoder {
             && step_type == "agent_response"
         {
             self.text.push_str(&delta);
-            out.push(AgentEvent::Message { text: delta });
+            out.push(AgentEvent::Message {
+                text: delta,
+                part_of: Some(self.message.to_string()),
+            });
+        }
+        if step_type == "agent_response" && state == "DONE" {
+            self.message += 1;
         }
         if step_type == "tool" {
             let name = str_field(p, "tool_name")
                 .or_else(|| p.get("tool_info").and_then(|t| str_field(t, "name")))
                 .unwrap_or_else(|| "tool".into());
+            // agy gives a tool call no id of its own; its step number is one per call.
+            let call_id = u64_field(p, "step_index").map(|i| i.to_string());
             if !self.tool_steps.contains(&index) {
                 self.tool_steps.push(index);
-                out.push(AgentEvent::ToolCall { name, detail: None });
+                out.push(AgentEvent::ToolCall {
+                    name,
+                    detail: None,
+                    call_id: call_id.clone(),
+                    diff: None,
+                });
             }
             if state == "DONE" {
                 let failed = p
                     .get("tool_info")
                     .and_then(|t| t.get("error"))
                     .is_some_and(|e| !e.is_null());
-                out.push(AgentEvent::ToolResult { ok: !failed });
+                let output = p
+                    .get("tool_info")
+                    .and_then(|t| t.get("output"))
+                    .and_then(Value::as_str)
+                    .and_then(ToolOutput::from_raw);
+                out.push(AgentEvent::ToolResult {
+                    ok: !failed,
+                    call_id,
+                    output,
+                });
             }
         }
         if out.is_empty() {

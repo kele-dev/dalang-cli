@@ -12,6 +12,7 @@
 use serde::Deserialize;
 
 use crate::spec::{validate_accept, validate_setup};
+use crate::tr;
 
 /// The file name, at the root of the folder the user opened.
 pub const FILE_NAME: &str = "mandor.json";
@@ -47,7 +48,7 @@ impl ProjectFile {
     /// Reads the file's text. The message of an error is shown to the user as is.
     pub fn parse(text: &str) -> Result<Self, String> {
         let raw: Raw = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("bukan JSON yang valid ({e})"))?;
+            .map_err(|e| tr!("not valid JSON ({e})", "bukan JSON yang valid ({e})"))?;
         let clean = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let file = Self {
             setup: clean(raw.setup),
@@ -55,17 +56,26 @@ impl ProjectFile {
             mode: clean(raw.mode),
         };
         if let Some(s) = &file.setup {
-            validate_setup(s)
-                .map_err(|_| "setup harus satu baris, paling panjang 4096 byte".to_string())?;
+            validate_setup(s).map_err(|_| {
+                tr!(
+                    "setup must be one line of at most 4096 bytes",
+                    "setup harus satu baris, paling panjang 4096 byte"
+                )
+            })?;
         }
         if let Some(c) = &file.check {
-            validate_accept(c)
-                .map_err(|_| "check harus satu baris, paling panjang 4096 byte".to_string())?;
+            validate_accept(c).map_err(|_| {
+                tr!(
+                    "check must be one line of at most 4096 bytes",
+                    "check harus satu baris, paling panjang 4096 byte"
+                )
+            })?;
         }
         if let Some(m) = &file.mode
             && !MODES.contains(&m.as_str())
         {
-            return Err(format!(
+            return Err(tr!(
+                "unknown mode {m:?}; use read_only, approve or auto",
                 "mode {m:?} tidak dikenal; pakai read_only, approve atau auto"
             ));
         }

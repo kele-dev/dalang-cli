@@ -49,6 +49,29 @@ impl Ymd {
     pub fn days_until(self, later: Ymd) -> i64 {
         later.days_since_epoch() - self.days_since_epoch()
     }
+
+    /// Parses exactly `YYYY-MM-DD` (ASCII digits) into a real date; anything else is `None`.
+    pub fn parse(s: &str) -> Option<Ymd> {
+        let b = s.as_bytes();
+        let shape_ok = b.len() == 10
+            && b.iter().enumerate().all(|(i, c)| {
+                if i == 4 || i == 7 {
+                    *c == b'-'
+                } else {
+                    c.is_ascii_digit()
+                }
+            });
+        if !shape_ok {
+            return None;
+        }
+        // The shape check above made every byte ASCII, so these slices sit on char boundaries.
+        let year = s[0..4].parse::<i32>().ok()?;
+        let month = s[5..7].parse::<u8>().ok()?;
+        let day = s[8..10].parse::<u8>().ok()?;
+        let date = Ymd::new(year, month, day);
+        // A date outside the calendar (February 30, month 13) does not survive the round trip.
+        (Ymd::from_days_since_epoch(date.days_since_epoch()) == date).then_some(date)
+    }
 }
 
 /// Formats seconds since the Unix epoch as an RFC 3339 UTC timestamp, like
@@ -105,5 +128,21 @@ mod tests {
     #[test]
     fn displays_iso() {
         assert_eq!(Ymd::new(2026, 1, 5).to_string(), "2026-01-05");
+    }
+
+    #[test]
+    fn parses_strict_iso() {
+        assert_eq!(Ymd::parse("2026-12-21"), Some(Ymd::new(2026, 12, 21)));
+        assert_eq!(Ymd::parse("2026-02-30"), None);
+        assert_eq!(Ymd::parse("2026-13-01"), None);
+        assert_eq!(Ymd::parse("26-12-21"), None);
+        assert_eq!(Ymd::parse("2026-12-21x"), None);
+        assert_eq!(Ymd::parse(""), None);
+    }
+
+    #[test]
+    fn parse_rejects_non_ascii_without_panic() {
+        assert_eq!(Ymd::parse("２０２６-12-21"), None);
+        assert_eq!(Ymd::parse("é"), None);
     }
 }

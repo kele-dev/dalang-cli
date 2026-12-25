@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { api, errorText, type CliId, type KeyStatus } from "./api";
+  import { untrack } from "svelte";
+  import { api, errorText, type CliId, type KeyStatus, type Settings } from "./api";
+  import { lang, t } from "./i18n";
+  import LanguageChoice from "./LanguageChoice.svelte";
   import { store } from "./store.svelte";
   import { updater } from "./updater.svelte";
 
@@ -8,7 +10,8 @@
   let drafts: Record<string, string> = $state({});
   let experimental: [CliId, string][] = $state([]);
   let error: string | null = $state(null);
-  let saved: string | null = $state(null);
+  /** What was done with a key; the sentence follows the language. */
+  let done: { v: string; deleted: boolean } | null = $state(null);
 
   async function load() {
     try {
@@ -18,15 +21,19 @@
       error = errorText(e);
     }
   }
-  onMount(load);
+  // Again in a new language: the names come from Rust.
+  $effect(() => {
+    void lang();
+    untrack(() => void load());
+  });
 
   async function saveKey(v: string) {
     error = null;
-    saved = null;
+    done = null;
     try {
       await api.saveKey(v, drafts[v] ?? "");
       drafts[v] = "";
-      saved = `${v} tersimpan di Credential Manager`;
+      done = { v, deleted: false };
       await load();
     } catch (e) {
       error = errorText(e);
@@ -35,20 +42,19 @@
 
   async function deleteKey(v: string) {
     error = null;
-    saved = null;
+    done = null;
     try {
       await api.deleteKey(v);
-      saved = `${v} dihapus dari Credential Manager`;
+      done = { v, deleted: true };
       await load();
     } catch (e) {
       error = errorText(e);
     }
   }
 
-  async function update(patch: Partial<NonNullable<typeof store.info>["settings"]>) {
-    if (!store.info) return;
+  async function update(patch: Partial<Settings>) {
     try {
-      store.info.settings = await api.saveSettings({ ...store.info.settings, ...patch });
+      await store.saveSettings(patch);
     } catch (e) {
       error = errorText(e);
     }
@@ -61,21 +67,30 @@
 </script>
 
 <div class="page">
+  <LanguageChoice />
+
   {#if error}<p class="bad">{error}</p>{/if}
-  {#if saved}<p class="ok">{saved}</p>{/if}
+  {#if done}
+    <p class="ok">
+      {done.deleted
+        ? t(`${done.v} removed from Credential Manager`, `${done.v} dihapus dari Credential Manager`)
+        : t(`${done.v} saved in Credential Manager`, `${done.v} tersimpan di Credential Manager`)}
+    </p>
+  {/if}
 
   <h2>API key</h2>
   <p class="muted">
     {#if store.info?.key_store}
-      Key disimpan di Windows Credential Manager dan diberikan ke pekerja saat tugas mulai. Variabel
-      environment yang sudah ada tetap dipakai lebih dulu. Mandor tidak pernah menampilkan key yang
-      tersimpan.
+      {t(
+        "Keys are stored in Windows Credential Manager and given to a worker when its task starts. Existing environment variables still come first. Mandor never shows a stored key.",
+        "Key disimpan di Windows Credential Manager dan diberikan ke pekerja saat tugas mulai. Variabel environment yang sudah ada tetap dipakai lebih dulu. Mandor tidak pernah menampilkan key yang tersimpan.",
+      )}
     {:else}
-      Di sistem ini Mandor membaca API key dari variabel environment saja.
+      {t("On this system Mandor reads API keys from environment variables only.", "Di sistem ini Mandor membaca API key dari variabel environment saja.")}
     {/if}
   </p>
   <table class="grid">
-    <thead><tr><th>Variabel</th><th>Dipakai</th><th>Status</th><th></th></tr></thead>
+    <thead><tr><th>{t("Variable", "Variabel")}</th><th>{t("Used by", "Dipakai")}</th><th>Status</th><th></th></tr></thead>
     <tbody>
       {#each keys as k (k.var)}
         <tr>
@@ -83,20 +98,20 @@
           <td class="muted">{k.used_by.join(", ")}</td>
           <td>
             {#if k.in_env}<span class="tag ok">environment</span>{/if}
-            {#if k.stored}<span class="tag ok">tersimpan</span>{/if}
-            {#if !k.in_env && !k.stored}<span class="muted">belum ada</span>{/if}
+            {#if k.stored}<span class="tag ok">{t("saved", "tersimpan")}</span>{/if}
+            {#if !k.in_env && !k.stored}<span class="muted">{t("not set", "belum ada")}</span>{/if}
           </td>
           <td class="key-actions">
             {#if store.info?.key_store}
               <input
                 type="password"
                 autocomplete="off"
-                placeholder={k.stored ? "Ganti key" : "Tempel key"}
+                placeholder={k.stored ? t("Replace key", "Ganti key") : t("Paste key", "Tempel key")}
                 bind:value={drafts[k.var]}
               />
-              <button class="small" disabled={!drafts[k.var]?.trim()} onclick={() => saveKey(k.var)}>Simpan</button>
+              <button class="small" disabled={!drafts[k.var]?.trim()} onclick={() => saveKey(k.var)}>{t("Save", "Simpan")}</button>
               {#if k.stored}
-                <button class="small danger" onclick={() => deleteKey(k.var)}>Hapus</button>
+                <button class="small danger" onclick={() => deleteKey(k.var)}>{t("Delete", "Hapus")}</button>
               {/if}
             {/if}
           </td>
@@ -105,16 +120,16 @@
     </tbody>
   </table>
 
-  <h2>Jendela dan tray</h2>
+  <h2>{t("Window and tray", "Jendela dan tray")}</h2>
   <label class="check">
     <input
       type="checkbox"
       checked={store.info?.settings.keep_in_tray ?? false}
       onchange={(e) => update({ keep_in_tray: e.currentTarget.checked })}
     />
-    Tetap di tray saat jendela ditutup, juga kalau tidak ada tugas berjalan
+    {t("Stay in the tray when the window closes, even with no running task", "Tetap di tray saat jendela ditutup, juga kalau tidak ada tugas berjalan")}
   </label>
-  <p class="muted">Selama ada tugas berjalan, menutup jendela selalu menyembunyikannya ke tray, supaya pekerja tidak ikut mati.</p>
+  <p class="muted">{t("While a task runs, closing the window always hides it to the tray, so the workers keep running.", "Selama ada tugas berjalan, menutup jendela selalu menyembunyikannya ke tray, supaya pekerja tidak ikut mati.")}</p>
 
   <label class="check">
     <input
@@ -122,9 +137,9 @@
       checked={!(store.info?.settings.mute_notifications ?? false)}
       onchange={(e) => update({ mute_notifications: !e.currentTarget.checked })}
     />
-    Tampilkan notifikasi Windows saat jendela tidak di depan
+    {t("Show Windows notifications when the window is not in front", "Tampilkan notifikasi Windows saat jendela tidak di depan")}
   </label>
-  <p class="muted">Mandor memberi tahu saat tugas butuh izin, perubahan menunggu persetujuanmu, atau tugas selesai. Tugas lewat MCP hanya memberi tahu kalau butuh kamu.</p>
+  <p class="muted">{t("Mandor tells you when a task needs permission, changes wait for your approval, or a task finishes. Tasks through MCP only notify you when they need you.", "Mandor memberi tahu saat tugas butuh izin, perubahan menunggu persetujuanmu, atau tugas selesai. Tugas lewat MCP hanya memberi tahu kalau butuh kamu.")}</p>
 
   <h2>Codex</h2>
   <label class="check">
@@ -133,20 +148,22 @@
       checked={store.info?.settings.codex_app_server ?? false}
       onchange={(e) => update({ codex_app_server: e.currentTarget.checked })}
     />
-    Jalankan Codex lewat <code>codex app-server</code> (percobaan)
+    <span>{t("Run Codex through", "Jalankan Codex lewat")} <code>codex app-server</code> ({t("experimental", "percobaan")})</span>
   </label>
   <p class="muted">
-    Mandor bicara dengan Codex dalam satu sesi, bukan sekali jalan. Ini dasar untuk kartu izin di percakapan.
-    Dengan API key, key-nya dikirim ke Codex lewat stdin dan hanya disimpan di memori Codex, di folder Codex
-    milik Mandor, jadi login dan pengaturan Codex-mu sendiri tidak disentuh. Dengan login langganan, Codex
-    memakai login-nya sendiri seperti biasa. Butuh Codex yang punya <code>codex app-server</code> (dicoba dengan
-    versi 0.180). Variabel <code>MANDOR_CODEX_APP_SERVER</code> tetap berlaku lebih dulu.
+    {t(
+      "Mandor talks to Codex in one session instead of one run at a time. This is the base for permission cards in the conversation. With an API key, the key is sent to Codex over stdin and kept only in Codex's memory, in a Codex folder that belongs to Mandor, so your own login and Codex settings are not touched. With a subscription login, Codex uses its own login as usual. It needs a Codex that has",
+      "Mandor bicara dengan Codex dalam satu sesi, bukan sekali jalan. Ini dasar untuk kartu izin di percakapan. Dengan API key, key-nya dikirim ke Codex lewat stdin dan hanya disimpan di memori Codex, di folder Codex milik Mandor, jadi login dan pengaturan Codex-mu sendiri tidak disentuh. Dengan login langganan, Codex memakai login-nya sendiri seperti biasa. Butuh Codex yang punya",
+    )} <code>codex app-server</code> ({t("tried with version 0.180", "dicoba dengan versi 0.180")}).
+    {t("The variable", "Variabel")} <code>MANDOR_CODEX_APP_SERVER</code> {t("still comes first.", "tetap berlaku lebih dulu.")}
   </p>
 
-  <h2>Adapter eksperimental</h2>
+  <h2>{t("Experimental adapters", "Adapter eksperimental")}</h2>
   <p class="muted">
-    Adapter ini dibangun dari dokumentasi dan belum dicoba dengan CLI asli. Nyalakan hanya kalau kamu
-    mau mencobanya. Variabel <code>MANDOR_EXPERIMENTAL</code> tetap berlaku lebih dulu.
+    {t(
+      "These adapters are built from documentation and have not been tried with the real CLI. Turn one on only if you want to try it. The variable",
+      "Adapter ini dibangun dari dokumentasi dan belum dicoba dengan CLI asli. Nyalakan hanya kalau kamu mau mencobanya. Variabel",
+    )} <code>MANDOR_EXPERIMENTAL</code> {t("still comes first.", "tetap berlaku lebih dulu.")}
   </p>
   {#each experimental as [cli, name] (cli)}
     <label class="check">
@@ -159,31 +176,32 @@
     </label>
   {/each}
 
-  <h2>Tentang</h2>
+  <h2>{t("About", "Tentang")}</h2>
   <dl>
-    <dt>Versi</dt><dd class="mono">{store.info?.version ?? "?"}</dd>
-    <dt>Folder data</dt><dd class="mono">{store.info?.data_dir ?? "tidak ditemukan"}</dd>
-    <dt>Tabel ToS dicek</dt><dd class="mono">{store.info?.policy_checked_on ?? "?"}</dd>
+    <dt>{t("Version", "Versi")}</dt><dd class="mono">{store.info?.version ?? "?"}</dd>
+    <dt>{t("Data folder", "Folder data")}</dt><dd class="mono">{store.info?.data_dir ?? t("not found", "tidak ditemukan")}</dd>
+    <dt>{t("ToS table checked", "Tabel ToS dicek")}</dt><dd class="mono">{store.info?.policy_checked_on ?? "?"}</dd>
   </dl>
-  <p class="muted">Folder data dipakai bersama oleh app dan perintah <code>mandor</code>. Tim disimpan di sana, bukan di repo.</p>
-  <button onclick={() => (store.showFirstRun = true)}>Tampilkan lagi pemeriksaan awal</button>
+  <p class="muted">{t("The data folder is shared by the app and the", "Folder data dipakai bersama oleh app dan perintah")} <code>mandor</code>{t(" command. Teams are stored there, not in the repo.", ". Tim disimpan di sana, bukan di repo.")}</p>
+  <button onclick={() => (store.showFirstRun = true)}>{t("Show the first check again", "Tampilkan lagi pemeriksaan awal")}</button>
 
   <h2>Update</h2>
   <p class="muted">
-    Mandor mengecek rilis terbaru di GitHub saat dibuka dan setiap 6 jam. Kalau ada versi baru,
-    muncul pemberitahuan di atas jendela dengan tombol Update sekarang atau Nanti. Mandor hanya mau
-    memasang update yang ditandatangani dengan kunci rilis Mandor.
+    {t(
+      "Mandor checks the latest release on GitHub when it opens and every 6 hours. If there is a new version, a notice appears at the top of the window with the buttons Update now and Later. Mandor only installs updates signed with Mandor's release key.",
+      "Mandor mengecek rilis terbaru di GitHub saat dibuka dan setiap 6 jam. Kalau ada versi baru, muncul pemberitahuan di atas jendela dengan tombol Update sekarang atau Nanti. Mandor hanya mau memasang update yang ditandatangani dengan kunci rilis Mandor.",
+    )}
   </p>
   <div class="update-row">
     <button onclick={() => updater.check()} disabled={updater.checking || updater.installing}>
-      {updater.checking ? "Mengecek…" : "Cek update sekarang"}
+      {updater.checking ? t("Checking…", "Mengecek…") : t("Check for updates now", "Cek update sekarang")}
     </button>
     {#if updater.last?.state === "up_to_date"}
-      <span class="ok">Kamu sudah memakai versi terbaru ({updater.last.current}).</span>
+      <span class="ok">{t("You have the latest version", "Kamu sudah memakai versi terbaru")} ({updater.last.current}).</span>
     {:else if updater.last?.state === "available"}
-      <span class="ok">Mandor {updater.last.version} tersedia.</span>
+      <span class="ok">{t(`Mandor ${updater.last.version} is available.`, `Mandor ${updater.last.version} tersedia.`)}</span>
       {#if updater.dismissed === updater.last.version}
-        <button class="small primary" onclick={() => (updater.dismissed = null)}>Tampilkan</button>
+        <button class="small primary" onclick={() => (updater.dismissed = null)}>{t("Show", "Tampilkan")}</button>
       {/if}
     {:else if updater.last?.state === "off"}
       <span class="muted">{updater.last.reason}</span>
@@ -198,6 +216,10 @@
   h2:first-of-type { margin-top: 0; }
   .key-actions { display: flex; gap: 6px; align-items: center; }
   .key-actions input { width: 220px; }
+  @media (max-width: 900px) {
+    .key-actions { flex-wrap: wrap; }
+    .key-actions input { width: 130px; }
+  }
   .check { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
   dl { display: grid; grid-template-columns: 160px 1fr; gap: 6px 16px; }
   dt { color: var(--muted); }

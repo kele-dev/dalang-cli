@@ -1,8 +1,9 @@
 <script lang="ts">
   // The left column: folders with their tasks and each task's status, newest first.
   // Tasks that wait for you or are running stay on top; finished ones fold under
-  // "Selesai". Tim, Pekerja and Pengaturan sit at the bottom.
+  // "Done". Team, Workers, Usage and Settings sit at the bottom.
   import { folderName, taskAgentLabel } from "./api";
+  import { mentionLabel, t } from "./i18n";
   import { store, type Entry, type View } from "./store.svelte";
   import { ago, taskStatus, type Status } from "./tasks";
   import Badge from "./ui/Badge.svelte";
@@ -10,7 +11,7 @@
 
   let { onPickFolder }: { onPickFolder: () => void } = $props();
 
-  /** Finished tasks shown per folder before the "Selesai" fold. */
+  /** Finished tasks shown per folder before the "Done" fold. */
   const DONE_VISIBLE = 3;
   const FOLD_KEY = "mandor.sidebar.folded";
 
@@ -45,7 +46,7 @@
     const q = query.trim().toLowerCase();
     const rows = [...(store.allEntries[path] ?? [])]
       .reverse()
-      .filter((e) => !q || e.goal.toLowerCase().includes(q) || e.agent.toLowerCase().includes(q))
+      .filter((e) => !q || [e.goal, e.agent, mentionLabel(e.agent)].some((x) => x.toLowerCase().includes(q)))
       .map((entry) => ({
         entry,
         status: taskStatus(
@@ -66,11 +67,12 @@
     store.projects.map((p) => ({ p, rows: rowsOf(p.path), isOpen: !folded[p.path] || !!query.trim() })),
   );
 
-  const NAV: { id: View; label: string; icon: IconName }[] = [
-    { id: "teams", label: "Tim", icon: "team" },
-    { id: "workers", label: "Pekerja", icon: "workers" },
-    { id: "settings", label: "Pengaturan", icon: "settings" },
-  ];
+  const nav = $derived<{ id: View; label: string; icon: IconName }[]>([
+    { id: "teams", label: t("Team", "Tim"), icon: "team" },
+    { id: "workers", label: t("Workers", "Pekerja"), icon: "workers" },
+    { id: "usage", label: t("Usage", "Pemakaian"), icon: "usage" },
+    { id: "settings", label: t("Settings", "Pengaturan"), icon: "settings" },
+  ]);
 </script>
 
 {#snippet taskRow(r: Row, project: string)}
@@ -79,7 +81,7 @@
     title={r.entry.goal}
     onclick={() => store.selectTask(project, r.entry.task_id)}
   >
-    <span class="goal">{r.entry.goal || "(tanpa judul)"}</span>
+    <span class="goal">{r.entry.goal || t("(untitled)", "(tanpa judul)")}</span>
     <span class="meta">
       <span class="muted">{taskAgentLabel(r.entry)} · {ago(r.entry.created, now)}</span>
       <Badge tone={r.status.tone} dot={r.status.tone === "accent"}>{r.status.label}</Badge>
@@ -93,27 +95,27 @@
       <img src="/logo.svg" alt="" width="20" height="20" />
       <span>Mandor</span>
     </div>
-    <button class="icon-btn" title="Buka folder proyek" onclick={onPickFolder}><Icon name="plus" /></button>
-    <button class="icon-btn" title="Tutup sidebar (Ctrl+B)" onclick={() => store.toggleSidebar()}><Icon name="sidebar" /></button>
+    <button class="icon-btn" title={t("Open a project folder", "Buka folder proyek")} onclick={onPickFolder}><Icon name="plus" /></button>
+    <button class="icon-btn" title={t("Close the sidebar (Ctrl+B)", "Tutup sidebar (Ctrl+B)")} onclick={() => store.toggleSidebar()}><Icon name="sidebar" /></button>
   </div>
 
   <label class="search">
     <Icon name="search" size={14} />
-    <input type="search" placeholder="Cari tugas" bind:value={query} />
+    <input type="search" placeholder={t("Search tasks", "Cari tugas")} bind:value={query} />
   </label>
 
   <div class="list">
     {#each groups as { p, rows, isOpen } (p.path)}
       <div class="project">
         <div class={["phead", { on: store.current === p.path && store.view === "conversation" }]}>
-          <button class="fold" title={isOpen ? "Lipat" : "Buka"} onclick={() => toggleFold(p.path)}>
+          <button class="fold" title={isOpen ? t("Fold", "Lipat") : t("Unfold", "Buka")} onclick={() => toggleFold(p.path)}>
             <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} />
           </button>
           <button class="pname" title={p.path} onclick={() => store.selectProject(p.path)}>
             <Icon name="folder" size={14} />
             <span>{folderName(p.path)}</span>
           </button>
-          {#if rows.top.length}<span class="pcount" title="Tugas aktif atau menunggu kamu">{rows.top.length}</span>{/if}
+          {#if rows.top.length}<span class="pcount" title={t("Tasks that are active or waiting for you", "Tugas aktif atau menunggu kamu")}>{rows.top.length}</span>{/if}
         </div>
         {#if isOpen}
           {#each rows.top as r (r.entry.task_id)}
@@ -125,24 +127,26 @@
           {#if rows.done.length > DONE_VISIBLE && !query.trim()}
             <button class="more" onclick={() => (openDone[p.path] = !openDone[p.path])}>
               <Icon name={openDone[p.path] ? "chevronDown" : "chevronRight"} size={12} />
-              {openDone[p.path] ? "Ringkas" : `Selesai (${rows.done.length - DONE_VISIBLE} lagi)`}
+              {openDone[p.path]
+                ? t("Show fewer", "Ringkas")
+                : t(`Done (${rows.done.length - DONE_VISIBLE} more)`, `Selesai (${rows.done.length - DONE_VISIBLE} lagi)`)}
             </button>
           {/if}
           {#if !rows.top.length && !rows.done.length}
-            <p class="muted hint">{query.trim() ? "Tidak ada yang cocok." : "Belum ada tugas."}</p>
+            <p class="muted hint">{query.trim() ? t("Nothing matches.", "Tidak ada yang cocok.") : t("No tasks yet.", "Belum ada tugas.")}</p>
           {/if}
         {/if}
       </div>
     {:else}
       <div class="empty">
-        <p class="muted hint">Belum ada folder. Buka folder repo untuk mulai.</p>
-        <button class="small" onclick={onPickFolder}>Pilih folder</button>
+        <p class="muted hint">{t("No folders yet. Open a repo folder to start.", "Belum ada folder. Buka folder repo untuk mulai.")}</p>
+        <button class="small" onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
       </div>
     {/each}
   </div>
 
   <nav>
-    {#each NAV as item (item.id)}
+    {#each nav as item (item.id)}
       <button class={["navitem", { on: store.view === item.id }]} onclick={() => (store.view = item.id)}>
         <Icon name={item.icon} size={15} />
         <span>{item.label}</span>

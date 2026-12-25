@@ -10,14 +10,28 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use mandor_core::ApplyMode;
 use mandor_core::write::{HoldReason, WriteOutcome};
+use mandor_core::{ApplyMode, tr};
 use mandor_runner::TaskRequest;
 
 use crate::config::{Project, WriteMode, strip_verbatim};
 
-const REFUSED_READ_ONLY: &str = "this folder is read-only in Mandor (Baca saja); ask the user to change its write mode in the Mandor window";
-const REFUSED_USER_DECIDES: &str = "the user decides about these changes in the Mandor window (Terapkan or Buang); do not apply them yourself";
+// The sentences are English in both languages (the main CLI reads them); only the names
+// of the window's mode and buttons follow the window.
+pub(crate) fn refused_read_only() -> &'static str {
+    tr(
+        "this folder is read-only in Mandor (Read only); ask the user to change its write mode in the Mandor window",
+        "this folder is read-only in Mandor (Baca saja); ask the user to change its write mode in the Mandor window",
+    )
+}
+
+pub(crate) fn refused_user_decides() -> &'static str {
+    tr(
+        "the user decides about these changes in the Mandor window (Apply or Discard); do not apply them yourself",
+        "the user decides about these changes in the Mandor window (Terapkan or Buang); do not apply them yourself",
+    )
+}
+
 const REFUSED_UNKNOWN: &str = "Mandor cannot tell which folder this is; use its normal local path";
 const REFUSED_NO_CHANGES: &str = "there are no changes of this task to apply";
 
@@ -213,7 +227,7 @@ pub(crate) fn admit(projects: &[Project], req: &mut TaskRequest) -> Result<Folde
         });
     }
     match rules.mode {
-        WriteMode::ReadOnly => return Err(REFUSED_READ_ONLY.into()),
+        WriteMode::ReadOnly => return Err(refused_read_only().into()),
         WriteMode::Approve => req.apply = ApplyMode::Manual,
         WriteMode::Auto => {}
     }
@@ -242,21 +256,21 @@ pub(crate) fn may_apply(
         return Err(REFUSED_UNKNOWN.into());
     }
     match rules.mode {
-        WriteMode::ReadOnly => return Err(REFUSED_READ_ONLY.into()),
-        WriteMode::Approve => return Err(REFUSED_USER_DECIDES.into()),
+        WriteMode::ReadOnly => return Err(refused_read_only().into()),
+        WriteMode::Approve => return Err(refused_user_decides().into()),
         WriteMode::Auto => {}
     }
     if matches!(
         w.held,
         Some(HoldReason::AcceptFailed | HoldReason::WorkerFailed)
     ) {
-        return Err(REFUSED_USER_DECIDES.into());
+        return Err(refused_user_decides().into());
     }
     let owner = owner_index(&entries, &cwd_comps);
     for file in &w.files {
         let comps = file_components(&root, &file.path)?;
         if owner_index(&entries, &comps) != owner {
-            return Err(REFUSED_USER_DECIDES.into());
+            return Err(refused_user_decides().into());
         }
     }
     Ok(())
@@ -271,7 +285,7 @@ fn file_components(root: &Path, rel: &str) -> Result<Vec<String>, String> {
         Component::CurDir => true,
         _ => false,
     }) {
-        return Err(REFUSED_USER_DECIDES.into());
+        return Err(refused_user_decides().into());
     }
     let mut existing = root.join(rel);
     let mut missing: Vec<OsString> = Vec::new();
@@ -308,6 +322,8 @@ mod tests {
             accept: None,
             setup: None,
             mandor_json_seen: None,
+            limit_minutes: None,
+            budget_usd: None,
         }
     }
 
@@ -332,6 +348,9 @@ mod tests {
             accept: Some("client accept".into()),
             apply: ApplyMode::Auto,
             setup: Some("client setup".into()),
+            route: None,
+            budget_usd: None,
+            context: vec![],
         }
     }
 
@@ -407,7 +426,7 @@ mod tests {
         let mut edit = request(Some(base.clone()), TaskKind::Edit);
         assert_eq!(
             admit(&projects, &mut edit).expect_err("refused"),
-            REFUSED_READ_ONLY
+            refused_read_only()
         );
         let mut review = request(Some(base.clone()), TaskKind::Review);
         assert!(admit(&projects, &mut review).is_ok());
@@ -466,7 +485,7 @@ mod tests {
         let mut req = request(Some(ab.join("..").join("a")), TaskKind::Edit);
         assert_eq!(
             admit(&projects, &mut req).expect_err("refused"),
-            REFUSED_READ_ONLY
+            refused_read_only()
         );
         let mut review = request(Some(ab.join("..").join("a")), TaskKind::Review);
         admit(&projects, &mut review).expect("admitted");
@@ -491,7 +510,7 @@ mod tests {
         let mut req = request(Some(base.join("link")), TaskKind::Edit);
         assert_eq!(
             admit(&projects, &mut req).expect_err("refused"),
-            REFUSED_READ_ONLY
+            refused_read_only()
         );
         let mut review = request(Some(base.join("link")), TaskKind::Review);
         admit(&projects, &mut review).expect("admitted");
@@ -576,7 +595,7 @@ mod tests {
             let w = outcome(&base, "", &["a.rs"], Some(held));
             assert_eq!(
                 may_apply(&auto, Some(&w)).expect_err("refused"),
-                REFUSED_USER_DECIDES
+                refused_user_decides()
             );
         }
         // Changes outside the scope in an Auto folder pass; the runner still asks for force.
@@ -586,11 +605,11 @@ mod tests {
         let w = outcome(&base, "", &["a.rs"], None);
         assert_eq!(
             may_apply(&approve, Some(&w)).expect_err("refused"),
-            REFUSED_USER_DECIDES
+            refused_user_decides()
         );
         assert_eq!(
             may_apply(&read_only, Some(&w)).expect_err("refused"),
-            REFUSED_READ_ONLY
+            refused_read_only()
         );
     }
 
@@ -608,12 +627,12 @@ mod tests {
         let inside = outcome(&base, "", &["nested/x.rs"], None);
         assert_eq!(
             may_apply(&projects, Some(&inside)).expect_err("refused"),
-            REFUSED_USER_DECIDES
+            refused_user_decides()
         );
         let renamed = outcome(&base, "", &["nested/new/y.rs"], None);
         assert_eq!(
             may_apply(&projects, Some(&renamed)).expect_err("refused"),
-            REFUSED_USER_DECIDES
+            refused_user_decides()
         );
         let own = outcome(&base, "", &["y.rs", "other/z.rs"], None);
         may_apply(&projects, Some(&own)).expect("allowed");
@@ -634,7 +653,7 @@ mod tests {
         let inside = outcome(&base, "app", &["app/nested/x.rs"], None);
         assert_eq!(
             may_apply(&projects, Some(&inside)).expect_err("refused"),
-            REFUSED_USER_DECIDES
+            refused_user_decides()
         );
         let own = outcome(&base, "app", &["app/y.rs"], None);
         may_apply(&projects, Some(&own)).expect("allowed");
@@ -650,7 +669,7 @@ mod tests {
             let w = outcome(&base, "", &[file], None);
             assert_eq!(
                 may_apply(&projects, Some(&w)).expect_err("refused"),
-                REFUSED_USER_DECIDES,
+                refused_user_decides(),
                 "{file}"
             );
         }
@@ -658,7 +677,7 @@ mod tests {
         let w = outcome(&base, "", &[absolute.as_str()], None);
         assert_eq!(
             may_apply(&projects, Some(&w)).expect_err("refused"),
-            REFUSED_USER_DECIDES
+            refused_user_decides()
         );
     }
 
@@ -672,7 +691,7 @@ mod tests {
         let w = outcome(&base, "", &["nested./x.rs"], None);
         assert_eq!(
             may_apply(&projects, Some(&w)).expect_err("refused"),
-            REFUSED_USER_DECIDES
+            refused_user_decides()
         );
     }
 

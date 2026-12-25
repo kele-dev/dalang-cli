@@ -2,8 +2,10 @@
 //! can run it in-process with their own environment and fake CLIs.
 
 mod changes;
+mod config;
 mod run;
 mod tasks;
+mod usage;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -13,7 +15,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use mandor_adapters::HostEnv;
 use mandor_core::{ApplyMode, AuthMode, CliId, TaskKind};
 
+use config::ConfigArgs;
 pub use mandor_runner::RUNS_DIR;
+use usage::UsageArgs;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -39,6 +43,10 @@ enum Command {
     Cancel(CancelArgs),
     /// List worker CLIs, their login modes and today's tokens.
     Workers(WorkersArgs),
+    /// Show the tokens and cost of worker runs, per model, CLI, day or task.
+    Usage(UsageArgs),
+    /// Check config.toml and show the workers and tiers that auto uses.
+    Config(ConfigArgs),
     /// Apply the changes of a task that wrote to your folder (only your files, never the index).
     Apply(ApplyArgs),
     /// Take the applied changes of a task back out of your folder.
@@ -54,8 +62,8 @@ pub(crate) struct RunArgs {
     /// What the worker should do. Read from stdin when left out or `-`.
     pub goal: Option<String>,
 
-    /// Worker CLI. agy, opencode and omp are experimental (see --experimental).
-    #[arg(long, value_enum)]
+    /// Worker CLI. auto picks the cheapest worker of the catalog that is ready and fits the kind (see `mandor config check`). agy, opencode and omp are experimental (see `--experimental`).
+    #[arg(long, value_enum, default_value = "auto")]
     pub cli: CliArg,
 
     /// Task kind. `edit` and `test` write, in their own git worktree (Claude Code and
@@ -88,9 +96,9 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub model: Option<String>,
 
-    /// Login mode. Subscription is opt-in and only for CLIs the ToS table allows.
-    #[arg(long, value_enum, default_value = "api_key")]
-    pub auth: AuthArg,
+    /// Login mode. The default is api_key. Subscription is opt-in and only for CLIs the ToS table allows.
+    #[arg(long, value_enum)]
+    pub auth: Option<AuthArg>,
 
     /// Working directory of the worker (default: current directory).
     #[arg(short = 'C', long = "cwd")]
@@ -104,17 +112,21 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub experimental: bool,
 
-    /// Total time limit in seconds.
-    #[arg(long, default_value_t = 900.0, value_parser = positive_secs)]
-    pub timeout: f64,
+    /// Most seconds the task may take (default 900; 3600 for edit and test).
+    #[arg(long, value_parser = positive_secs)]
+    pub timeout: Option<f64>,
 
-    /// Longest stretch without output, in seconds.
-    #[arg(long, default_value_t = 120.0, value_parser = positive_secs)]
-    pub idle_timeout: f64,
+    /// Seconds without output before the worker is stopped (default 300; 600 for edit and test).
+    #[arg(long, value_parser = positive_secs)]
+    pub idle_timeout: Option<f64>,
 
     /// Seconds between the soft stop and the hard kill.
     #[arg(long, default_value_t = 10.0, value_parser = positive_secs)]
     pub grace: f64,
+
+    /// Most this task may cost, in USD, over all its runs. Cost is seen only after it is spent, so a task can end above it.
+    #[arg(long, value_name = "USD")]
+    pub budget: Option<f64>,
 }
 
 #[derive(Debug, Args)]
@@ -167,6 +179,7 @@ fn positive_secs(s: &str) -> Result<f64, String> {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum CliArg {
+    Auto,
     Claude,
     Codex,
     Agy,
@@ -174,14 +187,16 @@ pub(crate) enum CliArg {
     Omp,
 }
 
-impl From<CliArg> for CliId {
-    fn from(c: CliArg) -> Self {
-        match c {
-            CliArg::Claude => CliId::Claude,
-            CliArg::Codex => CliId::Codex,
-            CliArg::Agy => CliId::Agy,
-            CliArg::Opencode => CliId::Opencode,
-            CliArg::Omp => CliId::Omp,
+impl CliArg {
+    /// The worker CLI, or `None` for `auto`.
+    pub(crate) fn cli(self) -> Option<CliId> {
+        match self {
+            CliArg::Auto => None,
+            CliArg::Claude => Some(CliId::Claude),
+            CliArg::Codex => Some(CliId::Codex),
+            CliArg::Agy => Some(CliId::Agy),
+            CliArg::Opencode => Some(CliId::Opencode),
+            CliArg::Omp => Some(CliId::Omp),
         }
     }
 }
@@ -281,6 +296,8 @@ pub fn main_with(
         Command::Result(args) => tasks::cmd_result(&args, host, stdout, stderr),
         Command::Cancel(args) => tasks::cmd_cancel(&args, host, stdout, stderr),
         Command::Workers(args) => tasks::cmd_workers(&args, host, stdout),
+        Command::Usage(args) => usage::cmd_usage(&args, host, stdout, stderr),
+        Command::Config(args) => config::cmd_config(args, host, stdout, stderr),
         Command::Apply(args) => runtime.block_on(changes::cmd_act(
             &args.task_id,
             mandor_runner::Action::Apply { force: args.force },

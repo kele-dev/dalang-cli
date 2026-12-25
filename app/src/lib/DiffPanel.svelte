@@ -1,9 +1,10 @@
 <script lang="ts">
   // The Diff tab of the right panel: the changes of the picked task (or the newest task of
-  // this folder that changed files), with Terapkan, Buang and Undo.
+  // this folder that changed files), with Apply, Discard and Undo.
   import { api, errorText, taskAgentLabel } from "./api";
   import ChangeActions from "./ChangeActions.svelte";
   import DiffViewer from "./diff/DiffViewer.svelte";
+  import { counted, t } from "./i18n";
   import { store } from "./store.svelte";
   import { diffStat } from "./tasks";
 
@@ -57,25 +58,29 @@
 
 {#if !taskId || !write}
   <div class="empty muted">
-    Belum ada perubahan untuk ditampilkan. Diff muncul di sini setelah Penulis kode atau Penguji mengubah file;
-    tekan <strong>Buka diff</strong> pada kartu "file berubah" di percakapan.
+    {t(
+      "No changes to show yet. A diff appears here after the Coder or the Tester changes files; press",
+      "Belum ada perubahan untuk ditampilkan. Diff muncul di sini setelah Penulis kode atau Penguji mengubah file; tekan",
+    )}
+    <strong>{t("Open diff", "Buka diff")}</strong>
+    {t('on the "changed files" card in the conversation.', 'pada kartu "file berubah" di percakapan.')}
   </div>
 {:else}
   <div class="head">
     <div class="title">
-      <button class="link" title="Lompat ke tugas ini di percakapan" onclick={() => (store.scrollTo = taskId)}>
-        {#if entry}<code>{taskAgentLabel(entry)}</code> {entry.goal}{:else}Tugas {taskId}{/if}
+      <button class="link" title={t("Jump to this task in the conversation", "Lompat ke tugas ini di percakapan")} onclick={() => (store.scrollTo = taskId)}>
+        {#if entry}<code>{taskAgentLabel(entry)}</code> {entry.goal}{:else}{t("Task", "Tugas")} {taskId}{/if}
       </button>
       {#if stat}
-        <span class="mono muted stat">{stat.files} file · <span class="ok">+{stat.additions}</span> <span class="bad">−{stat.deletions}</span></span>
+        <span class="mono muted stat">{t(counted(stat.files, "file", "files"), `${stat.files} file`)} · <span class="ok">+{stat.additions}</span> <span class="bad">−{stat.deletions}</span></span>
       {/if}
     </div>
     <div class="tools">
-      <div class="seg" role="group" aria-label="Tampilan diff">
-        <button class={["small", { on: diffStyle === "unified" }]} onclick={() => setStyle("unified")}>Satu kolom</button>
-        <button class={["small", { on: diffStyle === "split" }]} onclick={() => setStyle("split")}>Dua kolom</button>
+      <div class="seg" role="group" aria-label={t("Diff view", "Tampilan diff")}>
+        <button class={["small", { on: diffStyle === "unified" }]} onclick={() => setStyle("unified")}>{t("Unified", "Satu kolom")}</button>
+        <button class={["small", { on: diffStyle === "split" }]} onclick={() => setStyle("split")}>{t("Split", "Dua kolom")}</button>
       </div>
-      <button class={["small", { on: wrap }]} onclick={toggleWrap} title="Bungkus baris panjang">Bungkus</button>
+      <button class={["small", { on: wrap }]} onclick={toggleWrap} title={t("Wrap long lines", "Bungkus baris panjang")}>{t("Wrap", "Bungkus")}</button>
       <span class="spacer"></span>
       <ChangeActions {taskId} {write} />
     </div>
@@ -84,13 +89,13 @@
     {#if error}
       <div class="bad">{error}</div>
     {:else if patch === null}
-      <div class="muted">Memuat diff…</div>
+      <div class="muted">{t("Loading the diff…", "Memuat diff…")}</div>
     {:else if !patch.trim()}
-      <div class="muted">Diff kosong (misalnya hanya file biner yang berubah).</div>
+      <div class="muted">{t("The diff is empty (for example only binary files changed).", "Diff kosong (misalnya hanya file biner yang berubah).")}</div>
     {:else}
       <DiffViewer {patch} {diffStyle} {wrap} focusFile={store.focusFile} onFocused={() => (store.focusFile = null)} />
       {#if patchCut}
-        <div class="muted small">Diff dipotong di 512 KB. Lihat semuanya dengan <code>mandor diff {taskId}</code>.</div>
+        <div class="muted small">{t("The diff is cut at 512 KB. See all of it with", "Diff dipotong di 512 KB. Lihat semuanya dengan")} <code>mandor diff {taskId}</code>.</div>
       {/if}
     {/if}
   </div>

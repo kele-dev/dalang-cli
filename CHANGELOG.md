@@ -4,9 +4,34 @@
 
 ### Added
 
+- The app in English or Indonesian. English is the default, also for existing installations.
+  Pick the language under `Language / Bahasa`, the first item in **Settings**, or in the
+  first-run window; it changes at once. Agent names and slash commands work in both languages
+  (`@coder` and `@penulis`, `/use` and `/pakai`). The `mandor` command and `mandor mcp` stay
+  English.
+- Worker tiles in the **Terminal** tab: beside the main agent's terminal, one read-only tile
+  per helper of the Team (at least two) shows what that worker does while it works: messages,
+  tool calls, the end of shell output and changed lines (Codex over `exec` reports only the
+  path of a changed file). Approvals can be answered and tasks cancelled in the tile, the
+  dividers can be dragged or moved with the arrow keys, and a narrow window puts the main
+  agent on top. Mandor sends no tool output and no changed lines to the main CLI, which still
+  gets the worker's summary, and stores nothing new.
+- An escalation ladder for `auto`: when a run fails, Mandor tries again by itself, on the same
+  worker with the error message, on a worker one tier higher, or on another CLI after a CLI
+  error. A named worker still gets one run. `[router] max_runs` in `config.toml` sets the most
+  runs (1 to 6, default 6; 1 turns the ladder off).
+- `--budget <USD>` for `mandor run` and `budget_usd` over MCP limit what one task may cost,
+  across all its runs. Claude Code gets `--max-budget-usd`; other CLIs are stopped when their
+  reported usage passes the budget. New error kind `budget_exceeded` (exit code 1).
+- Tasks with several runs keep the files of each run in `run-<n>/`. `result.json` has
+  `attempts` (one entry per run) and `total_cost_usd` when every run's cost is known.
+- The window shows each new run as a step and the worker that has the task now. A finished
+  task shows its run count and total cost.
+- `state.db`: five nullable columns in `runs` for the runs of a task, added on first start.
+  The version stays at 1, so older versions keep working with the file.
 - `mandor mcp` forwards tool calls to the running app on Windows. While the app runs, each
-  tool call runs in the app: the task shows live in the window as `<cli> lewat MCP` (in the
-  **Pekerja** tab, and in the conversation when its folder is in the folder list), can be
+  tool call runs in the app: the task shows live in the window as `<cli> via MCP` (in the
+  **Workers** tab, and in the conversation when its folder is in the folder list), can be
   cancelled there, and keeps running when the main CLI closes. Without the app, `mandor mcp`
   runs tasks itself as before. No setup and no setting.
 - Security for the forwarding: the pipe name is random on each start, remote clients are
@@ -16,20 +41,52 @@
 - The folder's write mode, check and setup commands hold for forwarded tasks, which use the
   app's API keys and settings.
 - Windows notifications when the window is not in front: an approval request, changes waiting
-  for Terapkan or Buang, or a task that ends. Tasks from MCP notify only when they need you.
+  for Apply or Discard, or a task that ends. Tasks from MCP notify only when they need you.
   A click opens the task, through a `mandor://` link the installer registers; such a link can
-  only show the window and select a task. Turn it off in **Pengaturan > Jendela dan tray**.
+  only show the window and select a task. Turn it off in **Settings > Window and tray**.
+- The Usage page (sidebar, or `/usage`): tokens and each CLI's cost estimate per model,
+  CLI, day and task. The status line shows today's tokens.
+- `mandor usage [--by model|cli|day|task] [--since today|7d|all|YYYY-MM-DD] [--json]`.
+- `usage_by_model` in `result.json`.
+- A worker catalog in `config.toml`, with a built-in list when the file is missing. `--cli auto`
+  picks the cheapest worker that is ready and fits the kind of task. `mandor config check`
+  shows the catalog in use.
+- `price` per worker in `config.toml`. It turns the tokens of a run without a reported cost
+  (Codex) into USD.
+- `route` in `result.json`: which worker `auto` chose, and why.
+- Earlier tasks of the conversation go along with a task from the window, `/new` starts a new
+  topic.
+- A message without `@` goes to the agent picked with `/use`, or to the one the
+  conversation is with; the line under the box names the receiver. `@` completes paths of the
+  folder.
+- Markdown answers with **Copy** for each code block and the whole answer.
+- `/limit` and `/budget` set the time and USD limits per folder.
 
 ### Changed
 
+- `--cli` is no longer required: `auto` is the default. `worker` is optional in MCP
+  (`mandor_delegate`, `mandor_fanout`), with `auto` as the default.
 - A task that writes is refused when its git repository keeps its files in another folder
   (`core.worktree`), from the app, the CLI or MCP.
+- "Today" is the computer's own day, not UTC, in `mandor workers`, `mandor_workers` and the
+  status line.
+- Time limits follow the kind of task: reading 15 minutes in all and 5 without output, writing
+  60 and 10. Before, 15 minutes and 120 seconds for every kind.
+- A task that writes now gets the new files git does not track, except ignored files, likely
+  secrets, links and files over the limits, which a warning names (ignored files are not
+  named).
+- A task counts as orphaned 12 hours past its limit instead of 1 when its owner still seems to
+  run.
 
 ### Fixed
 
+- A Claude Code run's tokens now include its subagents. This applies to new runs; runs
+  recorded earlier keep their old numbers.
 - A worker's change could be written through a junction or symlink in your folder into
   another folder. Such changes are now held and never applied.
 - An update no longer closes the app while a task that started during the download runs.
+- A second task could not see a file that an earlier task made and Mandor applied.
+- A worker that printed nothing for 120 seconds, for example during a build, was stopped.
 
 ## 0.4.0 - 2026-12-24
 

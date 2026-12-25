@@ -1,6 +1,12 @@
+<script lang="ts" module>
+  /** Paths chosen from the list in this window: a first "@word" among them is a path. */
+  const picked = new Set<string>();
+</script>
+
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import {
+    api,
     authLabel,
     CLI_NAMES,
     errorText,
@@ -11,18 +17,43 @@
     writeModeLabel,
     type WriteMode,
   } from "./api";
+  import { counted, mentionId, mentionLabel, number, t } from "./i18n";
   import { store } from "./store.svelte";
   import ProjectFileBanner from "./ProjectFileBanner.svelte";
   import TaskBlock from "./TaskBlock.svelte";
+  import TerminalTiles from "./TerminalTiles.svelte";
   import { fromTerminal, termRunning } from "./termstate.svelte";
   import UndoList from "./UndoList.svelte";
+  import {
+    applyPick,
+    cliMentions,
+    commandId,
+    commandName,
+    contextRefs,
+    isRemoveWord,
+    matchingFiles,
+    parseBudget,
+    parseLine,
+    parseMinutes,
+    receiver,
+    scopeOf,
+    wordAt,
+    type CommandId,
+  } from "./recipient";
 
   let { onPickFolder }: { onPickFolder: () => void } = $props();
 
-  let text = $state("");
+  const text = $derived(store.current ? (store.drafts[store.current] ?? "") : "");
   let notes: { id: number; lines: string[]; error?: boolean }[] = $state([]);
   let noteId = 0;
-  let defaultAgent: string | null = $state(null);
+  /** The agent picked with /use, and the time of the last /new, for the open folder. */
+  let pick: string | null = $state(null);
+  let mark = $state(0);
+  let caret = $state(0);
+  /** The list that Esc closed: shown again only when the word (or the "/" text) changes. */
+  let dismissed: string | null = $state(null);
+  let files: string[] = $state([]);
+  let fileSeq = 0;
   let expandAll = $state(false);
   let suggestIndex = $state(0);
   let historyPos = $state(-1);
@@ -35,54 +66,149 @@
 
   const mentions = $derived(store.team ? store.mentionsOf(store.team.id) : []);
   const live = $derived(store.liveForProject());
+  const firstName = $derived(mentionLabel(mentions[0] ?? ""));
+  const word = $derived(wordAt(text, caret));
+  const receiverName = $derived(receiver({ pick, entries: store.entries, mark, team: mentions }));
+  // Who gets the text as it stands: the agent it starts with, else decision 11. A "/" text is a command.
+  const byCli = $derived(cliMentions(store.team?.helpers ?? [], mentions));
+  const parsed = $derived(parseLine(text.trim(), mentions, byCli, picked));
+  // An unknown first word has no receiver. While it is still being typed, the line waits.
+  const typingFirst = $derived(word?.start === 0 && word.end === text.length);
+  const badWord = $derived(typingFirst ? null : parsed.unknown);
+  const target = $derived(
+    text.trim().startsWith("/") ? receiverName : badWord !== null ? null : (parsed.agent ?? receiverName),
+  );
+  const targetHelper = $derived(store.team?.helpers[mentions.indexOf(target ?? "")]);
+  const targetWrites = $derived(!!targetHelper && roleWrites(targetHelper.role));
+  // Earlier tasks that go along; the line under the box counts at most 5.
+  const context = $derived(contextRefs(store.entries, mark));
 
-  const COMMANDS: { name: string; args?: string; help: string }[] = [
-    { name: "help", help: "Daftar perintah dan tombol" },
-    { name: "pakai", args: "<peran>", help: "Pilih agen untuk pesan tanpa @ (misalnya /pakai reviewer)" },
-    { name: "mode", help: "Mode login tiap agen Tim dan status ToS-nya" },
-    { name: "tasks", help: "Tugas yang berjalan dan antre di folder ini" },
-    { name: "cancel", help: "Batalkan semua tugas folder ini" },
-    { name: "workers", help: "Buka halaman Pekerja" },
-    { name: "tim", help: "Buka halaman Tim" },
-    { name: "config", help: "Buka Pengaturan" },
-    { name: "clear", help: "Kosongkan percakapan folder ini (tugas tetap tercatat)" },
-    { name: "undo", help: "Daftar perubahan yang bisa di-undo (juga Esc dua kali)" },
-    { name: "diff", help: "Buka diff tugas terakhir yang mengubah file di panel kanan" },
-    { name: "cek", args: "<perintah>", help: "Perintah cek untuk tugas yang menulis, misalnya /cek npm test (/cek hapus menghapusnya)" },
-    { name: "setup", args: "<perintah>", help: "Persiapan di salinan repo sebelum agen menulis, misalnya /setup npm ci (/setup hapus menghapusnya)" },
-    { name: "izin", help: "Ganti mode tulis (juga Shift+Tab)" },
-    { name: "usage", help: "Pemakaian token per model (mulai v0.5)" },
-  ];
+  /** The commands in the chosen language; a function, so that they follow it. */
+  function commands(): { id: CommandId; name: string; args?: string; help: string }[] {
+    const remove = t("remove", "hapus");
+    const limit = commandName("limit");
+    const budget = commandName("budget");
+    const check = commandName("check");
+    const list: { id: CommandId; args?: string; help: string }[] = [
+      { id: "help", help: t("List of commands and keys", "Daftar perintah dan tombol") },
+      {
+        id: "use",
+        args: t("<role>", "<peran>"),
+        help: t(
+          `Pick the agent for messages without @ (for example /use reviewer)`,
+          `Pilih agen untuk pesan tanpa @ (misalnya /pakai reviewer)`,
+        ),
+      },
+      { id: "new", help: t("New topic: the next task does not take the earlier tasks along", "Topik baru: tugas berikutnya tidak membawa tugas sebelumnya") },
+      {
+        id: "limit",
+        args: t("<minutes>", "<menit>"),
+        help: t(
+          `Time limit of each task in this folder, for example /${limit} 90 (/${limit} ${remove} removes it)`,
+          `Batas waktu tiap tugas di folder ini, misalnya /${limit} 90 (/${limit} ${remove} menghapusnya)`,
+        ),
+      },
+      {
+        id: "budget",
+        args: "<usd>",
+        help: t(
+          `Cost limit of each task in USD, for example /${budget} 2 (/${budget} ${remove} removes it)`,
+          `Batas biaya tiap tugas dalam USD, misalnya /${budget} 2 (/${budget} ${remove} menghapusnya)`,
+        ),
+      },
+      { id: "mode", help: t("Login mode of each agent in the team and its ToS status", "Mode login tiap agen Tim dan status ToS-nya") },
+      { id: "tasks", help: t("Running and queued tasks of this folder", "Tugas yang berjalan dan antre di folder ini") },
+      { id: "cancel", help: t("Cancel all tasks of this folder", "Batalkan semua tugas folder ini") },
+      { id: "workers", help: t("Open the Workers page", "Buka halaman Pekerja") },
+      { id: "team", help: t("Open the Team page", "Buka halaman Tim") },
+      { id: "config", help: t("Open Settings", "Buka Pengaturan") },
+      { id: "clear", help: t("Empty this folder's conversation (the tasks stay recorded)", "Kosongkan percakapan folder ini (tugas tetap tercatat)") },
+      { id: "undo", help: t("List of changes you can undo (also Esc twice)", "Daftar perubahan yang bisa di-undo (juga Esc dua kali)") },
+      { id: "diff", help: t("Open the diff of the last task that changed files in the right panel", "Buka diff tugas terakhir yang mengubah file di panel kanan") },
+      {
+        id: "check",
+        args: t("<command>", "<perintah>"),
+        help: t(
+          `Check command for tasks that write, for example /${check} npm test (/${check} ${remove} removes it)`,
+          `Perintah cek untuk tugas yang menulis, misalnya /${check} npm test (/${check} ${remove} menghapusnya)`,
+        ),
+      },
+      {
+        id: "setup",
+        args: t("<command>", "<perintah>"),
+        help: t(
+          `Setup in the repo copy before the agent writes, for example /setup npm ci (/setup ${remove} removes it)`,
+          `Persiapan di salinan repo sebelum agen menulis, misalnya /setup npm ci (/setup ${remove} menghapusnya)`,
+        ),
+      },
+      { id: "permissions", help: t("Change the write mode (also Shift+Tab)", "Ganti mode tulis (juga Shift+Tab)") },
+      { id: "usage", help: t("Open the Usage page: tokens per model, day and task", "Buka halaman Pemakaian: token per model, hari dan tugas") },
+    ];
+    return list.map((c) => ({ ...c, name: commandName(c.id) }));
+  }
 
-  // Suggestions for "@" at the start, or "/" commands.
-  const suggestions = $derived.by(() => {
-    const t = text;
-    const at = /^@(\w*)$/.exec(t);
-    if (at) {
-      const q = (at[1] ?? "").toLowerCase();
-      return mentions
-        .filter((m) => m.startsWith(q))
-        .map((m) => ({ insert: `@${m} `, label: `@${m}`, help: helperHelp(m) }));
-    }
-    const slash = /^\/(\w*)$/.exec(t);
+  // Suggestions: "/" commands, history while searching, then "@" words. At the start of the
+  // text the agents come first, then paths; elsewhere only paths. A word is "word: true".
+  const suggestions = $derived.by((): { word: boolean; agent?: boolean; insert: string; label: string; help: string }[] => {
+    const typed = text;
+    const slash = /^\/(\w*)$/.exec(typed);
     if (slash) {
       const q = (slash[1] ?? "").toLowerCase();
-      return COMMANDS.filter((c) => c.name.startsWith(q)).map((c) => ({
+      return commands().filter((c) => c.name.startsWith(q)).map((c) => ({
+        word: false,
         insert: `/${c.name}${c.args ? " " : ""}`,
         label: `/${c.name}${c.args ? ` ${c.args}` : ""}`,
         help: c.help,
       }));
     }
     if (searching) {
-      const q = t.toLowerCase();
+      const q = typed.toLowerCase();
       return store
         .history()
         .filter((h) => h.toLowerCase().includes(q))
         .reverse()
         .slice(0, 8)
-        .map((h) => ({ insert: h, label: h, help: "" }));
+        .map((h) => ({ word: false, insert: h, label: h, help: "" }));
+    }
+    if (word) {
+      const q = word.text.slice(1).toLowerCase();
+      const agents = word.start === 0
+        ? mentions
+            .filter((m) => mentionLabel(m).startsWith(q))
+            .map((m) => ({ word: true, agent: true, insert: mentionLabel(m), label: `@${mentionLabel(m)}`, help: helperHelp(m) }))
+        : [];
+      return [...agents, ...matchingFiles(files, q).map((f) => ({ word: true, insert: f, label: `@${f}`, help: "" }))];
     }
     return [];
+  });
+
+  const listKey = $derived(word ? `@${word.start}${word.text}` : text.startsWith("/") ? text : null);
+  // The history search has no word of its own (null), so Esc never dismisses its list this way.
+  const listOpen = $derived(suggestions.length > 0 && (listKey === null || listKey !== dismissed));
+  // A dismissed list may open again as soon as the word has changed.
+  $effect(() => {
+    if (dismissed !== null && listKey !== dismissed) dismissed = null;
+  });
+
+  // Paths for the "@" word under the caret, asked 120 ms after the last key. An agent's full name asks nothing.
+  $effect(() => {
+    const cur = store.current;
+    const q = word ? word.text.slice(1) : null;
+    const seq = ++fileSeq;
+    const id = q === null ? "" : mentionId(q);
+    if (q === null || !cur || id === "utama" || mentions.includes(id)) {
+      files = [];
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .projectFiles(cur, q)
+        .catch(() => [] as string[])
+        .then((list) => {
+          if (seq === fileSeq && store.current === cur) files = list;
+        });
+    }, 120);
+    return () => clearTimeout(timer);
   });
 
   function helperHelp(mention: string): string {
@@ -105,62 +231,155 @@
 
   function runCommand(line: string) {
     const [cmd = "", ...rest] = line.slice(1).trim().split(/\s+/);
+    const remove = t("remove", "hapus");
     const arg = rest.join(" ");
-    switch (cmd.toLowerCase()) {
+    switch (commandId(cmd)) {
       case "help":
         note([
-          "Kirim tugas: @peran lalu tugasnya, misalnya @reviewer cek perubahan di src/auth",
-          "Penulis kode dan penguji bekerja di salinan repo (worktree). Tambah @folder atau @file untuk membatasi scope, misalnya @penulis @src/auth perbaiki login",
-          ...COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""}: ${c.help}`),
-          "Ctrl+Enter menyisipkan pesan ke tugas agen yang sedang berjalan (Codex lewat app-server); Enter biasa memasukkannya ke antrean",
-          "Enter mengirim, Shift+Enter baris baru, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
-          "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap",
-          "Ctrl+B: sidebar, Ctrl+J: panel kanan, Ctrl+Shift+D: Diff, Ctrl+T: Pekerja",
+          t(
+            "Send a task: @role and then the task, for example @reviewer check the changes in src/auth",
+            "Kirim tugas: @peran lalu tugasnya, misalnya @reviewer cek perubahan di src/auth",
+          ),
+          t(
+            "The coder and the tester work in a copy of the repo (worktree). Add @folder or @file to limit the scope, for example @coder @src/auth fix the login",
+            "Penulis kode dan penguji bekerja di salinan repo (worktree). Tambah @folder atau @file untuk membatasi scope, misalnya @penulis @src/auth perbaiki login",
+          ),
+          ...commands().map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""}: ${c.help}`),
+          t(
+            "Ctrl+Enter adds a message to the running task of an agent (Codex through app-server); plain Enter puts it in the queue",
+            "Ctrl+Enter menyisipkan pesan ke tugas agen yang sedang berjalan (Codex lewat app-server); Enter biasa memasukkannya ke antrean",
+          ),
+          t(
+            "Enter sends, Shift+Enter starts a new line, Esc closes the suggestion list first, Esc cancels the last running task, Esc twice opens undo, Shift+Tab changes the write mode",
+            "Enter mengirim, Shift+Enter baris baru, Esc menutup daftar saran dulu, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
+          ),
+          t("Up arrow: history, Ctrl+R: search history, Ctrl+O: full transcript", "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap"),
+          t(
+            "Ctrl+B: sidebar, Ctrl+J: right panel, Ctrl+Shift+D: Diff, Ctrl+T: Workers",
+            "Ctrl+B: sidebar, Ctrl+J: panel kanan, Ctrl+Shift+D: Diff, Ctrl+T: Pekerja",
+          ),
         ]);
         break;
-      case "pakai": {
-        const m = arg.replace(/^@/, "").toLowerCase();
+      case "use": {
+        const typed = arg.replace(/^@/, "");
+        const m = mentionId(typed);
+        const use = commandName("use");
         if (!m) {
-          defaultAgent = null;
-          note(["Pesan tanpa @ tidak lagi dikirim ke agen bawaan"]);
+          setPick(null);
+          note([t(`The /${use} pick is removed. Messages without @ follow the usual rule`, `Pilihan /${use} dihapus. Pesan tanpa @ ikut aturan biasa`)]);
         } else if (mentions.includes(m)) {
-          defaultAgent = m;
-          note([`Pesan tanpa @ dikirim ke @${m}`]);
+          setPick(m);
+          note([t(`Messages without @ go to @${mentionLabel(m)}`, `Pesan tanpa @ dikirim ke @${mentionLabel(m)}`)]);
         } else {
-          note([`Tidak ada @${m} di Tim ini. Pilihannya: ${mentions.map((x) => `@${x}`).join(", ")}`], true);
+          const choices = mentions.map((x) => `@${mentionLabel(x)}`).join(", ");
+          note(
+            [t(`There is no @${typed} in this team. Choices: ${choices}`, `Tidak ada @${typed} di Tim ini. Pilihannya: ${choices}`)],
+            true,
+          );
+        }
+        break;
+      }
+      case "new":
+        if (store.current) {
+          mark = Date.now();
+          store.setMark(store.current, mark);
+        }
+        note([t("New topic. The next task does not take the earlier tasks along", "Topik baru. Tugas berikutnya tidak membawa tugas sebelumnya")]);
+        break;
+      case "limit": {
+        const p = store.project;
+        const budget = p?.budget_usd ?? null;
+        const limit = commandName("limit");
+        if (!arg) {
+          note([
+            p?.limit_minutes
+              ? t(
+                  `Time limit of this folder: ${p.limit_minutes} minutes for each task. /${limit} ${remove} removes it`,
+                  `Batas waktu folder ini: ${p.limit_minutes} menit untuk tiap tugas. /${limit} ${remove} menghapusnya`,
+                )
+              : t(`This folder has no time limit yet. Example: /${limit} 90`, `Folder ini belum punya batas waktu. Contoh: /${limit} 90`),
+          ]);
+        } else if (isRemoveWord(arg)) {
+          void store.setLimits(null, budget).then(() => note([t("Time limit removed", "Batas waktu dihapus")]))
+            .catch((e) => note([errorText(e)], true));
+        } else {
+          const n = parseMinutes(arg);
+          if (n === null) {
+            note([t("The time limit must be a whole number from 1 to 600 minutes", "Batas waktu harus bilangan bulat 1 sampai 600 menit")], true);
+          } else {
+            void store.setLimits(n, budget)
+              .then(() => note([t(`Time limit: ${n} minutes for each task in this folder`, `Batas waktu: ${n} menit untuk tiap tugas di folder ini`)]))
+              .catch((e) => note([errorText(e)], true));
+          }
+        }
+        break;
+      }
+      case "budget": {
+        const p = store.project;
+        const minutes = p?.limit_minutes ?? null;
+        const name = commandName("budget");
+        // Without grouping: what is shown can be typed again.
+        const plain = { maximumFractionDigits: 6, useGrouping: false };
+        if (!arg) {
+          const usd = p?.budget_usd ? number(p.budget_usd, plain) : null;
+          note([
+            usd
+              ? t(`Budget of this folder: ${usd} USD per task. /${name} ${remove} removes it`, `Anggaran folder ini: ${usd} USD per tugas. /${name} ${remove} menghapusnya`)
+              : t(`This folder has no budget yet. Example: /${name} 2`, `Folder ini belum punya anggaran. Contoh: /${name} 2`),
+          ]);
+        } else if (isRemoveWord(arg)) {
+          void store.setLimits(minutes, null).then(() => note([t("Budget removed", "Anggaran dihapus")]))
+            .catch((e) => note([errorText(e)], true));
+        } else {
+          const usd = parseBudget(arg);
+          if (usd === null) {
+            note([t("The budget must be a number above 0 in USD, for example 1000 or 0.5", "Anggaran harus angka di atas 0 dalam USD, misalnya 1000 atau 0,5")], true);
+          } else {
+            const shown = number(usd, plain);
+            void store.setLimits(minutes, usd)
+              .then(() => note([t(`Budget: ${shown} USD per task in this folder`, `Anggaran: ${shown} USD per tugas di folder ini`)]))
+              .catch((e) => note([errorText(e)], true));
+          }
         }
         break;
       }
       case "mode": {
         const team = store.team;
         if (!team) {
-          note(["Folder ini belum punya Tim"], true);
+          note([t("This folder has no team yet", "Folder ini belum punya Tim")], true);
           break;
         }
         note([
-          `Utama: ${CLI_NAMES[team.main.cli]} · ${authLabel(team.main.auth)} (layar kerja mulai v0.4)`,
+          `${t("Main", "Utama")}: ${CLI_NAMES[team.main.cli]} · ${authLabel(team.main.auth)}`,
           ...team.helpers.map(
-            (h, i) => `@${mentions[i]}: ${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
+            (h, i) => `@${mentionLabel(mentions[i] ?? "")}: ${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
           ),
-          "Mode diubah di halaman Tim; Mandor memeriksa ToS setiap kali Tim disimpan",
+          t(
+            "Change the mode on the Team page; Mandor checks the ToS every time a team is saved",
+            "Mode diubah di halaman Tim; Mandor memeriksa ToS setiap kali Tim disimpan",
+          ),
         ]);
         break;
       }
       case "tasks":
         note(
           live.length
-            ? live.map((t) => `${taskAgentLabel(t)} ${t.phase === "running" ? "berjalan" : "antre"}: ${t.goal.slice(0, 80)}`)
-            : ["Tidak ada tugas berjalan di folder ini"],
+            ? live.map((x) => `${taskAgentLabel(x)} ${x.phase === "running" ? t("running", "berjalan") : t("queued", "antre")}: ${x.goal.slice(0, 80)}`)
+            : [t("No running tasks in this folder", "Tidak ada tugas berjalan di folder ini")],
         );
         break;
       case "cancel":
         store.cancelAllRunning();
-        note([live.length ? `Membatalkan ${live.length} tugas` : "Tidak ada tugas untuk dibatalkan"]);
+        note([
+          live.length
+            ? t(`Cancelling ${counted(live.length, "task", "tasks")}`, `Membatalkan ${live.length} tugas`)
+            : t("There are no tasks to cancel", "Tidak ada tugas untuk dibatalkan"),
+        ]);
         break;
       case "workers":
         store.view = "workers";
         break;
-      case "tim":
+      case "team":
         store.view = "teams";
         break;
       case "config":
@@ -178,24 +397,35 @@
         if (last) {
           store.openDiff(last.task_id);
         } else {
-          note(["Belum ada tugas yang mengubah file di percakapan ini"]);
+          note([t("No task in this conversation has changed files yet", "Belum ada tugas yang mengubah file di percakapan ini")]);
         }
         break;
       }
-      case "cek": {
+      case "check": {
         const accept = store.project?.accept ?? null;
+        const name = commandName("check");
         if (!arg) {
           note([
             accept
-              ? `Perintah cek folder ini: ${accept}. Dijalankan di worktree setelah penulis kode atau penguji selesai.`
-              : "Folder ini belum punya perintah cek. Contoh: /cek npm test",
+              ? t(
+                  `Check command of this folder: ${accept}. It runs in the worktree after the coder or tester finishes.`,
+                  `Perintah cek folder ini: ${accept}. Dijalankan di worktree setelah penulis kode atau penguji selesai.`,
+                )
+              : t(`This folder has no check command yet. Example: /${name} npm test`, `Folder ini belum punya perintah cek. Contoh: /${name} npm test`),
           ]);
-        } else if (arg.toLowerCase() === "hapus") {
-          void store.setWrite(writeMode, null).then(() => note(["Perintah cek dihapus"]));
+        } else if (isRemoveWord(arg)) {
+          void store.setWrite(writeMode, null).then(() => note([t("Check command removed", "Perintah cek dihapus")]));
         } else {
           store
             .setWrite(writeMode, arg)
-            .then(() => note([`Perintah cek: ${arg}. Mandor menjalankannya sendiri di worktree, tanpa API key-mu, maksimal 10 menit.`]))
+            .then(() =>
+              note([
+                t(
+                  `Check command: ${arg}. Mandor runs it itself in the worktree, without your API keys, for at most 10 minutes.`,
+                  `Perintah cek: ${arg}. Mandor menjalankannya sendiri di worktree, tanpa API key-mu, maksimal 10 menit.`,
+                ),
+              ]),
+            )
             .catch((e) => note([errorText(e)], true));
         }
         break;
@@ -205,32 +435,56 @@
         if (!arg) {
           note([
             setup
-              ? `Persiapan folder ini: ${setup}. Dijalankan di salinan repo sebelum penulis kode atau penguji mulai; file yang dibuatnya tidak ikut di diff.`
-              : "Folder ini belum punya perintah persiapan. Contoh: /setup npm ci",
+              ? t(
+                  `Setup of this folder: ${setup}. It runs in the repo copy before the coder or tester starts; files it makes are not part of the diff.`,
+                  `Persiapan folder ini: ${setup}. Dijalankan di salinan repo sebelum penulis kode atau penguji mulai; file yang dibuatnya tidak ikut di diff.`,
+                )
+              : t("This folder has no setup command yet. Example: /setup npm ci", "Folder ini belum punya perintah persiapan. Contoh: /setup npm ci"),
           ]);
-        } else if (arg.toLowerCase() === "hapus") {
-          void store.setSetup(null).then(() => note(["Perintah persiapan dihapus"]));
+        } else if (isRemoveWord(arg)) {
+          void store.setSetup(null).then(() => note([t("Setup command removed", "Perintah persiapan dihapus")]));
         } else {
           store
             .setSetup(arg)
             .then(() =>
               note([
-                `Persiapan: ${arg}. Mandor menjalankannya di salinan repo sebelum agen menulis, tanpa API key-mu, maksimal 10 menit. Kalau gagal, tugasnya berhenti.`,
+                t(
+                  `Setup: ${arg}. Mandor runs it in the repo copy before the agent writes, without your API keys, for at most 10 minutes. If it fails, the task stops.`,
+                  `Persiapan: ${arg}. Mandor menjalankannya di salinan repo sebelum agen menulis, tanpa API key-mu, maksimal 10 menit. Kalau gagal, tugasnya berhenti.`,
+                ),
               ]),
             )
             .catch((e) => note([errorText(e)], true));
         }
         break;
       }
-      case "izin":
+      case "permissions":
         cycleMode();
         break;
       case "usage":
-        note(["Halaman Pemakaian datang di v0.5. Token hari ini per CLI ada di halaman Pekerja."]);
+        store.view = "usage";
         break;
       default:
-        note([`Perintah /${cmd} tidak dikenal. Ketik /help`], true);
+        note([t(`Unknown command /${cmd}. Type /help`, `Perintah /${cmd} tidak dikenal. Ketik /help`)], true);
     }
+  }
+
+  function setDraft(value: string, folder = store.current) {
+    if (folder) store.drafts[folder] = value;
+  }
+
+  function setText(value: string) {
+    setDraft(value);
+    caret = value.length;
+  }
+
+  function setPick(agent: string | null) {
+    pick = agent;
+    if (store.current) store.setPick(store.current, agent);
+  }
+
+  function syncCaret() {
+    caret = box?.selectionStart ?? 0;
   }
 
   /**
@@ -238,42 +492,73 @@
    * Ctrl+Enter adds the message to the agent's running task instead, where the worker
    * can take one (Codex through the app server).
    */
+
   async function submit(steer = false) {
     const line = text.trim();
-    if (!line) return;
+    // The folder may change while the message is on its way: only its own draft is emptied.
+    const folder = store.current;
+    if (!line || !folder) return;
     searching = false;
     if (line.startsWith("/")) {
-      text = "";
+      setText("");
       runCommand(line);
       return;
     }
-    let mention = defaultAgent;
-    let goal = line;
-    const m = /^@(\S+)\s*([\s\S]*)$/.exec(line);
-    if (m) {
-      mention = m[1] ?? null;
-      goal = m[2] ?? "";
-    }
-    if (!mention) {
-      note([`Sebut agennya dulu, misalnya @${mentions[0] ?? "reviewer"} ${line}, atau pilih agen bawaan dengan /pakai`], true);
+    const p = parseLine(line, mentions, byCli, picked);
+    if (p.unknown !== null) {
+      const agents = mentions.map((m) => `@${mentionLabel(m)}`).join(", ");
+      note(
+        [
+          t(
+            `There is no agent @${p.unknown} in this team. Choices: ${agents}. For a folder, write @${p.unknown}/`,
+            `Tidak ada agen @${p.unknown} di Tim ini. Pilihannya: ${agents}. Untuk folder, tulis @${p.unknown}/`,
+          ),
+        ],
+        true,
+      );
       return;
     }
+    const name = target;
+    if (!name) {
+      const example = `@${mentionLabel(mentions[0] ?? "reviewer")} ${line}`;
+      const use = commandName("use");
+      note(
+        [t(`Name the agent first, for example ${example}, or pick an agent with /${use}`, `Sebut agennya dulu, misalnya ${example}, atau pilih agen dengan /${use}`)],
+        true,
+      );
+      return;
+    }
+    if (name === "utama") {
+      note([t("The main agent is in the Terminal tab. Write your message there.", "Agen utama ada di tab Terminal. Tulis pesanmu di sana.")], true);
+      return;
+    }
+    const goal = p.goal;
     if (steer) {
-      const name = mention.toLowerCase();
       // An MCP task's agent is the main CLI's id, not a Tim agent: never a steer target.
-      const running = live.find((t) => t.origin !== "mcp" && t.agent === name && t.phase === "running");
+      const running = live.find((x) => x.origin !== "mcp" && x.agent === name && x.phase === "running");
       if (!running) {
-        note([`@${name} tidak sedang bekerja di folder ini. Tekan Enter untuk mengirimnya sebagai tugas baru.`], true);
+        note(
+          [
+            t(
+              `@${mentionLabel(name)} is not working in this folder. Press Enter to send it as a new task.`,
+              `@${mentionLabel(name)} tidak sedang bekerja di folder ini. Tekan Enter untuk mengirimnya sebagai tugas baru.`,
+            ),
+          ],
+          true,
+        );
         return;
       }
       try {
         if (await store.steer(running.task_id, goal)) {
-          text = "";
+          setDraft("", folder);
           historyPos = -1;
           void scrollDown();
         } else {
           note([
-            `@${name} tidak bisa menerima pesan sisipan. Hanya Codex lewat app-server (Pengaturan > Codex) yang bisa. Tekan Enter untuk memasukkannya ke antrean.`,
+            t(
+              `@${mentionLabel(name)} cannot take an added message. Only Codex through app-server (Settings > Codex) can. Press Enter to put it in the queue.`,
+              `@${mentionLabel(name)} tidak bisa menerima pesan sisipan. Hanya Codex lewat app-server (Pengaturan > Codex) yang bisa. Tekan Enter untuk memasukkannya ke antrean.`,
+            ),
           ], true);
         }
       } catch (e) {
@@ -282,17 +567,10 @@
       return;
     }
     // For roles that write, @folder and @file in the message become the scope.
-    const helper = store.team?.helpers[mentions.indexOf(mention.toLowerCase())];
-    const scope: string[] = [];
-    if (helper && roleWrites(helper.role)) {
-      for (const s of goal.matchAll(/(?:^|\s)@([^\s@]+)/g)) {
-        const p = s[1] ?? "";
-        if (p && !mentions.includes(p.toLowerCase())) scope.push(p);
-      }
-    }
+    const scope = targetWrites ? scopeOf(goal, mentions) : [];
     try {
-      await store.send(mention, goal, scope);
-      text = "";
+      await store.send(name, goal, scope, context);
+      setDraft("", folder);
       historyPos = -1;
       void scrollDown();
     } catch (e) {
@@ -303,7 +581,15 @@
   function accept(i: number) {
     const s = suggestions[i];
     if (!s) return;
-    text = s.insert;
+    if (s.word && word) {
+      if (!s.agent) picked.add(s.insert);
+      const r = applyPick(text, word, s.insert);
+      setDraft(r.text);
+      caret = r.caret;
+      void tick().then(() => box?.setSelectionRange(r.caret, r.caret));
+    } else {
+      setText(s.insert);
+    }
     searching = false;
     suggestIndex = 0;
     box?.focus();
@@ -311,7 +597,7 @@
 
   function onKey(e: KeyboardEvent) {
     const caretAtStart = box ? box.selectionStart === 0 && box.selectionEnd === 0 : false;
-    if (suggestions.length) {
+    if (listOpen) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         suggestIndex = (suggestIndex + 1) % suggestions.length;
@@ -323,8 +609,11 @@
         return;
       }
       const chosen = suggestions[suggestIndex];
-      const already = chosen !== undefined && chosen.insert.trim() === text.trim();
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !already && (searching || !text.includes(" ")))) {
+      // A word that already is the pick: Enter sends.
+      const already = chosen !== undefined && (chosen.word
+        ? word?.text === `@${chosen.insert}` || word?.text === `@${chosen.insert.replace(/\/$/, "")}`
+        : chosen.insert.trim() === text.trim());
+      if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey && !already && (searching || word !== null || !text.includes(" ")))) {
         e.preventDefault();
         accept(suggestIndex);
         return;
@@ -344,6 +633,11 @@
       e.preventDefault();
       if (searching) {
         searching = false;
+        return;
+      }
+      // An open list is closed first and Esc does nothing else.
+      if (listOpen) {
+        dismissed = listKey;
         return;
       }
       if (store.showUndo) {
@@ -372,14 +666,14 @@
       if (!h.length) return;
       e.preventDefault();
       historyPos = Math.min(historyPos + 1, h.length - 1);
-      text = h[h.length - 1 - historyPos] ?? "";
+      setText(h[h.length - 1 - historyPos] ?? "");
       return;
     }
     if (e.key === "ArrowDown" && historyPos >= 0) {
       e.preventDefault();
       historyPos -= 1;
       const h = store.history();
-      text = historyPos >= 0 ? (h[h.length - 1 - historyPos] ?? "") : "";
+      setText(historyPos >= 0 ? (h[h.length - 1 - historyPos] ?? "") : "");
     }
   }
 
@@ -402,10 +696,17 @@
 
   $effect(() => {
     // Reset per folder.
-    void store.current;
+    const cur = store.current;
     untrack(() => {
       notes = [];
-      defaultAgent = null;
+      // The box shows this folder's draft: nothing about the other one's text stays.
+      caret = cur ? (store.drafts[cur]?.length ?? 0) : 0;
+      dismissed = null;
+      searching = false;
+      suggestIndex = 0;
+      files = [];
+      pick = cur ? store.pickOf(cur) : null;
+      mark = cur ? store.markOf(cur) : 0;
       historyPos = -1;
       store.showUndo = false;
       if (!store.scrollTo) void scrollDown();
@@ -433,64 +734,58 @@
 
 {#if !store.current}
   <div class="empty">
-    <h2>Buka folder proyek</h2>
+    <h2>{t("Open a project folder", "Buka folder proyek")}</h2>
     <p class="muted">
-      Tiap folder bisa memakai Tim yang berbeda, dan Tim terakhir untuk folder itu diingat. Mandor
-      tidak menulis apa pun ke repo.
+      {t(
+        "Each folder can use its own team, and the last team of a folder is remembered. Mandor writes nothing into the repo.",
+        "Tiap folder bisa memakai Tim yang berbeda, dan Tim terakhir untuk folder itu diingat. Mandor tidak menulis apa pun ke repo.",
+      )}
     </p>
-    <button class="primary" onclick={onPickFolder}>Pilih folder</button>
+    <button class="primary" onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
   </div>
 {:else}
   <div class="conv">
     <div class="teambar">
       <label>
-        Tim
+        {t("Team", "Tim")}
         <select
           value={store.project?.team_id ?? ""}
           onchange={(e) => store.setTeam(e.currentTarget.value || null)}
         >
-          <option value="">Belum dipilih</option>
-          {#each store.teams.teams as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+          <option value="">{t("Not chosen", "Belum dipilih")}</option>
+          {#each store.teams.teams as team (team.id)}<option value={team.id}>{team.name}</option>{/each}
         </select>
       </label>
       {#if store.team}
         <span class="muted">
-          {#each mentions as m, i (m)}<code>@{m}</code>{i < mentions.length - 1 ? " " : ""}{/each}
-          {#if defaultAgent}· bawaan <code>@{defaultAgent}</code>{/if}
+          {#each mentions as m, i (m)}<code>@{mentionLabel(m)}</code>{i < mentions.length - 1 ? " " : ""}{/each}
+          {#if pick}· {t("picked", "pilihan")} <code>@{mentionLabel(pick)}</code>{/if}
         </span>
       {:else}
-        <button class="small" onclick={() => { store.view = "teams"; store.editTeam = "new:claude-codex"; }}>Susun Tim</button>
+        <button class="small" onclick={() => { store.view = "teams"; store.editTeam = "new:claude-codex"; }}>{t("Set up a team", "Susun Tim")}</button>
       {/if}
-      <div class="seg right" role="tablist" aria-label="Tampilan tengah">
-        <button role="tab" aria-selected={store.centerTab === "chat"} class={["small", { on: store.centerTab === "chat" }]} onclick={() => (store.centerTab = "chat")}>Percakapan</button>
+      <div class="seg right" role="tablist" aria-label={t("Middle view", "Tampilan tengah")}>
+        <button role="tab" aria-selected={store.centerTab === "chat"} class={["small", { on: store.centerTab === "chat" }]} onclick={() => (store.centerTab = "chat")}>{t("Conversation", "Percakapan")}</button>
         <button
           role="tab"
           aria-selected={store.centerTab === "terminal"}
           class={["small", { on: store.centerTab === "terminal" }]}
-          title="Agen utama di terminal, kamu yang mengetik (Ctrl+`)"
+          title={t("The main agent in a terminal, you do the typing (Ctrl+`)", "Agen utama di terminal, kamu yang mengetik (Ctrl+`)")}
           disabled={!store.team}
           onclick={() => (store.centerTab = "terminal")}
         >
-          Terminal{#if termRunning(store.current)}<span class="dot" aria-label="berjalan"></span>{/if}
+          Terminal{#if termRunning(store.current)}<span class="dot" aria-label={t("running", "berjalan")}></span>{/if}
         </button>
       </div>
-      <button class="small mode" title="Mode tulis (Shift+Tab)" onclick={cycleMode}>
+      <button class="small mode" title={t("Write mode (Shift+Tab)", "Mode tulis (Shift+Tab)")} onclick={cycleMode}>
         {writeModeLabel(writeMode)}
       </button>
-      <button class="small" title="Lupakan folder ini dari daftar" onclick={() => store.current && store.forgetProject(store.current)}>Lupakan folder</button>
+      <button class="small" title={t("Remove this folder from the list", "Lupakan folder ini dari daftar")} onclick={() => store.current && store.forgetProject(store.current)}>{t("Forget folder", "Lupakan folder")}</button>
     </div>
 
     {#if store.centerTab === "terminal" && store.team && store.current}
       {#key store.current}
-        <div class="termarea">
-          {#await import("./TerminalView.svelte")}
-            <div class="muted loading">Memuat terminal…</div>
-          {:then m}
-            <m.default project={store.current} />
-          {:catch e}
-            <div class="note bad">Terminal tidak bisa dimuat: {errorText(e)}</div>
-          {/await}
-        </div>
+        <div class="termarea"><TerminalTiles project={store.current} /></div>
       {/key}
     {:else}
     <div class="transcript" bind:this={scroller}>
@@ -499,12 +794,15 @@
       {#if !store.entries.length && !notes.length}
         <div class="hint muted">
           {#if store.team}
-            Tulis <code>@{mentions[0]}</code> lalu tugasnya, misalnya
-            <code>@{mentions[0]} review perubahan terakhir di folder ini</code>. Ketik <code>/help</code> untuk perintah.
-            Penulis kode dan penguji bekerja di salinan repo, lalu perubahannya tampil sebagai diff yang bisa kamu
-            terapkan, buang atau undo.
+            {t("Write", "Tulis")} <code>@{firstName}</code> {t("and then the task, for example", "lalu tugasnya, misalnya")}
+            <code>@{firstName} {t("review the last changes in this folder", "review perubahan terakhir di folder ini")}</code>.
+            {t("Type", "Ketik")} <code>/help</code> {t("for the commands.", "untuk perintah.")}
+            {t(
+              "The coder and the tester work in a copy of the repo, and their changes show as a diff you can apply, discard or undo.",
+              "Penulis kode dan penguji bekerja di salinan repo, lalu perubahannya tampil sebagai diff yang bisa kamu terapkan, buang atau undo.",
+            )}
           {:else}
-            Pilih Tim untuk folder ini di atas, atau susun yang baru.
+            {t("Choose a team for this folder above, or set up a new one.", "Pilih Tim untuk folder ini di atas, atau susun yang baru.")}
           {/if}
         </div>
       {/if}
@@ -523,10 +821,10 @@
 
     <div class="inputwrap">
       <div class="column composer">
-      {#if suggestions.length}
+      {#if listOpen}
         <div class="suggest">
-          {#if searching}<div class="muted small">Cari riwayat (Esc menutup)</div>{/if}
-          {#each suggestions as s, i (s.label)}
+          {#if searching}<div class="muted small">{t("Search history (Esc closes)", "Cari riwayat (Esc menutup)")}</div>{/if}
+          {#each suggestions as s, i (i + s.label)}
             <button class={["sug", { on: i === suggestIndex }]} onmousedown={(e) => { e.preventDefault(); accept(i); }}>
               <span class="mono">{s.label}</span>
               {#if s.help}<span class="muted">{s.help}</span>{/if}
@@ -538,13 +836,34 @@
         <span class="prompt">›</span>
         <textarea
           bind:this={box}
-          bind:value={text}
+          bind:value={() => text, (v) => setDraft(v)}
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
-          placeholder={store.team ? `@${defaultAgent ?? mentions[0] ?? "peran"} tugasnya…  (/ untuk perintah)` : "Pilih Tim dulu"}
+          placeholder={store.team
+            ? `@${mentionLabel(receiverName ?? mentions[0] ?? t("role", "peran"))} ${t("your task…  (/ for commands)", "tugasnya…  (/ untuk perintah)")}`
+            : t("Choose a team first", "Pilih Tim dulu")}
           disabled={!store.team}
           onkeydown={onKey}
+          oninput={syncCaret}
+          onclick={syncCaret}
+          onkeyup={syncCaret}
         ></textarea>
       </div>
+      {#if store.team}
+        <div class="recv muted small">
+          {#if badWord !== null}
+            <code>@{badWord}</code> {t("is not an agent of this team. For a folder, write", "bukan agen Tim ini. Untuk folder, tulis")} <code>@{badWord}/</code>
+          {:else if target === "utama"}
+            {t("The main agent is in the Terminal tab", "Agen utama ada di tab Terminal")}
+          {:else if target}
+            {t("To", "Ke")} <code>@{mentionLabel(target)}</code> ({targetWrites ? t("writes files", "menulis file") : t("reads only", "hanya membaca")}){#if context.length}{" "}· {t(
+                `takes ${counted(Math.min(5, context.length), "earlier task", "earlier tasks")} along, /${commandName("new")} for a new topic`,
+                `membawa ${Math.min(5, context.length)} tugas sebelumnya, /${commandName("new")} untuk topik baru`,
+              )}{/if}{#if !targetWrites && live.some((x) => x.phase === "running")}{" "}· {t("tasks still running are not included", "yang masih berjalan tidak ikut")}{/if}
+          {:else}
+            {t("Write", "Tulis")} <code>@{mentionLabel(mentions[0] ?? t("role", "peran"))}</code> {t("first, or pick an agent with", "di depan, atau pilih agen dengan")} /{commandName("use")}
+          {/if}
+        </div>
+      {/if}
       </div>
     </div>
     {/if}
@@ -557,15 +876,16 @@
   .column { max-width: var(--content-w); margin: 0 auto; width: 100%; }
   .composer { position: relative; }
   .mode { color: var(--accent); }
+  .teambar button { white-space: nowrap; }
   .seg { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
   .seg button { border: none; background: transparent; }
   .seg button.on { background: var(--panel-2); color: var(--text); }
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--ok); vertical-align: middle; }
   .termarea { grid-row: 2 / -1; min-height: 0; }
-  .loading { padding: 16px; }
   .teambar {
     display: flex;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
     align-items: center;
     padding: 8px 16px;
     border-bottom: 1px solid var(--line);
@@ -611,5 +931,6 @@
   }
   .sug { display: flex; gap: 12px; width: 100%; text-align: left; background: transparent; border-color: transparent; }
   .sug.on { background: var(--panel); border-color: var(--line); }
+  .recv { padding: 4px 4px 0; }
   .small { font-size: 12px; padding: 2px 6px; }
 </style>

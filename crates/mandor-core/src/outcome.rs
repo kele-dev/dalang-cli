@@ -1,7 +1,7 @@
 //! Turning a finished run (decoded events, exit status, stop reason) into a status.
 
 use crate::error::{ErrorKind, MandorError};
-use crate::event::{AgentEvent, Usage};
+use crate::event::{AgentEvent, ModelUsage, Usage};
 use crate::prompt::{
     BlockStatus, SUMMARY_FALLBACK_WORDS, parse_result_block, strip_result_block, truncate_words,
 };
@@ -16,8 +16,11 @@ pub struct Decoded {
     pub final_is_error: bool,
     pub errors: Vec<String>,
     pub usage: Usage,
+    pub usage_by_model: Vec<ModelUsage>,
     pub files: Vec<String>,
     pub events: u64,
+    /// The CLI said it reached the budget it was given.
+    pub budget_reached: bool,
 }
 
 impl Decoded {
@@ -40,16 +43,21 @@ impl Decoded {
             AgentEvent::Usage { usage, cumulative } => {
                 if *cumulative {
                     self.usage = usage.clone();
+                    // A new total replaces the split of the old one; the decoder sends
+                    // `ModelUsage` after `Usage`.
+                    self.usage_by_model.clear();
                 } else {
                     self.usage.add(usage);
                 }
             }
+            AgentEvent::ModelUsage { models } => self.usage_by_model.clone_from(models),
             AgentEvent::Final { text, is_error } => {
                 // A later result (for example after background work) replaces an earlier one.
                 self.final_text = Some(text.clone());
                 self.final_is_error = *is_error;
             }
             AgentEvent::Error { message } => self.errors.push(message.clone()),
+            AgentEvent::BudgetReached => self.budget_reached = true,
             AgentEvent::Message { .. }
             | AgentEvent::Reasoning { .. }
             | AgentEvent::ToolCall { .. }
@@ -57,6 +65,8 @@ impl Decoded {
             | AgentEvent::ApprovalRequest { .. }
             | AgentEvent::ApprovalResolved { .. }
             | AgentEvent::Steered { .. }
+            // Mandor's own note between two runs; nothing the worker did.
+            | AgentEvent::NextRun { .. }
             | AgentEvent::Other { .. } => {}
         }
     }
@@ -69,6 +79,8 @@ pub enum StopReason {
     TimeoutTotal,
     TimeoutIdle,
     Cancelled,
+    /// Mandor stopped the worker because its cost went over what was left of the budget.
+    Budget,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,6 +113,12 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
     }
 
     let last_error = d.errors.last().cloned();
+    let over_budget = || {
+        MandorError::new(
+            ErrorKind::BudgetExceeded,
+            "the task reached its budget and was stopped",
+        )
+    };
     let error = match stop {
         StopReason::TimeoutTotal => Some(MandorError::new(
             ErrorKind::TimeoutTotal,
@@ -114,6 +132,11 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
             ErrorKind::Cancelled,
             "cancelled; the worker and its child processes were stopped",
         )),
+        // An answer that arrived while Mandor was stopping the worker counts: a finished run
+        // is never failed for its cost.
+        StopReason::Budget if d.final_text.is_none() => Some(over_budget()),
+        // Before the exit code: a CLI that stops at its own budget may exit with an error.
+        StopReason::Exited if d.budget_reached => Some(over_budget()),
         StopReason::Exited if exit.code != Some(0) => {
             let how = match (exit.code, exit.signal) {
                 (Some(c), _) => format!("exited with code {c}"),
@@ -126,7 +149,8 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
                 format!("the worker {how}{detail}"),
             ))
         }
-        StopReason::Exited => match (&d.final_text, d.final_is_error) {
+        // The exit code of a worker that Mandor stopped says nothing about its answer.
+        StopReason::Exited | StopReason::Budget => match (&d.final_text, d.final_is_error) {
             (None, _) => Some(match last_error {
                 Some(e) => MandorError::new(ErrorKind::WorkerError, e),
                 None => MandorError::new(
@@ -247,6 +271,41 @@ mod tests {
     }
 
     #[test]
+    fn a_budget_stop_and_a_budget_the_cli_reached_are_budget_exceeded() {
+        let exit_1 = ExitInfo {
+            code: Some(1),
+            signal: None,
+        };
+        let kind = |d: &Decoded, exit, stop| classify(d, exit, stop).error.map(|e| e.kind);
+        let exceeded = Some(ErrorKind::BudgetExceeded);
+
+        let stopped = Decoded::default();
+        assert_eq!(kind(&stopped, exit_1, StopReason::Budget), exceeded);
+
+        let mut reached = with_final("Claude Code ended with error_max_budget_usd");
+        reached.final_is_error = true;
+        reached.apply(&AgentEvent::BudgetReached);
+        for exit in [ok_exit(), exit_1] {
+            assert_eq!(kind(&reached, exit, StopReason::Exited), exceeded);
+        }
+        // Mandor's own stops still come first.
+        assert_eq!(
+            kind(&reached, exit_1, StopReason::TimeoutTotal),
+            Some(ErrorKind::TimeoutTotal)
+        );
+    }
+
+    #[test]
+    fn a_budget_stop_after_the_answer_changes_nothing() {
+        let killed = ExitInfo {
+            code: Some(1),
+            signal: None,
+        };
+        let c = classify(&with_final(DONE), killed, StopReason::Budget);
+        assert_eq!(c.error, None);
+    }
+
+    #[test]
     fn is_error_final_is_worker_error() {
         let mut d = Decoded::default();
         d.apply(&AgentEvent::Final {
@@ -286,5 +345,58 @@ mod tests {
             cumulative: true,
         });
         assert_eq!(d.usage.input_tokens, Some(3));
+    }
+
+    #[test]
+    fn model_usage_event_replaces_earlier_ones() {
+        let entry = |model: &str| ModelUsage {
+            model: model.into(),
+            usage: Usage::default(),
+        };
+        let mut d = Decoded::default();
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry("a")],
+        });
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry("b"), entry("c")],
+        });
+        assert_eq!(d.usage_by_model, vec![entry("b"), entry("c")]);
+    }
+
+    #[test]
+    fn cumulative_usage_clears_the_model_split() {
+        let entry = ModelUsage {
+            model: "a".into(),
+            usage: Usage::default(),
+        };
+        let total = |n| Usage {
+            input_tokens: Some(n),
+            ..Default::default()
+        };
+        let mut d = Decoded::default();
+        d.apply(&AgentEvent::Usage {
+            usage: total(5),
+            cumulative: true,
+        });
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry.clone()],
+        });
+        d.apply(&AgentEvent::Usage {
+            usage: total(6),
+            cumulative: true,
+        });
+        assert!(d.usage_by_model.is_empty());
+
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry.clone()],
+        });
+        d.apply(&AgentEvent::Usage {
+            usage: total(6),
+            cumulative: true,
+        });
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry.clone()],
+        });
+        assert_eq!(d.usage_by_model, vec![entry]);
     }
 }

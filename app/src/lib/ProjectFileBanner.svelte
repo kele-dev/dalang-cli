@@ -1,7 +1,9 @@
 <script lang="ts">
   // The question about a folder's mandor.json. Its commands come from the repository,
-  // so nothing in it is used until the user presses Pakai.
+  // so nothing in it is used until the user presses Use.
   import { errorText, writeModeLabel } from "./api";
+  import { commandName } from "./recipient";
+  import { t } from "./i18n";
   import { store } from "./store.svelte";
 
   let busy = $state<"use" | "ignore" | null>(null);
@@ -25,17 +27,17 @@
 {#if file}
   <div class="banner" role="region" aria-label="mandor.json">
     {#if file.error}
-      <p><code>mandor.json</code> di folder ini tidak bisa dipakai: {file.error}.</p>
+      <p><code>mandor.json</code> {t("in this folder cannot be used", "di folder ini tidak bisa dipakai")}: {file.error}.</p>
     {:else}
-      <p>Folder ini punya <code>mandor.json</code> dengan saran untuk tugas yang menulis:</p>
+      <p>{t("This folder has a", "Folder ini punya")} <code>mandor.json</code> {t("with suggestions for tasks that write:", "dengan saran untuk tugas yang menulis:")}</p>
       <dl>
         {#if file.setup}
-          <dt>Persiapan</dt>
-          <dd><code>{file.setup}</code> <span class="muted">jalan di salinan repo sebelum agen mulai</span></dd>
+          <dt>{t("Setup", "Persiapan")}</dt>
+          <dd><code>{file.setup}</code> <span class="muted">{t("runs in the repo copy before the agent starts", "jalan di salinan repo sebelum agen mulai")}</span></dd>
         {/if}
         {#if file.check}
-          <dt>Cek</dt>
-          <dd><code>{file.check}</code> <span class="muted">jalan setelah agen selesai</span></dd>
+          <dt>{t("Check", "Cek")}</dt>
+          <dd><code>{file.check}</code> <span class="muted">{t("runs after the agent finishes", "jalan setelah agen selesai")}</span></dd>
         {/if}
         {#if file.mode}
           <dt>Mode</dt>
@@ -43,19 +45,22 @@
         {/if}
       </dl>
       <p class="muted small">
-        Perintahnya berasal dari repo, jadi Mandor baru memakainya kalau kamu setuju. Bisa diubah lagi dengan
-        <code>/setup</code>, <code>/cek</code> dan Shift+Tab.
+        {t(
+          "The commands come from the repo, so Mandor uses them only if you agree. You can change them later with",
+          "Perintahnya berasal dari repo, jadi Mandor baru memakainya kalau kamu setuju. Bisa diubah lagi dengan",
+        )}
+        <code>/setup</code>, <code>/{commandName("check")}</code> {t("and", "dan")} Shift+Tab.
       </p>
     {/if}
     {#if failed}<p class="bad small">{failed}</p>{/if}
     <div class="actions">
       {#if !file.error}
         <button class="small primary" disabled={busy !== null} onclick={() => answer(true)}>
-          {busy === "use" ? "Memakai…" : "Pakai"}
+          {busy === "use" ? t("Applying…", "Memakai…") : t("Use", "Pakai")}
         </button>
       {/if}
       <button class="small" disabled={busy !== null} onclick={() => answer(false)}>
-        {busy === "ignore" ? "Menyimpan…" : "Abaikan"}
+        {busy === "ignore" ? t("Saving…", "Menyimpan…") : t("Ignore", "Abaikan")}
       </button>
     </div>
   </div>

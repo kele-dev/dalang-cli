@@ -9,6 +9,8 @@
   --ok: #4fbf7f;
   --bad: #e5675e;
   --warn: #e0a84a;
+  /* Every bar of a chart. */
+  --data: #338ced;
   --mono: ui-monospace, "Cascadia Code", "Cascadia Mono", Consolas, monospace;
   --sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   /* Sizes */

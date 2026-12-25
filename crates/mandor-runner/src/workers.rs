@@ -7,8 +7,9 @@
 use std::path::Path;
 
 use mandor_adapters::{adapter_for, experimental_enabled};
+use mandor_core::catalog::{CatalogWorker, ValueSource};
 use mandor_core::policy::{self, POLICY_CHECKED_ON, PolicyCtx};
-use mandor_core::{AuthMode, CliId, Ymd};
+use mandor_core::{AuthMode, CliId, TaskKind};
 use serde::Serialize;
 
 use crate::Runner;
@@ -23,6 +24,28 @@ pub struct WorkersReport {
     pub in_ci: bool,
     pub inside_worker: bool,
     pub workers: Vec<WorkerInfo>,
+    pub catalog: CatalogInfo,
+}
+
+/// The catalog `auto` chooses from.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogInfo {
+    pub source: ValueSource,
+    /// Where `config.toml` is, whether it exists or not.
+    pub path: Option<String>,
+    /// Why the file cannot be used. The list is empty then.
+    pub error: Option<String>,
+    pub workers: Vec<CatalogEntry>,
+}
+
+/// One worker of the catalog and whether it can run now.
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogEntry {
+    #[serde(flatten)]
+    pub worker: CatalogWorker,
+    pub ready: bool,
+    /// Why it is not ready.
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,11 +86,7 @@ impl Runner {
     pub fn workers_report(&self) -> WorkersReport {
         let host = self.host();
         let now = crate::now_unix();
-        let today = Ymd::from_days_since_epoch(now.div_euclid(86_400));
-        let ctx = PolicyCtx {
-            today,
-            in_ci: self.in_ci(),
-        };
+        let ctx = self.policy_ctx(now);
         let cwd = std::env::current_dir().unwrap_or_default();
         let active = self.active_counts();
         let tokens = self.tokens_today();
@@ -121,6 +140,37 @@ impl Runner {
             in_ci: ctx.in_ci,
             inside_worker: self.inside_worker(),
             workers,
+            catalog: self.catalog_info(),
+        }
+    }
+
+    fn catalog_info(&self) -> CatalogInfo {
+        let path = self.config_path().map(|p| p.display().to_string());
+        match self.catalog() {
+            Err(e) => CatalogInfo {
+                source: ValueSource::ConfigFile,
+                path,
+                error: Some(e.message),
+                workers: vec![],
+            },
+            Ok(catalog) => CatalogInfo {
+                source: catalog.workers_source,
+                path,
+                error: None,
+                workers: catalog
+                    .workers
+                    .into_iter()
+                    .map(|worker| {
+                        let kind = worker.good_at.first().copied().unwrap_or(TaskKind::Explore);
+                        let reason = self.blocked(&worker, kind, false);
+                        CatalogEntry {
+                            ready: reason.is_none(),
+                            reason,
+                            worker,
+                        }
+                    })
+                    .collect(),
+            },
         }
     }
 

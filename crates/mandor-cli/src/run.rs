@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use mandor_adapters::HostEnv;
-use mandor_core::{ErrorKind, MandorError, Timeouts, WorkerResult};
+use mandor_core::{AgentEvent, AuthMode, ErrorKind, MandorError, TaskKind, Timeouts, WorkerResult};
 use mandor_runner::{Runner, TaskRequest};
 use mandor_store::Origin;
 
@@ -17,6 +17,15 @@ pub(crate) async fn cmd_run(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    let auto = args.cli.cli().is_none();
+    if auto && (args.model.is_some() || args.auth.is_some()) {
+        let e = MandorError::new(
+            ErrorKind::Usage,
+            "--model and --auth need --cli; with auto they come from the catalog",
+        );
+        let _ = writeln!(stderr, "mandor: error [{}]: {}", e.kind.as_str(), e.message);
+        return e.exit_code();
+    }
     let goal = match read_goal(args.goal.as_deref(), stdin) {
         Ok(g) => g,
         Err(e) => {
@@ -29,17 +38,47 @@ pub(crate) async fn cmd_run(
         let _ = writeln!(stderr, "mandor: warning: {w}");
     }
 
+    let kind: TaskKind = args.kind.into();
+    let (cli, model, auth, route) = match args.cli.cli() {
+        Some(cli) => {
+            let auth: AuthMode = args.auth.unwrap_or(crate::AuthArg::ApiKey).into();
+            (cli, args.model.clone(), auth, None)
+        }
+        None => match runner.route(kind, args.experimental) {
+            Ok(routed) => {
+                let model = routed.model.clone();
+                let _ = writeln!(
+                    stderr,
+                    "mandor: auto chose {} ({}, {}, {}): {}",
+                    routed.route.worker,
+                    routed.cli,
+                    model.as_deref().unwrap_or("default model"),
+                    routed.auth,
+                    routed.route.reason
+                );
+                (routed.cli, model, routed.auth, Some(routed.route))
+            }
+            Err(e) => {
+                let _ = writeln!(stderr, "mandor: error [{}]: {}", e.kind.as_str(), e.message);
+                return e.exit_code();
+            }
+        },
+    };
     let task = runner.prepare(TaskRequest {
         goal,
-        kind: args.kind.into(),
-        cli: args.cli.into(),
-        model: args.model.clone(),
-        auth: args.auth.into(),
+        kind,
+        cli,
+        model,
+        auth,
         cwd: args.cwd.clone(),
-        timeouts: Timeouts {
-            total_ms: secs_to_ms(args.timeout),
-            idle_ms: secs_to_ms(args.idle_timeout),
-            grace_ms: secs_to_ms(args.grace),
+        timeouts: {
+            // A value the user gives always wins; otherwise the limits follow the kind.
+            let by_kind = Timeouts::for_kind(kind);
+            Timeouts {
+                total_ms: args.timeout.map_or(by_kind.total_ms, secs_to_ms),
+                idle_ms: args.idle_timeout.map_or(by_kind.idle_ms, secs_to_ms),
+                grace_ms: secs_to_ms(args.grace),
+            }
         },
         origin: Origin::Run,
         allow_experimental: args.experimental,
@@ -47,6 +86,9 @@ pub(crate) async fn cmd_run(
         accept: args.accept.clone(),
         apply: args.apply.into(),
         setup: args.setup.clone(),
+        route,
+        budget_usd: args.budget,
+        context: vec![],
     });
 
     let cancel = async {
@@ -54,7 +96,38 @@ pub(crate) async fn cmd_run(
             std::future::pending::<()>().await;
         }
     };
-    let finished = runner.execute(task, cancel).await;
+    // The closure must be Send and stderr is not, so the lines go through a channel and
+    // are printed while the task runs.
+    let (lines_tx, mut lines_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let on_event = move |event: &AgentEvent| {
+        if let AgentEvent::NextRun {
+            number,
+            worker,
+            cli,
+            model,
+            auth,
+            reason,
+        } = event
+        {
+            let _ = lines_tx.send(format!(
+                "mandor: run {number}: {worker} ({cli}, {}, {auth}): {reason}",
+                model.as_deref().unwrap_or("default model")
+            ));
+        }
+    };
+    let running = runner.execute_observed(task, cancel, on_event);
+    tokio::pin!(running);
+    let finished = loop {
+        tokio::select! {
+            finished = &mut running => break finished,
+            Some(line) = lines_rx.recv() => {
+                let _ = writeln!(stderr, "{line}");
+            }
+        }
+    };
+    while let Ok(line) = lines_rx.try_recv() {
+        let _ = writeln!(stderr, "{line}");
+    }
     report(
         &finished.result,
         finished.run_dir.as_deref(),
@@ -124,6 +197,13 @@ pub(crate) fn report(
         ),
     };
     let _ = writeln!(stderr, "{line}");
+    if !r.attempts.is_empty() {
+        let cost = match r.total_cost_usd {
+            Some(c) => format!("${c:.4} in all"),
+            None => "cost unknown".to_string(),
+        };
+        let _ = writeln!(stderr, "runs: {}, {cost}", r.attempts.len());
+    }
 }
 
 fn secs_to_ms(secs: f64) -> u64 {

@@ -13,7 +13,7 @@ mod provider;
 
 use std::path::Path;
 
-use mandor_core::{AgentEvent, ApprovalAnswer, CliId, MandorError, TaskSpec};
+use mandor_core::{AgentEvent, ApprovalAnswer, CliId, MandorError, TaskSpec, plain_chars};
 
 pub use env::HostEnv;
 
@@ -184,6 +184,96 @@ pub(crate) fn str_field(v: &serde_json::Value, key: &str) -> Option<String> {
 
 pub(crate) fn u64_field(v: &serde_json::Value, key: &str) -> Option<u64> {
     v.get(key).and_then(serde_json::Value::as_u64)
+}
+
+/// The changed lines of one edit, for an event: at most 20 lines and 2,000 characters,
+/// without escape sequences and control characters.
+#[derive(Debug, Default)]
+pub(crate) struct DiffLines {
+    text: String,
+    lines: usize,
+    chars: usize,
+}
+
+impl DiffLines {
+    const MAX_LINES: usize = 20;
+    const MAX_CHARS: usize = 2_000;
+
+    fn put(&mut self, c: char, max_chars: usize) {
+        if self.chars < max_chars {
+            self.text.push(c);
+            self.chars += 1;
+        }
+    }
+
+    /// Adds every line of `text` with `mark` before it, until the diff is full. Without a
+    /// mark the lines are kept as they are, which suits a unified diff.
+    pub(crate) fn add(&mut self, mark: Option<char>, text: &str) {
+        let lines = text.split_terminator('\n');
+        self.add_within(mark, lines, Self::MAX_LINES, Self::MAX_CHARS);
+    }
+
+    /// Adds what an edit changed: the lines of `old` and `new` without those both share at
+    /// the start and at the end. The removed lines come first, but take at most half of the
+    /// room that is left unless the added ones need less: an edit must show its new lines.
+    pub(crate) fn replace(&mut self, old: &str, new: &str) {
+        let same = |(a, b): &(&str, &str)| a == b;
+        let (olds, news) = (old.lines().count(), new.lines().count());
+        let start = old.lines().zip(new.lines()).take_while(same).count();
+        let end = (old.lines().rev().zip(new.lines().rev()))
+            .take(olds.min(news) - start)
+            .take_while(same)
+            .count();
+        let removed = old.lines().skip(start).take(olds - start - end);
+        let added = new.lines().skip(start).take(news - start - end);
+
+        // What the added lines would take of the room that is left, to know what they spare.
+        let free_lines = Self::MAX_LINES.saturating_sub(self.lines);
+        let free_chars = Self::MAX_CHARS.saturating_sub(self.chars);
+        let mut need = Self::default();
+        need.add_within(Some('+'), added.clone(), free_lines, free_chars);
+        // One more for the line break between the two sides.
+        let need_chars = need.chars + usize::from(need.lines > 0);
+        self.add_within(
+            Some('-'),
+            removed,
+            self.lines + (free_lines / 2).max(free_lines - need.lines),
+            self.chars + (free_chars / 2).max(free_chars.saturating_sub(need_chars)),
+        );
+        self.add_within(Some('+'), added, Self::MAX_LINES, Self::MAX_CHARS);
+    }
+
+    fn add_within<'a>(
+        &mut self,
+        mark: Option<char>,
+        lines: impl Iterator<Item = &'a str>,
+        max_lines: usize,
+        max_chars: usize,
+    ) {
+        for line in lines {
+            // A further line needs room for more than the break before it.
+            let broken = usize::from(self.lines > 0);
+            if self.lines >= max_lines || self.chars + broken >= max_chars {
+                return;
+            }
+            if self.lines > 0 {
+                self.put('\n', max_chars);
+            }
+            self.lines += 1;
+            if let Some(mark) = mark {
+                self.put(mark, max_chars);
+            }
+            plain_chars(line, |c| {
+                if c != '\r' {
+                    self.put(c, max_chars);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn finish(self) -> Option<String> {
+        (!self.text.is_empty()).then_some(self.text)
+    }
 }
 
 /// Shortens a detail string (a shell command, a query) for an event.

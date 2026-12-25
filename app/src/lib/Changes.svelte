@@ -1,9 +1,10 @@
 <script lang="ts">
-  // The "file berubah" card under a task that wrote: how many files and lines changed, a
-  // compact folder tree, the accept check, and Terapkan, Buang and Undo. The diff itself
+  // The "changed files" card under a task that wrote: how many files and lines changed, a
+  // compact folder tree, the accept check, and Apply, Discard and Undo. The diff itself
   // opens in the right panel.
   import type { FileDiff, HoldReason, WriteOutcome } from "./api";
   import ChangeActions from "./ChangeActions.svelte";
+  import { counted, number, t } from "./i18n";
   import { store } from "./store.svelte";
   import { diffStat, fileTree } from "./tasks";
   import Badge from "./ui/Badge.svelte";
@@ -11,31 +12,50 @@
 
   let { taskId, write }: { taskId: string; write: WriteOutcome } = $props();
 
-  /** Rows of the tree shown before "lainnya". */
+  /** Rows of the tree shown before the "more lines" button. */
   const TREE_ROWS = 8;
   let showAll = $state(false);
 
-  const STATE: Record<string, { label: string; tone: "ok" | "warn" | "bad" | "muted" }> = {
-    no_changes: { label: "tidak ada file yang diubah", tone: "muted" },
-    pending: { label: "menunggu kamu", tone: "warn" },
-    applied: { label: "sudah diterapkan", tone: "ok" },
-    conflict: { label: "belum bisa diterapkan", tone: "bad" },
-    discarded: { label: "dibuang", tone: "muted" },
-    undone: { label: "dibatalkan dengan undo", tone: "muted" },
-  };
+  type Tone = "ok" | "warn" | "bad" | "muted";
 
-  const HELD: Record<HoldReason, string> = {
-    manual_mode: "Mode tulis dengan persetujuan: perubahan menunggu kamu.",
-    test_task: "Perubahan dari penguji tidak diterapkan otomatis. Terapkan sendiri kalau perlu.",
-    worker_failed: "Pekerja tidak selesai dengan baik, jadi perubahannya ditahan.",
-    accept_failed: "Cek gagal, jadi perubahannya ditahan.",
-    out_of_scope: "Ada file yang diubah di luar scope, jadi perubahannya ditahan.",
-  };
+  function stateBadge(state: string): { label: string; tone: Tone } {
+    switch (state) {
+      case "no_changes":
+        return { label: t("no files changed", "tidak ada file yang diubah"), tone: "muted" };
+      case "pending":
+        return { label: t("waiting for you", "menunggu kamu"), tone: "warn" };
+      case "applied":
+        return { label: t("applied", "sudah diterapkan"), tone: "ok" };
+      case "conflict":
+        return { label: t("cannot be applied yet", "belum bisa diterapkan"), tone: "bad" };
+      case "discarded":
+        return { label: t("discarded", "dibuang"), tone: "muted" };
+      case "undone":
+        return { label: t("taken back with undo", "dibatalkan dengan undo"), tone: "muted" };
+      default:
+        return { label: state, tone: "muted" };
+    }
+  }
+
+  function heldText(reason: HoldReason): string {
+    switch (reason) {
+      case "manual_mode":
+        return t("Write with approval mode: the changes wait for you.", "Mode tulis dengan persetujuan: perubahan menunggu kamu.");
+      case "test_task":
+        return t("Changes from the tester are not applied automatically. Apply them yourself if needed.", "Perubahan dari penguji tidak diterapkan otomatis. Terapkan sendiri kalau perlu.");
+      case "worker_failed":
+        return t("The worker did not finish well, so the changes are held.", "Pekerja tidak selesai dengan baik, jadi perubahannya ditahan.");
+      case "accept_failed":
+        return t("The check failed, so the changes are held.", "Cek gagal, jadi perubahannya ditahan.");
+      case "out_of_scope":
+        return t("Some files were changed outside the scope, so the changes are held.", "Ada file yang diubah di luar scope, jadi perubahannya ditahan.");
+    }
+  }
 
   const stat = $derived(diffStat(write.files));
   const tree = $derived(fileTree(write.files));
   const rows = $derived(showAll ? tree : tree.slice(0, TREE_ROWS));
-  const badge = $derived(STATE[write.state] ?? { label: write.state, tone: "muted" as const });
+  const badge = $derived(stateBadge(write.state));
   const focused = $derived(store.panelOpen && store.panelTab === "diff" && store.focusTask === taskId);
 
   function changeMark(c: FileDiff["change"]) {
@@ -47,12 +67,12 @@
   <button class="file" style:padding-left="{depth * 14 + 4}px" onclick={() => store.openDiff(taskId, f.path)} title={f.path}>
     <span class={["mark", f.change]}>{changeMark(f.change)}</span>
     <span class="name">{name}</span>
-    {#if !f.in_scope}<span class="bad">di luar scope</span>{/if}
+    {#if !f.in_scope}<span class="bad">{t("outside the scope", "di luar scope")}</span>{/if}
     <span class="spacer"></span>
     {#if f.additions != null}
       <span class="add">+{f.additions}</span><span class="del">−{f.deletions}</span>
     {:else}
-      <span class="muted">biner</span>
+      <span class="muted">{t("binary", "biner")}</span>
     {/if}
   </button>
 {/snippet}
@@ -60,25 +80,29 @@
 {#if write.files.length || write.accept || write.setup}
   <div class={["card", { focused }]}>
     <div class="row">
-      <strong>{stat.files ? `${stat.files} file berubah` : "Tidak ada file berubah"}</strong>
+      <strong>{stat.files
+          ? t(`${counted(stat.files, "file", "files")} changed`, `${stat.files} file berubah`)
+          : t("No files changed", "Tidak ada file berubah")}</strong>
       {#if stat.files}
         <span class="mono stat"><span class="add">+{stat.additions}</span><span class="del">−{stat.deletions}</span></span>
       {/if}
       <Badge tone={badge.tone}>{badge.label}</Badge>
       <span class="spacer"></span>
       {#if stat.files}
-        <button class="small ghost open" onclick={() => store.openDiff(taskId)} title="Buka diff di panel kanan">
-          <Icon name="diff" size={14} /> Buka diff
+        <button class="small ghost open" onclick={() => store.openDiff(taskId)} title={t("Open the diff in the right panel", "Buka diff di panel kanan")}>
+          <Icon name="diff" size={14} /> {t("Open diff", "Buka diff")}
         </button>
       {/if}
       <ChangeActions {taskId} {write} />
     </div>
 
-    {#if write.held && write.state === "pending"}<div class="muted line">{HELD[write.held]}</div>{/if}
+    {#if write.held && write.state === "pending"}<div class="muted line">{heldText(write.held)}</div>{/if}
     {#if write.state === "conflict"}
       <div class="warn line">
-        Foldermu berubah di tempat yang sama sejak tugas ini mulai, jadi tidak ada yang ditimpa. Rapikan
-        dulu bagian yang bentrok, lalu tekan Terapkan lagi, atau Buang.
+        {t(
+          "Your folder changed in the same place since this task started, so nothing was overwritten. Tidy up the conflicting part first, then press Apply again, or Discard.",
+          "Foldermu berubah di tempat yang sama sejak tugas ini mulai, jadi tidak ada yang ditimpa. Rapikan dulu bagian yang bentrok, lalu tekan Terapkan lagi, atau Buang.",
+        )}
       </div>
     {/if}
     {#if write.scope.length}<div class="muted line">Scope: <code>{write.scope.join(", ")}</code></div>{/if}
@@ -96,19 +120,25 @@
         {/each}
         {#if tree.length > TREE_ROWS}
           <button class="small ghost more" onclick={() => (showAll = !showAll)}>
-            {showAll ? "Ringkas" : `${tree.length - TREE_ROWS} baris lainnya`}
+            {showAll
+              ? t("Show fewer", "Ringkas")
+              : t(`${counted(tree.length - TREE_ROWS, "more line", "more lines")}`, `${tree.length - TREE_ROWS} baris lainnya`)}
           </button>
         {/if}
       </div>
     {/if}
 
-    {#each [{ label: "Persiapan", o: write.setup }, { label: "Cek", o: write.accept }] as c (c.label)}
+    {#each [{ label: t("Setup", "Persiapan"), o: write.setup }, { label: t("Check", "Cek"), o: write.accept }] as c (c.label)}
       {#if c.o}
         <details class="accept">
           <summary class={c.o.passed ? "ok" : "bad"}>
             {c.label} <code>{c.o.command}</code>
-            {c.o.passed ? "lulus" : c.o.timed_out ? "dihentikan karena terlalu lama" : `gagal (kode ${c.o.exit_code ?? "?"})`}
-            · {(c.o.duration_ms / 1000).toFixed(1)} dtk
+            {c.o.passed
+              ? t("passed", "lulus")
+              : c.o.timed_out
+                ? t("stopped because it took too long", "dihentikan karena terlalu lama")
+                : t(`failed (code ${c.o.exit_code ?? "?"})`, `gagal (kode ${c.o.exit_code ?? "?"})`)}
+            · {number(c.o.duration_ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} {t("s", "dtk")}
           </summary>
           {#if c.o.output_tail}<pre class="tail">{c.o.output_tail}</pre>{/if}
         </details>

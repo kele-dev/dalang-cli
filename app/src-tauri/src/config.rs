@@ -5,8 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mandor_core::CliId;
 use mandor_core::team::Team;
+use mandor_core::{CliId, Lang, tr};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const APP_FILE: &str = "app.json";
@@ -28,6 +28,8 @@ pub(crate) struct Settings {
     pub codex_app_server: bool,
     /// No Windows notifications when a task needs the user or ends (on by default).
     pub mute_notifications: bool,
+    /// The language of the window, the tray and the notifications (English by default).
+    pub language: Lang,
 }
 
 /// What tasks that write may do in a folder (Shift+Tab in the conversation).
@@ -64,7 +66,16 @@ pub(crate) struct Project {
     /// ignored), so the question comes back only when the file changes.
     #[serde(default)]
     pub mandor_json_seen: Option<String>,
+    /// Minutes a task from the window may take in all (`/batas`), 1 to 600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_minutes: Option<u32>,
+    /// USD a task from the window may cost (`/anggaran`), above 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
+
+/// Longest time limit a folder can set.
+const MAX_LIMIT_MINUTES: u32 = 600;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AppConfig {
@@ -89,10 +100,48 @@ impl Default for AppConfig {
     }
 }
 
+/// Why the app's file is not in use. It is kept as data so that the text follows the
+/// language chosen after the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfigWarning {
+    NoDataDir,
+    Unreadable {
+        path: PathBuf,
+        error: String,
+    },
+    Broken {
+        path: PathBuf,
+        error: String,
+        aside: PathBuf,
+    },
+}
+
+impl ConfigWarning {
+    pub fn text(&self) -> String {
+        match self {
+            Self::NoDataDir => tr!(
+                "Mandor's data folder was not found; set MANDOR_DATA_DIR",
+                "Folder data Mandor tidak ditemukan; atur MANDOR_DATA_DIR"
+            ),
+            Self::Unreadable { path, error } => tr!(
+                "cannot read {}: {error}",
+                "{} tidak bisa dibaca: {error}",
+                path.display()
+            ),
+            Self::Broken { path, error, aside } => tr!(
+                "{} is broken ({error}) and was saved as {}",
+                "{} rusak ({error}) dan disimpan sebagai {}",
+                path.display(),
+                aside.display()
+            ),
+        }
+    }
+}
+
 impl AppConfig {
     /// Reads `app.json`. A missing file is a first run; a broken one is kept aside as
     /// `app.json.broken` so the user's Tim are not silently lost.
-    pub fn load(data_dir: &Path) -> (Self, Option<String>) {
+    pub fn load(data_dir: &Path) -> (Self, Option<ConfigWarning>) {
         let path = data_dir.join(APP_FILE);
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -100,7 +149,10 @@ impl AppConfig {
             Err(e) => {
                 return (
                     Self::default(),
-                    Some(format!("{} tidak bisa dibaca: {e}", path.display())),
+                    Some(ConfigWarning::Unreadable {
+                        error: e.to_string(),
+                        path,
+                    }),
                 );
             }
         };
@@ -111,11 +163,11 @@ impl AppConfig {
                 let _ = fs::rename(&path, &aside);
                 (
                     Self::default(),
-                    Some(format!(
-                        "{} rusak ({e}) dan disimpan sebagai {}",
-                        path.display(),
-                        aside.display()
-                    )),
+                    Some(ConfigWarning::Broken {
+                        error: e.to_string(),
+                        path,
+                        aside,
+                    }),
                 )
             }
         }
@@ -165,6 +217,8 @@ impl AppConfig {
                 accept: None,
                 setup: None,
                 mandor_json_seen: None,
+                limit_minutes: None,
+                budget_usd: None,
             },
         };
         project.last_opened_unix = now_unix;
@@ -200,7 +254,7 @@ impl AppConfig {
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.write_mode = mode;
         p.accept = accept;
         Ok(())
@@ -218,8 +272,44 @@ impl AppConfig {
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.setup = setup;
+        Ok(())
+    }
+
+    /// Sets the limits of a folder; `None` clears one. A value out of range is refused
+    /// and nothing changes.
+    pub fn set_project_limits(
+        &mut self,
+        path: &str,
+        limit_minutes: Option<f64>,
+        budget_usd: Option<f64>,
+    ) -> Result<(), String> {
+        let limit_minutes = match limit_minutes {
+            None => None,
+            Some(m) if m.fract() == 0.0 && (1.0..=f64::from(MAX_LIMIT_MINUTES)).contains(&m) => {
+                Some(m as u32)
+            }
+            Some(_) => {
+                return Err(tr!(
+                    "The time limit must be 1 to {MAX_LIMIT_MINUTES} minutes",
+                    "Batas waktu harus 1 sampai {MAX_LIMIT_MINUTES} menit"
+                ));
+            }
+        };
+        if budget_usd.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
+            return Err(tr!(
+                "The budget must be more than 0 USD",
+                "Anggaran harus lebih dari 0 USD"
+            ));
+        }
+        let p = self
+            .projects
+            .iter_mut()
+            .find(|p| same_path(&p.path, path))
+            .ok_or_else(open_folder_first)?;
+        p.limit_minutes = limit_minutes;
+        p.budget_usd = budget_usd;
         Ok(())
     }
 
@@ -234,7 +324,7 @@ impl AppConfig {
         if let Some(f) = file {
             if let Some(mode) = f.mode.as_deref() {
                 let mode: WriteMode = serde_json::from_value(serde_json::Value::from(mode))
-                    .map_err(|_| format!("mode {mode:?} tidak dikenal"))?;
+                    .map_err(|_| tr!("unknown mode {mode:?}", "mode {mode:?} tidak dikenal"))?;
                 let accept = f
                     .check
                     .clone()
@@ -252,7 +342,7 @@ impl AppConfig {
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.mandor_json_seen = Some(fingerprint);
         Ok(())
     }
@@ -260,6 +350,14 @@ impl AppConfig {
     pub fn forget_project(&mut self, path: &str) {
         self.projects.retain(|p| !same_path(&p.path, path));
     }
+}
+
+/// The message of a command that needs a folder of the list.
+pub(crate) fn open_folder_first() -> String {
+    tr!(
+        "Open the project folder first",
+        "Buka folder proyeknya dulu"
+    )
 }
 
 /// Windows paths compare without case.
@@ -290,7 +388,7 @@ pub(crate) fn canonical_folder(path: &str) -> Result<PathBuf, String> {
     let p = Path::new(path);
     let c = fs::canonicalize(p).map_err(|e| format!("{path}: {e}"))?;
     if !c.is_dir() {
-        return Err(format!("{path} bukan folder"));
+        return Err(tr!("{path} is not a folder", "{path} bukan folder"));
     }
     Ok(strip_verbatim(c))
 }
@@ -345,6 +443,23 @@ mod tests {
     }
 
     #[test]
+    fn the_language_is_english_unless_the_file_says_indonesian() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (settings, want) in [
+            (r#"{}"#, Lang::En),
+            (r#"{"language":"id"}"#, Lang::Id),
+            (r#"{"language":"fr"}"#, Lang::En),
+            (r#"{"language":null}"#, Lang::En),
+        ] {
+            let text = format!(r#"{{"schema":"mandor.app/v0","settings":{settings}}}"#);
+            fs::write(dir.path().join(APP_FILE), text).expect("write");
+            let (c, warn) = AppConfig::load(dir.path());
+            assert!(warn.is_none(), "{settings}");
+            assert_eq!(c.settings.language, want, "{settings}");
+        }
+    }
+
+    #[test]
     fn a_broken_file_is_kept_aside() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join(APP_FILE), "{not json").expect("write");
@@ -392,6 +507,65 @@ mod tests {
                 .expect("old project");
         assert_eq!(old.write_mode, WriteMode::Auto);
         assert_eq!(old.accept, None);
+    }
+
+    #[test]
+    fn limits_per_folder_are_kept_and_cleared() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        c.set_project_limits("/a", Some(90.0), Some(2.5))
+            .expect("set");
+        c.save(dir.path()).expect("save");
+        let (back, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert_eq!(back.projects[0].limit_minutes, Some(90));
+        assert_eq!(back.projects[0].budget_usd, Some(2.5));
+        for minutes in [1.0, 600.0] {
+            c.set_project_limits("/a", Some(minutes), None)
+                .expect("edge");
+        }
+        c.set_project_limits("/a", None, None).expect("clear");
+        assert_eq!(c.projects[0].limit_minutes, None);
+        assert_eq!(c.projects[0].budget_usd, None);
+        assert!(c.set_project_limits("/nope", None, None).is_err());
+    }
+
+    #[test]
+    fn limits_outside_the_range_are_refused_and_change_nothing() {
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        c.set_project_limits("/a", Some(30.0), Some(1.0))
+            .expect("set");
+        let before = c.clone();
+        for minutes in [0.0, 601.0, -1.0, 1.5, f64::NAN, f64::INFINITY] {
+            assert!(
+                c.set_project_limits("/a", Some(minutes), None).is_err(),
+                "{minutes}"
+            );
+        }
+        for usd in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                c.set_project_limits("/a", Some(5.0), Some(usd)).is_err(),
+                "{usd}"
+            );
+        }
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn an_old_file_without_limits_loads_and_none_are_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text = r#"{"schema":"mandor.app/v0","projects":[{"path":"/x","team_id":null,"last_opened_unix":1,"write_mode":"auto","accept":null}]}"#;
+        fs::write(dir.path().join(APP_FILE), text).expect("write");
+        let (c, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert_eq!(c.projects[0].limit_minutes, None);
+        assert_eq!(c.projects[0].budget_usd, None);
+        c.save(dir.path()).expect("save");
+        let saved = fs::read_to_string(dir.path().join(APP_FILE)).expect("read");
+        assert!(!saved.contains("limit_minutes"), "{saved}");
+        assert!(!saved.contains("budget_usd"), "{saved}");
     }
 
     #[test]

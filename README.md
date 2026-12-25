@@ -7,7 +7,7 @@ main CLI, give the orders; the other CLIs do the work, each within its provider'
 Mandor is a **Windows desktop app** (from v0.2) and a command, `mandor`, with an MCP
 server (`mandor mcp`), both running tasks on the same Rust core. Tasks that change files
 run in their own git worktree and reach your folder only as a patch you can undo (see
-[Safe writes](#safe-writes-tulis-aman)). The
+[Safe writes](#safe-writes)). The
 repository, packages and installers are called `mandor-dev`; the app and the command are
 called Mandor and `mandor`.
 
@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). See [Roadmap](#roadmap) |
+| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Usage page). The second part is finished too: the worker catalog and the automatic choice of a worker (`--cli auto`, see [Worker catalog](#worker-catalog)). The escalation ladder and budgets are finished too (see [Budget](#budget)). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -40,12 +40,12 @@ not code-signed yet, so SmartScreen warns the first time: choose **More info**, 
 shortcut. The app itself is `%LOCALAPPDATA%\Mandor\mandor-dev.exe`. Mandor uses the worker CLIs you already have installed (Claude Code, Codex
 and so on); it does not install them.
 
-Once installed, Mandor tells you when a newer version is out: it looks at the latest
-GitHub Release when it starts and every six hours, and shows **Mandor x.y.z tersedia** with
-**Update sekarang** and **Nanti**. **Update sekarang** downloads the new setup program,
-checks its signature, installs it with a progress bar and opens Mandor again; your
-shortcuts, Tim and settings stay. **Pengaturan > Update** checks on demand. Update notices
-start with 0.3.1: 0.3.0 and older must be updated by hand once, by installing
+Once installed, Mandor tells you when a newer version is out: it looks at the latest GitHub
+Release when it starts and every six hours, and shows **Mandor x.y.z is available** with
+**Update now** and **Later**. **Update now** downloads the new setup program, checks its
+signature, installs it with a progress bar and opens Mandor again; your shortcuts, Team and
+settings stay. **Settings > Update** checks on demand. Update notices start with 0.3.1:
+0.3.0 and older must be updated by hand once, by installing
 `mandor-dev_0.3.1_x64-setup.exe` or newer.
 
 ### The `mandor` command
@@ -159,11 +159,14 @@ If you installed Dalang CLI v0.1.0 (`dalang`) or built Sasori CLI (`sasori`) fro
 
 `mandor run` runs one task on a worker CLI, supervises the process tree, and returns a
 normalized result. Read-only tasks (explore, review, research) run in your folder; tasks
-that write (edit, test) run in a git worktree first (see [Safe writes](#safe-writes-tulis-aman)). `mandor mcp` offers the same
+that write (edit, test) run in a git worktree first (see [Safe writes](#safe-writes)). `mandor mcp` offers the same
 as MCP tools, so a main CLI (Claude Code, Codex or any MCP client) can hand a review to
 another CLI. Every task is recorded in `state.db`.
 
 ```sh
+# No --cli: Mandor picks the cheapest ready worker (see Worker catalog)
+mandor run "Explain how auth works in this repo"
+
 export ANTHROPIC_API_KEY=...          # Anthropic Console key, for Claude Code workers
 mandor run --cli claude --kind review "Explain how auth works in this repo"
 
@@ -181,19 +184,20 @@ mandor undo <task_id>      # take it back out
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--cli` | (required) | `claude` or `codex` (`agy`, `opencode`, `omp` are experimental) |
+| `--cli` | `auto` | `auto` picks the cheapest ready worker of the [catalog](#worker-catalog); `claude` or `codex` (`agy`, `opencode`, `omp` are experimental) |
 | `--kind` | `explore` | `explore`, `review` or `research` (read-only), or `edit` and `test` (write, Claude Code and Codex only) |
 | `--scope` | whole folder | Paths an `edit` or `test` task may change, relative to `-C` (`src/auth`, `src/**/*.rs`); repeat for more |
 | `--accept` | none | Your shell command that checks an `edit` or `test` task, run in its worktree (`"cargo test"`) |
 | `--apply` | `auto` | `auto`: an edit's changes reach your folder when the scope is clean and the check passes; `manual`: they wait for `mandor apply` |
 | `--model` | CLI default | Model name passed to the CLI |
-| `--auth` | `api_key` | `api_key` or `subscription` |
+| `--auth` | `api_key` | `api_key` or `subscription`. Not allowed with `--cli auto`: the catalog sets the login |
 | `-C, --cwd` | current folder | Working directory of the worker |
 | `--json` | off | Print `result.json` instead of the summary |
 | `--experimental` | off | Allow an experimental adapter for this run |
-| `--timeout` | `900` | Total limit in seconds |
-| `--idle-timeout` | `120` | Seconds without output before the worker is stopped |
+| `--timeout` | `900`, or `3600` for `edit` and `test` | Total limit in seconds |
+| `--idle-timeout` | `300`, or `600` for `edit` and `test` | Seconds without output before the worker is stopped |
 | `--grace` | `10` | Seconds between the soft stop and the hard kill |
+| `--budget` | none | USD this task may cost, for `auto` and named workers (see [Budget](#budget)) |
 
 The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 
@@ -208,7 +212,161 @@ The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 | `mandor discard <task_id>` | Throws away changes that wait |
 | `mandor result <task_id> [--json]` | Status and result of a task, from any Mandor process |
 | `mandor cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
-| `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today. Never shows key values |
+| `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today (the computer's local day). Never shows key values |
+| `mandor usage [--by model\|cli\|day\|task] [--since today\|7d\|all\|YYYY-MM-DD] [--json]` | Tokens and each CLI's cost estimate; default per model, last 7 days |
+| `mandor config check [--json]` | The worker catalog in use, from `config.toml` or the built-in list, and where each value comes from |
+
+### Worker catalog
+
+`auto` is the default choice of worker. Leave out `--cli`, or pass `--cli auto`, and Mandor
+picks the cheapest worker of the catalog that is ready and fits the kind of task. A named
+worker (`--cli codex`, `worker: "codex"` in MCP) always wins and is used as it is; the catalog
+is only read afterwards, for the price of the run. With `auto`, the model and the login come
+from the catalog.
+
+The catalog is in `config.toml`. The file is optional. Mandor reads it from:
+
+- Windows: `%APPDATA%\kele\mandor\config\config.toml`
+- macOS: `~/Library/Application Support/dev.kele.mandor/config.toml`
+- Linux: `~/.config/mandor/config.toml`
+- When `MANDOR_DATA_DIR` is set: `config.toml` in that folder.
+
+```toml
+# Optional: the most runs one task may make (1 to 6, default 6; 1 turns the ladder off).
+[router]
+max_runs = 6
+
+# Optional: the lowest tier per kind of task.
+[router.min_tier]
+review = 1
+
+[[workers]]
+id = "codex-chatgpt"
+cli = "codex"
+tier = 1                     # 1 cheap, 2 middle, 3 expensive
+auth = "subscription"        # default: api_key
+good_at = ["explore", "edit", "test"]
+
+[[workers]]
+id = "codex-api"
+cli = "codex"
+model = "gpt-5"
+tier = 2
+good_at = ["review", "research"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }   # USD per 1M tokens
+```
+
+Without the file, this built-in list is used, in this order:
+
+| id | cli | model | tier | auth | good_at |
+| --- | --- | --- | --- | --- | --- |
+| `claude-haiku` | claude | `haiku` | 1 | api_key | explore, test, edit |
+| `claude-sonnet` | claude | `sonnet` | 2 | api_key | all five kinds |
+| `codex` | codex | CLI default | 2 | api_key | all five kinds |
+| `claude-opus` | claude | `opus` | 3 | api_key | all five kinds |
+
+A `[[workers]]` list in the file replaces this whole list. `[router.min_tier]` changes only the
+kinds it names.
+
+`auto` chooses in this order:
+
+1. Keep the workers that are good at the kind of task, whose tier is at least the lowest tier
+   for that kind (explore, test and edit: 1; review and research: 2), and that are ready. A
+   worker is ready when its login is allowed, its program is installed, its key is set and,
+   for agy, opencode and omp, the experimental switch is on.
+2. Leave out workers that keep failing: five or more finished tasks of this kind in the last
+   14 days, and less than about 45% of them passed. If that leaves nobody, this step is skipped.
+3. Keep only the lowest tier that is left.
+4. Prefer the best pass rate for this kind, in steps of 10 points. A worker with fewer than
+   five finished tasks of this kind counts as 100%.
+5. Prefer a subscription login. Then, only when every worker left has a known cost, prefer the
+   lowest average cost per task.
+6. Take the first one in the list.
+
+The terms of service still decide. A subscription login is allowed only where the table in
+[ToS policy](#tos-policy) allows it. An `auth = "subscription"` line in the file is the opt-in
+for that, as `--auth subscription` is. A worker the table never allows is a config error.
+
+A broken `config.toml` stops `auto` with the file, line and reason (exit code 2). Mandor does
+not fall back to the built-in list then. A run with a named worker still works. When nobody
+is ready, `auto` stops with `no_worker` (exit code 4) and names every worker and why it was
+left out.
+
+Mandor ships no prices. A `price` line in a worker turns the tokens of a run into USD, for a
+CLI that reports no cost (Codex). Prices are USD per 1M tokens: `input`, `output` and
+`cached_input` (optional). A cost the CLI reports always wins. Tokens read from the cache cost
+`cached_input`, or the `input` price when it is missing. Tokens written to the cache cost the
+`input` price, which can be too low.
+
+`mandor config check` shows the catalog in use and where each value comes from. `--json`
+prints the same for scripts.
+
+### When a run does not pass
+
+Only a task that `auto` routed tries again by itself. A named worker (`--cli codex`) gets one
+run, as before. After a failed run, the next one depends on the error:
+
+- `accept_failed` or `out_of_scope`: the same worker once more. If that fails too, the next
+  worker is one tier higher.
+- `worker_error`, `worker_exit`, `empty_output`, `worker_blocked` or `timeout_idle`: the next
+  worker is one tier higher.
+- `subscription_busy`, `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` or
+  `tos_denied`: the next worker is on the same tier or a higher one, because the failed one never got to work.
+- Any other error, `timeout_total` and `budget_exceeded` included: the task ends.
+
+A worker that already ran in the task is not chosen again. When no worker is left, the task
+ends with the error of its last run.
+
+After `worker_error`, `worker_exit` or `empty_output`, workers on another CLI are tried first.
+The same CLI gets its turn only when none of them qualifies. A bad key or an outage on one CLI
+does not use up the other CLIs.
+
+The next worker is told what went wrong: the error message and, for a failed check, the last
+lines of its output, marked as data. When the same worker runs again, it keeps the files it
+changed. Another worker starts from the clean worktree; what the setup command made stays.
+
+Nothing is applied between runs. Only the last run's changes can be applied, and only after it
+passed. The time limit (`--timeout`) is for the whole task, not for each run. No run starts
+with less than 30 seconds left.
+
+`[router] max_runs` in `config.toml` is the most runs one task may make: a number from 1 to 6,
+default 6. `max_runs = 1` turns the ladder off.
+
+In the router's history, a task counts once for each worker that ran in it. When one worker
+fails and the next one passes, the first has a failure and the second a pass. Several runs of
+one worker in a task count as one, and the last run decides. A later run that runs out of time
+is not counted, because it got only what was left of the task's time.
+
+When the subscription of a CLI is busy, the task can move to an API key worker of the catalog.
+To keep a task off API keys, leave those workers out of `config.toml`.
+
+### Budget
+
+`mandor run --budget <USD>` and `budget_usd` over MCP limit what one task may cost. They apply
+to `auto` and to a named worker. All runs of a task share the one budget.
+
+Mandor applies it like this:
+
+- Claude Code gets what is left as `--max-budget-usd`, so the CLI stops itself.
+- For the other CLIs, Mandor adds up the cost of the usage the CLI reports while it runs, and
+  stops the worker once the total is over the budget. When a CLI reports no cost, the tokens
+  are priced with the `price` of the worker in `config.toml`.
+- A run that has given its final answer is never stopped or failed for its cost, even when it
+  is above the budget.
+- Between runs, no new run starts when nothing is left, or when the cost of a run is unknown.
+- A run on a subscription costs 0. So does a run whose worker never started.
+
+When the budget stops a worker, the task ends with `budget_exceeded` (exit code 1). The changes
+made before the stop are held, like those of any failed worker.
+
+The budget cannot do everything:
+
+- The cost is seen only after a step is paid for, so a task can end above its budget.
+- `codex exec` and Antigravity report usage only at the end. There the budget only decides
+  whether another run starts.
+- A worker with no known cost is not stopped while it runs, and no other run follows it. The
+  built-in catalog has no prices, so a Codex run with an API key and no `price` line is such a
+  worker.
 
 ## Use it from your main CLI (MCP)
 
@@ -229,12 +387,16 @@ never sent through MCP and never shown by `mandor_workers`. A task forwarded to 
 | Tool | Input | Notes |
 | --- | --- | --- |
 | `mandor_workers` | none | Call once per session |
-| `mandor_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs` (default 900, or 3600 for `edit` and `test`), `idle_timeout_secs` (default 300, or 600 for `edit` and `test`), `budget_usd`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
 | `mandor_fanout` | `tasks` (2 to 4 `mandor_delegate` inputs), optional `wait_secs` | Starts them together; tasks that write in one folder must have scopes that do not overlap |
 | `mandor_apply` | `task_id`, optional `force` | Applies changes that wait |
 | `mandor_discard` | `task_id` | Throws away changes that wait |
 | `mandor_result` | `task_id`, optional `wait_secs` | Works for tasks of other Mandor processes too |
 | `mandor_cancel` | `task_id` | Soft stop, then the whole process tree is killed |
+
+With `auto`, a task can run more than once (see [When a run does not pass](#when-a-run-does-not-pass)).
+The result lists every run in `attempts`, so the main CLI should not send the same task again at
+once.
 
 At most 4 tasks run at once per server, 2 per CLI with an API key and 1 per CLI with a
 subscription; the rest wait as `queued`. The worker's summary comes back fenced and marked
@@ -253,13 +415,13 @@ local named pipe. The choice is made per call: with the app reachable the task r
 app, otherwise in `mandor mcp` as before. Opening or closing the app does not end the main
 CLI's MCP session. There is no setup and no setting.
 
-- A forwarded task shows live in the window as `<cli> lewat MCP` when its folder is in the
-  app's folder list, always in the **Pekerja** tab, and it can be cancelled there. Codex
+- A forwarded task shows live in the window as `<cli> via MCP` when its folder is in the
+  app's folder list, always in the **Workers** tab, and it can be cancelled there. Codex
   through the app server can ask for approval there (see
   [Codex through `codex app-server`](#codex-through-codex-app-server-opt-in)). It keeps running
   when the main CLI closes; tasks that `mandor mcp` ran itself still stop with it.
-- The folder's write mode holds. **Baca saja** refuses tasks that write. **Tulis dengan
-  persetujuan** keeps the changes for you and refuses `mandor_apply`. **Tulis otomatis**
+- The folder's write mode holds. **Read only** refuses tasks that write. **Write with
+  approval** keeps the changes for you and refuses `mandor_apply`. **Write automatically**
   applies as requested. The folder's own check and setup commands run for a task in the
   project folder itself; a task in a subfolder of a project with such commands waits for you
   instead. A model still never supplies a shell command. When Mandor cannot tell which folder
@@ -279,15 +441,20 @@ CLI's MCP session. There is no setup and no setting.
   another process of the same Windows user can read that file and use the
   pipe.
 
-### Safe writes (Tulis aman)
+### Safe writes
 
-A task that writes (`edit` for the Penulis kode role, `test` for the Penguji role) never
+A task that writes (`edit` for the Coder role, `test` for the Tester role) never
 touches your folder while it runs:
 
 1. Mandor makes a git worktree in its data folder (`wt/<id>`) from your current work:
-   `HEAD`, or a snapshot of your uncommitted changes to tracked files (`git stash create`,
-   which leaves your folder, index and stash list alone). Files git does not track are
-   not in it. Your folder must be in a git repository with at least one commit.
+   `HEAD`, or a snapshot of your uncommitted changes, with the new files git does not track
+   yet. The snapshot leaves your folder, index and stash list alone. Not in the copy: ignored
+   files, names that look like secrets (`.env`, `.env.*` except `.example`, `.sample`,
+   `.template` and `.dist`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `id_rsa*`, `id_ed25519*`),
+   links, repositories inside the repository, files over 10 MB, and whatever passes 2,000 new
+   files or 200 MB in all (files in the task's folder go first). Apart from the ignored files,
+   a warning on the task names what was left out. Your folder must be in a git repository
+   with at least one commit.
    The repository's root must be the folder or one of its parents: a repository that keeps its
    files elsewhere (`core.worktree`) is refused, for every task that writes, from the app, the
    CLI or MCP.
@@ -319,7 +486,9 @@ so it starts from the first one's changes. This holds within one Mandor process 
 or one MCP server).
 
 Git runs with hooks and fsmonitor turned off, so a repository's settings cannot make
-Mandor run a program. Line endings follow your git settings, as with any `git apply`.
+Mandor run a program. Line endings follow your git settings, as with any `git apply`. With
+`core.autocrlf` set to `true`, a new file with LF endings has CRLF endings after an apply
+and an undo, as tracked files do.
 
 For read-only tasks in a git repository, Mandor compares `git status` before and after the
 run and adds a warning to the result when files changed. It only detects; it never undoes.
@@ -334,14 +503,16 @@ on macOS, `~/.local/share/mandor` on Linux):
 | `prompt.txt` | The prompt sent on stdin (`mandor.prompt/v0`) |
 | `events.jsonl` | The CLI's stdout as is |
 | `stderr.log` | The CLI's stderr |
-| `result.json` | The normalized result (`mandor.result/v0`) |
+| `result.json` | The normalized result (`mandor.result/v0`). With several runs, `attempts` has one entry per run, and `total_cost_usd` is the sum, present only when every run's cost is known |
 | `changes.patch` | Tasks that write: the worker's changes as a binary git patch |
 | `write.json` | Tasks that write: changed files, scope check, accept check, and whether the changes are applied, waiting, undone or discarded (`mandor.write/v0`) |
 | `accept.log`, `accept.stderr.log` | Output of the accept command |
+| `run-<n>/` | Tasks with several runs: `spec.json`, `prompt.txt`, `events.jsonl`, `stderr.log`, `changes.patch`, `accept.log` and `accept.stderr.log` of run `<n>`, kept when the next run starts |
 
 `state.db` (SQLite, in the same data folder) indexes every task (`tasks`), its worker run
-(`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `mandor run`
-still works. A task whose owner process died is marked `orphaned` the next time Mandor starts.
+(`runs`) and its tokens (`usage`, one row per model when the CLI reports it, Claude Code,
+otherwise one per run). It is a helper: if it cannot be opened, `mandor run` still works. A task
+whose owner process died is marked `orphaned` the next time Mandor starts.
 
 ### `mandor.json`
 
@@ -354,8 +525,8 @@ everyone on a team starts the same way:
 
 All three are optional: `setup` runs before the worker (step 2 above), `check` is the
 accept command, and `mode` is `read_only`, `approve` or `auto`. Other fields are ignored.
-The commands come from the repository, so the app only shows them, with **Pakai** and
-**Abaikan**, and uses them after you press Pakai. When the file changes, the app asks again.
+The commands come from the repository, so the app only shows them, with **Use** and
+**Ignore**, and uses them after you press Use. When the file changes, the app asks again.
 `mandor run` never reads it; pass `--setup` and `--accept` yourself.
 
 When the setup command changes a file that the worker then changes too (a lock file, for
@@ -366,15 +537,17 @@ example), the patch may not fit your folder and waits as a `conflict`.
 | Code | Meaning | `error.kind` |
 | --- | --- | --- |
 | 0 | Done | |
-| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope`, `setup_failed` |
+| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope`, `setup_failed`, `budget_exceeded` |
 | 2 | Bad flags, input or config | `usage`, `config` |
 | 3 | Refused by a Mandor rule | `tos_denied`, `subscription_busy`, `recursion` |
-| 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` |
+| 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled`, `no_worker` |
 | 5 | Mandor internal error | `io`, `internal`, `orphaned` |
 | 124 | Time limit | `timeout_total`, `timeout_idle` |
 | 130 | Ctrl+C | `cancelled` |
 
 With `--json`, `result.json` is printed even on failure (except flag errors from the parser).
+When `auto` cannot choose a worker (`no_worker`, `config`, `recursion`, or `--model` or `--auth`
+with `auto`), no `result.json` is printed, because no task was made.
 
 ## Desktop app
 
@@ -388,7 +561,7 @@ Windows setup program on every pull request (see Testing). The design in short:
   builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
   comes later.
 - **A real terminal for the main agent (v0.4.0).** The **Terminal**
-  tab next to **Percakapan** (or Ctrl+`) runs the main agent of the folder's Tim, Claude
+  tab next to **Conversation** (or Ctrl+`) runs the main agent of the folder's Team, Claude
   Code or Codex, in a pseudo-terminal (ConPTY) in the folder, and you type in it yourself.
   It is the CLI's own program with its own login: with a subscription login Mandor removes
   that CLI's API key variables from the session, with an API key login it passes the key
@@ -398,10 +571,52 @@ Windows setup program on every pull request (see Testing). The design in short:
   type or paste (and the terminal's standard replies to the program's own queries, as in
   any terminal). Ctrl+C copies when text is selected, Ctrl+V pastes. Closing the window
   while a terminal runs hides Mandor to the tray; quitting ends the session.
+- **Worker tiles beside it (unreleased).** The **Terminal** tab shows the main agent in a
+  large tile on the left and, stacked on the right, one tile per helper of the Team, in the
+  Team's order and at least two. A tile reads like a terminal and shows the newest 5 tasks
+  of its agent from this session: the goal, the worker's messages and reasoning, each tool
+  call (a shell command with the end of its output, other tools with the count of output
+  lines), the changed lines in red and green, and how the task ended and how long it took.
+  Codex over `exec` shows only the path of a changed file; the diff is on the task's card
+  when it ends. The tiles are read only: tasks come from the conversation or from the main
+  agent. An approval request can be answered in the tile, and **Cancel** in its head stops
+  the running task. A tile follows the newest line until you scroll up; **To the bottom**
+  goes back. The dividers can be dragged, or focused and moved with the arrow keys, and the
+  sizes are kept. When the middle column is narrower than 720 px, the main agent is on top
+  and the workers are side by side below it. A task from MCP goes to the helper with that
+  CLI whose role fits, else to the first one with that CLI, else to a tile **Other
+  workers**. A tile shows what a command prints, secrets included, as a terminal would.
+  Mandor sends no tool output and no changed lines to the main CLI, which still gets the
+  worker's summary, and stores nothing new.
 - **The `mandor` command and `mandor mcp` stay.** Not released yet: on Windows, `mandor mcp`
   forwards tool calls to the running app over a local named pipe (see
   [Forwarding to the app](#forwarding-to-the-app-windows)). Without the app (macOS, Linux) it
   runs tasks itself, as it does today.
+
+### Language
+
+The app is in English by default, with Indonesian as a choice (unreleased). Pick it under
+`Language / Bahasa`, the first item in **Settings**, or in the first-run window. It changes at
+once, and a running terminal or task is not touched. The `mandor` command and `mandor mcp`
+are English only. This README uses the English names. Both sets of agent names and commands
+work in both languages:
+
+| English | Indonesian |
+| --- | --- |
+| `@researcher` | `@peneliti` |
+| `@reviewer` | `@reviewer` |
+| `@tester` | `@penguji` |
+| `@coder`, `@coder2` | `@penulis`, `@penulis2` |
+| `@main` | `@utama` |
+| `/use` | `/pakai` |
+| `/new` | `/baru` |
+| `/limit` | `/batas` |
+| `/budget` | `/anggaran` |
+| `/team` | `/tim` |
+| `/check` | `/cek` |
+| `/permissions` | `/izin` |
+
+The other commands have one name. `remove` and `hapus` both clear a setting.
 
 ### What the app does in v0.2
 
@@ -409,46 +624,67 @@ Windows setup program on every pull request (see Testing). The design in short:
   marks every CLI and login mode as allowed or refused by the ToS table. For API key mode it
   only checks that a key is set; for Codex and Claude Code it only checks that the CLI's own
   login file exists. It never opens a credential.
-- **Tim (team).** One main agent (Claude Code or Codex) and up to three helper agents, each
-  with a CLI, login mode, model and role: Peneliti (research) and Reviewer (review) read;
-  Penguji (tester) and Penulis kode (coder) write, on Claude Code or Codex only, through
-  [safe writes](#safe-writes-tulis-aman). Ready-made templates help. The ToS table is checked while you put the Tim together,
-  and a Tim that breaks a rule cannot be saved:
+- **Team.** One main agent (Claude Code or Codex) and up to three helper agents, each with a
+  CLI, login mode, model and role: Researcher (research) and Reviewer (review) read; Tester
+  (test) and Coder (edit) write, on Claude Code or Codex only, through
+  [safe writes](#safe-writes). Ready-made templates help. The ToS table is checked while you
+  put the Team together, and a Team that breaks a rule cannot be saved:
   - a Claude subscription only as the main agent, which you use yourself in the real Claude
     Code (v0.4); never as a helper Mandor starts (use an API key, or Claude Code's own
     subagents);
-  - one Codex subscription per Tim, main agent included;
+  - one Codex subscription per Team, main agent included;
   - OpenCode and omp with an API key only; Antigravity with its own login only (opt-in);
   - no subscription mode when the table is older than 90 days or `CI` is set.
-- **Project folders.** Each folder remembers the Tim it used last. Tim and folders are kept
+- **Project folders.** Each folder remembers the Team it used last. Teams and folders are kept
   in `app.json` in Mandor's data folder, never in the repository.
 - **Three columns.** The left sidebar lists your folders with their tasks, newest first, each
-  with its status: *Menunggu kamu* (changes wait for Terapkan or Buang), *Jalan 2m*, *Antre*,
-  *Selesai*, *Gagal*. Tasks that wait for you or run stay on top; finished ones fold under
-  *Selesai*. Click a task to jump to it in its conversation. Tim, Pekerja and Pengaturan sit
-  at the bottom of the sidebar. The middle column is the conversation. The right panel has
-  two tabs, **Diff** (the changes of the picked task) and **Pekerja** (running and queued
-  tasks of every folder); drag its edge to resize it. Ctrl+B hides the sidebar, Ctrl+J the
-  right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Pekerja.
+  with its status: *Waiting for you* (changes wait for Apply or Discard), *Running 2m*,
+  *Queued*, *Done*, *Failed*. Tasks that wait for you or run stay on top; finished ones
+  fold under *Done*. Click a task to jump to it in its conversation. Team, Workers, Usage
+  and Settings sit at the bottom of the sidebar. The middle column is the conversation. The
+  right panel has two tabs, **Diff** (the changes of the picked task) and **Workers**
+  (running and queued tasks of every folder); drag its edge to resize it. Ctrl+B hides the
+  sidebar, Ctrl+J the right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Workers.
+- **Usage (v0.5, unreleased).** The page shows tokens for the period you pick (today, 7
+  or 30 days, all): per day by CLI, per model, and the largest tasks. The status line shows
+  "tokens today". USD is the CLI's estimate, or the price in `config.toml` (see
+  [Worker catalog](#worker-catalog)), not a bill. The Terminal tab is not counted.
 - **The conversation.** One conversation per folder, in the style of a terminal coding
-  agent: write `@reviewer review the auth changes` and the task goes to that helper. Enter
-  sends, Shift+Enter adds a line, `@` and `/` complete, Up and Ctrl+R search the history,
+  agent: write `@reviewer review the auth changes` and the task goes to that helper. A
+  message without `@` goes to the agent picked with `/use`, else to the agent of the newest
+  task sent from the window since `/new`, else to the only helper of the Team; the line under
+  the box always names the receiver and says when it writes files. A first `@word` that is
+  neither an agent of the Team nor a path is not sent. `@` anywhere in the text completes
+  agents (at the start) and paths of the folder. Answers are drawn from Markdown
+  (headings, lists, tables, code) with a **Copy** button for each code block and for the
+  whole answer; HTML in an answer is shown as text and links are not opened. Enter sends,
+  Shift+Enter adds a line, `/` completes, Up and Ctrl+R search the history,
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
   step. A message for a busy agent waits in its queue.
-  Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/tim`,
-  `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`, `/izin`. The main agent joins the
-  conversation in v0.4.
-- **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
+  Commands: `/help`, `/use <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/usage`,
+  `/team`, `/config`, `/new`, `/limit`, `/budget`, `/clear`, `/undo`, `/diff`, `/check`,
+  `/setup`, `/permissions`. The main agent is in the **Terminal** tab, with the workers in tiles beside it.
+- **Earlier tasks go along (unreleased).** A task from the window tells its worker about the
+  last tasks of the conversation (at most 5): the goal, how each ended, the answer, the
+  changed files and whether they are in your folder, about 12,000 characters of answers in
+  all. The worker gets it as data, not as instructions. The line under the box says how many
+  go along; `/new` starts a new topic and keeps the conversation on the screen, `/clear`
+  empties both. Tasks from `mandor run` and MCP carry no context.
+- **Limits per folder (unreleased).** `/limit 90` sets the most minutes a task from the
+  window may take in this folder (1 to 600), `/budget 2` the most USD per task (see
+  [Budget](#budget)); without a value they show what is set, `remove` clears it. Without
+  `/limit`, the limits per kind of task hold (see the option table above).
+- **Safe writes in the window (v0.3).** `@coder @src/auth handle expired tokens` sends an
   edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
-  The task's changes show under its answer as a card ("3 file berubah +71 −2") with a
-  compact folder tree, the check's output and the buttons **Terapkan** (apply), **Buang**
-  (discard) and **Undo**. **Buka diff**, or a file in the tree, opens the diff in the right
+  The task's changes show under its answer as a card ("3 files changed +71 −2") with a
+  compact folder tree, the check's output and the buttons **Apply**, **Discard** and
+  **Undo**. **Open diff**, or a file in the tree, opens the diff in the right
   panel, with syntax colors, one or two columns and collapsed unchanged lines (drawn by
   [@pierre/diffs](https://diffs.com), Apache-2.0; loaded only when a diff opens). Each folder has a write
-  mode, switched with Shift+Tab or `/izin`: *tulis otomatis dengan undo* (default: an edit is
-  applied when its scope is clean and the check passes), *tulis dengan persetujuan* (changes
-  wait for Terapkan) or *baca saja* (tasks for the writing roles are not sent). `/cek npm
-  test` sets the folder's check command, which Mandor runs in the worktree without your API
+  mode, switched with Shift+Tab or `/permissions`: *write automatically with undo* (default:
+  an edit is applied when its scope is clean and the check passes), *write with approval*
+  (changes wait for Apply) or *read only* (tasks for the writing roles are not sent).
+  `/check npm test` sets the folder's check command, which Mandor runs in the worktree without your API
   keys; `/setup npm ci` sets the command run before the agent writes. A folder with a
   `mandor.json` gets a question to use its suggestions. Esc twice or `/undo` lists the applied changes of the conversation, newest first.
 - **API keys** can be stored in Windows Credential Manager (service `dev.kele.mandor`, one
@@ -459,10 +695,10 @@ Windows setup program on every pull request (see Testing). The design in short:
   tasks run, pauses the queue, and asks before quitting with tasks running.
 - **Notifications (Windows).** When the window is not in front, Mandor shows a Windows
   notification for a task that needs you: an approval request, changes that wait for your
-  Terapkan or Buang, or a task that ends (not one you cancelled). Tasks from MCP notify only
+  Apply or Discard, or a task that ends (not one you cancelled). Tasks from MCP notify only
   when they need you. A click opens the task in the window, through a `mandor://` link the
   installer registers. The command of an approval request is never in the notification; answer
-  it in the window. Turn it off under **Pengaturan > Jendela dan tray**. Windows' Focus Assist
+  it in the window. Turn it off under **Settings > Window and tray**. Windows' Focus Assist
   can hide the notification.
 
 ## Roadmap
@@ -472,7 +708,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
 | v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications (unreleased) |
-| v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
+| v0.5 | Router and cost: tokens per model and a Usage page (done, unreleased); worker catalog and automatic choice (done, unreleased); escalation ladder and budgets (done, unreleased) |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
 ## Release binaries
@@ -522,8 +758,8 @@ provider's public terms, not legal advice.
 | omp | Yes, the key of the model's provider | No |
 
 - The login mode is decided by Mandor, never guessed: `api_key` unless you pass
-  `--auth subscription`. A missing key is an error (`auth_missing`); Mandor never falls
-  back to a subscription login.
+  `--auth subscription` or a catalog worker sets `auth = "subscription"`. A missing key is an
+  error (`auth_missing`); Mandor never falls back to a subscription login.
 - In subscription mode Mandor passes no key and the CLI uses its own saved login. Mandor
   cannot see which login that is, so the run is always treated as a subscription run.
 - Subscription mode is refused when the table is more than 90 days old, and when `CI` or
@@ -534,20 +770,20 @@ provider's public terms, not legal advice.
 
 ## Codex through `codex app-server` (opt-in)
 
-With `MANDOR_CODEX_APP_SERVER=1` (or **Pengaturan > Codex** in the window), Codex workers
+With `MANDOR_CODEX_APP_SERVER=1` (or **Settings > Codex** in the window), Codex workers
 run as `codex app-server`, a JSON-RPC session over stdio, instead of `codex exec --json`.
 The same session is what steering a running worker and a clean interrupt will build on.
 
 - **Tasks from the window** run with approval policy `on-request`: when Codex wants to go
   past its sandbox (a command that needs the network, a write outside the worktree), the
-  task shows a card, *Butuh izin*, with **Izinkan sekali**, **Izinkan untuk tugas ini** and
-  **Tolak**. The task waits for your answer; the idle limit is held while it waits, the total
-  limit is not. The sidebar marks the task *Butuh izin*. A request still open when the turn
+  task shows a card, *Needs permission to run a command* (or *to write a file*), with
+  **Allow once**, **Allow for this task** and **Deny**. The task waits for your answer; the idle limit is held while it waits, the total
+  limit is not. The sidebar marks the task *Needs permission*. A request still open when the turn
   ends is withdrawn.
 - **Messages to a running task:** in the window, Ctrl+Enter adds your message to the agent's
-  running turn (`turn/steer`), for example "pakai tabel yang sudah ada". Enter still sends a
+  running turn (`turn/steer`), for example "use the existing table". Enter still sends a
   new task, which waits in the agent's queue. The conversation shows the message under the
-  task as *disisipkan* (or *ditolak* with Codex's reason). Other workers cannot take one, and
+  task as *added* (or *refused* with Codex's reason). Other workers cannot take one, and
   the window says so.
 - **`mandor run` and `mandor mcp`** run with approval policy `never` when the task does not
   run in the app: nobody is there to answer, so Codex stays in the sandbox and asks for

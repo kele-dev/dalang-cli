@@ -2,8 +2,11 @@
   import { authLabel, CLI_NAMES, taskAgentLabel, type AgentEvent, type CliId } from "./api";
   import ApprovalCard from "./ApprovalCard.svelte";
   import Changes from "./Changes.svelte";
+  import Markdown from "./Markdown.svelte";
+  import { counted, mentionLabel, number, t } from "./i18n";
   import { clockDuration } from "./tasks";
   import { store, type Entry } from "./store.svelte";
+  import { decisionWords, stateWords } from "./tiles";
 
   let { entry, expandAll }: { entry: Entry; expandAll: boolean } = $props();
 
@@ -18,17 +21,8 @@
   /** A task a main CLI started through MCP names its CLI, not a mention. */
   const who = $derived(taskAgentLabel(entry));
 
-  const STATUS: Record<string, string> = {
-    queued: "antre",
-    running: "berjalan",
-    ok: "selesai",
-    failed: "gagal",
-    timeout: "melewati batas waktu",
-    cancelled: "dibatalkan",
-    denied: "ditolak",
-    unavailable: "tidak bisa dijalankan",
-    detached: "tidak diikuti jendela ini",
-  };
+  const statusWords = (state: string) =>
+    state === "detached" ? t("not followed by this window", "tidak diikuti jendela ini") : stateWords(state);
 
   /** One folded line per event; messages and reasoning only in the full view. */
   function line(e: AgentEvent): { icon: string; text: string; full: boolean } | null {
@@ -46,24 +40,23 @@
       case "approval_request":
         return {
           icon: "?",
-          text: `minta izin: ${e.command ?? (e.kind === "file_change" ? "menulis file" : "perintah")}`,
+          text: `${t("asks permission", "minta izin")}: ${e.command ?? (e.kind === "file_change" ? t("write a file", "menulis file") : t("command", "perintah"))}`,
           full: false,
         };
       case "approval_resolved":
-        return { icon: "?", text: `izin: ${DECISION[e.decision ?? "none"]}`, full: false };
+        return {
+          icon: "?",
+          text: `${t("permission", "izin")}: ${decisionWords(e.decision) ?? t("not answered before the task ended", "tidak dijawab sebelum tugas selesai")}`,
+          full: false,
+        };
+      case "next_run":
+        return { icon: "↻", text: `${t("Attempt", "Percobaan")} ${e.number}: ${e.worker}. ${e.reason}`, full: false };
       case "started":
-        return e.model ? { icon: "○", text: `mulai, model ${e.model}`, full: false } : null;
+        return e.model ? { icon: "○", text: `${t("started, model", "mulai, model")} ${e.model}`, full: false } : null;
       default:
         return null;
     }
   }
-
-  const DECISION: Record<string, string> = {
-    accept: "diizinkan sekali",
-    accept_for_session: "diizinkan untuk tugas ini",
-    decline: "ditolak",
-    none: "tidak dijawab sebelum tugas selesai",
-  };
 
   const approvals = $derived(store.pendingApprovals(entry.task_id));
   /** Messages you added to the running task (Ctrl+Enter). */
@@ -74,31 +67,45 @@
   const lines = $derived(
     (view?.steps ?? []).map(line).filter((l): l is NonNullable<ReturnType<typeof line>> => !!l),
   );
-  const toolCount = $derived((view?.steps ?? []).filter((e) => e.type === "tool_call").length);
+  const toolCount = $derived(view?.tools ?? 0);
 
-  // "Bekerja 2m 14d": how long the worker has run, ticking while it runs.
+  // "Working 2m 14s": how long the worker has run, ticking while it runs.
   let now = $state(Date.now());
   $effect(() => {
     if (phase !== "running") return;
+    now = Date.now();
     const t = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(t);
   });
   const worked = $derived(
-    result ? clockDuration(result.duration_ms) : phase === "running" ? clockDuration(now - entry.created) : null,
+    result ? clockDuration(result.duration_ms) : phase === "running" ? clockDuration(Math.max(0, now - (view?.began ?? entry.created))) : null,
   );
 
   // Plain words for the errors people meet most; others keep the runner's message.
-  const ERRORS: Record<string, string> = {
-    cancelled: "Dibatalkan. Pekerja dan proses turunannya dihentikan; keluaran sejauh ini tetap tersimpan.",
-    auth_missing: "API key belum ada. Simpan di Pengaturan, atau set di environment.",
-    cli_not_found: "CLI-nya tidak ada di PATH. Pasang dulu, lalu cek di halaman Pekerja.",
-    subscription_busy: "Tugas langganan lain untuk CLI ini sedang berjalan; batas ToS-nya satu tugas sekaligus.",
-    accept_failed: "Cek gagal, jadi perubahannya ditahan. Lihat keluaran ceknya di bawah.",
-    setup_failed: "Perintah persiapan (/setup) gagal, jadi agen tidak dijalankan. Lihat keluarannya di bawah.",
-    out_of_scope: "Pekerja mengubah file di luar scope, jadi perubahannya ditahan.",
-  };
+  function plainError(kind: string): string | null {
+    switch (kind) {
+      case "cancelled":
+        return t("Cancelled. The worker and its child processes were stopped; the output so far is kept.", "Dibatalkan. Pekerja dan proses turunannya dihentikan; keluaran sejauh ini tetap tersimpan.");
+      case "auth_missing":
+        return t("There is no API key yet. Save it in Settings, or set it in the environment.", "API key belum ada. Simpan di Pengaturan, atau set di environment.");
+      case "cli_not_found":
+        return t("The CLI is not on PATH. Install it first, then check the Workers page.", "CLI-nya tidak ada di PATH. Pasang dulu, lalu cek di halaman Pekerja.");
+      case "subscription_busy":
+        return t("Another subscription task of this CLI is running; its ToS allows one task at a time.", "Tugas langganan lain untuk CLI ini sedang berjalan; batas ToS-nya satu tugas sekaligus.");
+      case "accept_failed":
+        return t("The check failed, so the changes are held. See its output below.", "Cek gagal, jadi perubahannya ditahan. Lihat keluaran ceknya di bawah.");
+      case "setup_failed":
+        return t("The setup command (/setup) failed, so the agent was not run. See its output below.", "Perintah persiapan (/setup) gagal, jadi agen tidak dijalankan. Lihat keluarannya di bawah.");
+      case "out_of_scope":
+        return t("The worker changed files outside the scope, so the changes are held.", "Pekerja mengubah file di luar scope, jadi perubahannya ditahan.");
+      case "budget_exceeded":
+        return t("The budget of this task is used up, so the worker was stopped. The changes are held.", "Anggaran tugas ini habis, jadi pekerja dihentikan. Perubahannya ditahan.");
+      default:
+        return null;
+    }
+  }
   function errorLine(e: { kind: string; message: string }): string {
-    const plain = ERRORS[e.kind];
+    const plain = plainError(e.kind);
     if (e.kind === "cancelled") return plain ?? e.message;
     return plain ? `${plain} (${e.message})` : e.message;
   }
@@ -109,13 +116,15 @@
     return text || result?.summary || "";
   }
 
+  const usd = (n: number) => number(n, { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+
   function tokens(): string | null {
     const u = result?.usage;
     if (!u) return null;
     const parts: string[] = [];
-    if (u.input_tokens != null) parts.push(`${u.input_tokens.toLocaleString("id-ID")} masuk`);
-    if (u.output_tokens != null) parts.push(`${u.output_tokens.toLocaleString("id-ID")} keluar`);
-    if (u.cost_usd != null) parts.push(`USD ${u.cost_usd.toFixed(4)}`);
+    if (u.input_tokens != null) parts.push(`${number(u.input_tokens)} ${t("in", "masuk")}`);
+    if (u.output_tokens != null) parts.push(`${number(u.output_tokens)} ${t("out", "keluar")}`);
+    if (u.cost_usd != null) parts.push(`USD ${usd(u.cost_usd)}`);
     return parts.length ? parts.join(" · ") : null;
   }
 
@@ -134,15 +143,15 @@
       <strong>{who}</strong>
       {#if info}<span class="muted">{cliName} · {authLabel(info.auth)}{info.model ? ` · ${info.model}` : ""}</span>{/if}
     </span>
-    <span class={["state", status]}>{STATUS[status] ?? status}</span>
+    <span class={["state", status]}>{statusWords(status)}</span>
     {#if phase !== "done"}
-      <button class="small danger" onclick={() => store.cancel(entry.task_id)} title="Batalkan (Esc)">Batalkan</button>
+      <button class="small danger" onclick={() => store.cancel(entry.task_id)} title={t("Cancel (Esc)", "Batalkan (Esc)")}>{t("Cancel", "Batalkan")}</button>
     {/if}
   </div>
 
   {#if lines.length}
     <button class="fold" onclick={() => (open = !open)}>
-      {showSteps ? "▾" : "▸"} {phase === "running" ? "Bekerja" : "Dikerjakan"}{worked ? ` ${worked}` : ""} · {toolCount} langkah{phase === "running" ? "…" : ""}
+      {showSteps ? "▾" : "▸"} {phase === "running" ? t("Working", "Bekerja") : t("Worked", "Dikerjakan")}{worked ? ` ${worked}` : ""} · {t(counted(toolCount, "step", "steps"), `${toolCount} langkah`)}{phase === "running" ? "…" : ""}
       {#if !showSteps && lines.length}
         <span class="muted last">{lines[lines.length - 1]?.text}</span>
       {/if}
@@ -157,17 +166,19 @@
       </div>
     {/if}
   {:else if phase === "running"}
-    <div class="muted">Bekerja {worked} · menunggu keluaran pertama…</div>
+    <div class="muted">{t("Working", "Bekerja")} {worked} · {t("waiting for the first output…", "menunggu keluaran pertama…")}</div>
   {:else if phase === "queued"}
     <div class="muted">
-      {store.counts.paused ? "Antrean dijeda dari tray." : "Antre: agen ini sedang mengerjakan tugas lain."}
+      {store.counts.paused
+        ? t("The queue is paused from the tray.", "Antrean dijeda dari tray.")
+        : t("Queued: this agent is working on another task.", "Antre: agen ini sedang mengerjakan tugas lain.")}
     </div>
   {/if}
 
   {#each steered as s, i (i)}
     <div class="you steer">
       <div class={["bubble", { refused: !s.accepted }]}>
-        <span class="muted small">{s.accepted ? "disisipkan" : `ditolak${s.message ? `: ${s.message}` : ""}`}</span>
+        <span class="muted small">{s.accepted ? t("added", "disisipkan") : `${t("refused", "ditolak")}${s.message ? `: ${s.message}` : ""}`}</span>
         {s.text}
       </div>
     </div>
@@ -182,12 +193,12 @@
       <div class={result.status === "cancelled" ? "warn" : "bad"}>{errorLine(result.error)}</div>
     {/if}
     {#if answer()}
-      <div class="final">{answer()}</div>
+      <div class="final"><Markdown text={answer()} /></div>
     {/if}
     {#each result.warnings as w (w)}<div class="warn">⚠ {w}</div>{/each}
     {#if write}<Changes taskId={entry.task_id} {write} />{/if}
     <div class="muted meta">
-      {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()} · {tokens()}{/if}
+      {number(result.duration_ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} {t("s", "dtk")}{#if tokens()}{" "}· {tokens()}{/if}{#if result.attempts?.length}{" "}· {t(counted(result.attempts.length, "attempt", "attempts"), `${result.attempts.length} percobaan`)}{/if}{#if result.total_cost_usd != null}{" "}· total USD {usd(result.total_cost_usd)}{/if}
     </div>
   {/if}
 </div>
@@ -236,6 +247,6 @@
   .step { display: flex; gap: 6px; white-space: pre-wrap; word-break: break-word; }
   .step.full { color: var(--muted); }
   .icon { color: var(--muted); width: 12px; flex: none; }
-  .final { white-space: pre-wrap; margin: 6px 0; line-height: 1.55; }
+  .final { margin: 6px 0; line-height: 1.55; }
   .meta { font-size: 12px; }
 </style>

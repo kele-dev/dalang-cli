@@ -1,24 +1,30 @@
 <script lang="ts">
   // A worker asks for permission: run a command or write outside what its sandbox
-  // allows. The task waits until you answer; Tolak lets it carry on without it.
+  // allows. The task waits until you answer; Deny lets it carry on without it.
   import { api, errorText, type ApprovalDecision, type ApprovalRequest } from "./api";
+  import { t } from "./i18n";
   import Icon from "./ui/Icon.svelte";
 
-  let { taskId, request }: { taskId: string; request: ApprovalRequest } = $props();
+  /** `compact`: inside a worker tile, where the three buttons must be in view. */
+  let { taskId, request, compact = false }: { taskId: string; request: ApprovalRequest; compact?: boolean } = $props();
 
   let busy: ApprovalDecision | null = $state(null);
   let error: string | null = $state(null);
+  let gone = $state(false);
 
   const title = $derived(
-    request.kind === "command" ? "Butuh izin menjalankan perintah" : "Butuh izin menulis file",
+    request.kind === "command"
+      ? t("Needs permission to run a command", "Butuh izin menjalankan perintah")
+      : t("Needs permission to write a file", "Butuh izin menulis file"),
   );
 
   async function answer(decision: ApprovalDecision) {
     busy = decision;
     error = null;
+    gone = false;
     try {
       const ok = await api.answerApproval(taskId, request.approval_id, decision);
-      if (!ok) error = "Tugas ini sudah tidak berjalan di jendela ini.";
+      gone = !ok;
     } catch (e) {
       error = errorText(e);
     } finally {
@@ -27,28 +33,35 @@
   }
 </script>
 
-<div class="card" role="group" aria-label={title}>
+<div class={["card", { compact }]} role="group" aria-label={title}>
   <div class="head">
     <span class="icon"><Icon name="stop" size={14} /></span>
     <strong>{title}</strong>
   </div>
-  {#if request.command}<pre class="cmd mono">{request.command}</pre>{/if}
-  {#if request.reason}<div class="muted line">Alasan dari agen: {request.reason}</div>{/if}
-  {#if request.cwd}<div class="muted line small">Folder: <code>{request.cwd}</code></div>{/if}
+  <!-- In a tile this part scrolls by itself, so it can be focused. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="detail" tabindex={compact ? 0 : undefined}>
+    {#if request.command}<pre class="cmd mono">{request.command}</pre>{/if}
+    {#if request.reason}<div class="muted line">{t("The agent's reason", "Alasan dari agen")}: {request.reason}</div>{/if}
+    {#if request.cwd}<div class="muted line small">Folder: <code>{request.cwd}</code></div>{/if}
+  </div>
   <div class="actions">
     <button class="small primary" disabled={busy !== null} onclick={() => answer("accept")}>
-      {busy === "accept" ? "Mengirim…" : "Izinkan sekali"}
+      {busy === "accept" ? t("Sending…", "Mengirim…") : t("Allow once", "Izinkan sekali")}
     </button>
     <button class="small" disabled={busy !== null} onclick={() => answer("accept_for_session")}
-      title="Izinkan juga permintaan yang sama berikutnya selama tugas ini berjalan">
-      {busy === "accept_for_session" ? "Mengirim…" : "Izinkan untuk tugas ini"}
+      title={t("Also allow the same request again while this task runs", "Izinkan juga permintaan yang sama berikutnya selama tugas ini berjalan")}>
+      {busy === "accept_for_session" ? t("Sending…", "Mengirim…") : t("Allow for this task", "Izinkan untuk tugas ini")}
     </button>
     <button class="small danger" disabled={busy !== null} onclick={() => answer("decline")}>
-      {busy === "decline" ? "Mengirim…" : "Tolak"}
+      {busy === "decline" ? t("Sending…", "Mengirim…") : t("Deny", "Tolak")}
     </button>
-    <span class="muted small hint">Tugas menunggu jawabanmu; batas waktu total tugas tetap berlaku.</span>
+    {#if !compact}
+      <span class="muted small hint">{t("The task waits for your answer; its total time limit still counts.", "Tugas menunggu jawabanmu; batas waktu total tugas tetap berlaku.")}</span>
+    {/if}
   </div>
   {#if error}<div class="bad line">{error}</div>{/if}
+  {#if gone}<div class="bad line">{t("This task no longer runs in this window.", "Tugas ini sudah tidak berjalan di jendela ini.")}</div>{/if}
 </div>
 
 <style>
@@ -74,4 +87,10 @@
   .small { font-size: var(--text-xs); }
   .actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
   .hint { margin-left: auto; }
+  .compact { margin: 4px 0 0; padding: 5px 8px; font-size: var(--text-xs); }
+  .compact .detail { max-height: 54px; overflow: auto; margin-top: 4px; }
+  .compact .cmd { margin: 0; padding: 3px 6px; }
+  .compact .line { margin-top: 2px; font-size: var(--text-xs); }
+  .compact .actions { gap: 4px; margin-top: 4px; }
+  .compact .actions button { padding: 0 6px; }
 </style>

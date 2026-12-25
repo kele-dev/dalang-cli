@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use mandor_adapters::{HostEnv, adapter_for};
-use mandor_core::{AuthMode, CliId};
+use mandor_core::{AuthMode, CliId, tr};
 
 use crate::TermSpec;
 
@@ -35,7 +35,8 @@ pub fn plan(
     rows: u16,
 ) -> Result<TermSpec, String> {
     if !panel_supports(cli) {
-        return Err(format!(
+        return Err(tr!(
+            "The terminal panel can only run Claude Code and Codex; this team's main agent is {}",
             "Panel terminal baru bisa menjalankan Claude Code dan Codex; agen utama Tim ini {}",
             cli.display_name()
         ));
@@ -57,9 +58,10 @@ pub fn plan(
                 .iter()
                 .any(|v| env.non_empty(v).is_some())
             {
-                return Err(format!(
+                return Err(tr!(
+                    "The main agent uses an API key, but {} is not set. Save it in Settings > API key",
                     "Agen utama memakai API key, tapi {} belum ada. Simpan di Pengaturan > API key",
-                    adapter.api_key_vars().join(" atau ")
+                    adapter.api_key_vars().join(tr(" or ", " atau "))
                 ));
             }
         }
@@ -68,7 +70,8 @@ pub fn plan(
     env.set("COLORTERM", "truecolor");
     let program = mandor_proc::resolve_program(adapter.program(), host.get("PATH"), cwd)
         .ok_or_else(|| {
-            format!(
+            tr!(
+                "{} is not on PATH. Install it, then open the terminal again",
                 "{} tidak ditemukan di PATH. Pasang dulu, lalu buka terminal lagi",
                 cli.display_name()
             )
@@ -166,7 +169,7 @@ mod tests {
         let host = host_with(bin.path(), &[]);
         let err = plan(CliId::Opencode, AuthMode::ApiKey, &host, bin.path(), 80, 24)
             .expect_err("opencode");
-        assert!(err.contains("Claude Code dan Codex"), "{err}");
+        assert!(err.contains("Claude Code and Codex"), "{err}");
         let err = plan(
             CliId::Claude,
             AuthMode::Subscription,
@@ -176,6 +179,6 @@ mod tests {
             24,
         )
         .expect_err("missing");
-        assert!(err.contains("tidak ditemukan"), "{err}");
+        assert!(err.contains("not on PATH"), "{err}");
     }
 }

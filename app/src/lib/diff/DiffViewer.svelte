@@ -4,6 +4,7 @@
   // nothing at start. If it cannot load, the patch shows as plain colored lines.
   import { onDestroy, tick } from "svelte";
   import type { FileDiff as PierreFileDiff, FileDiffMetadata } from "@pierre/diffs";
+  import { lang, t } from "../i18n";
   import { canHighlight } from "./langs";
 
   let {
@@ -42,23 +43,25 @@
   }`;
 
   let loader: Promise<Lib> | null = null;
-  function loadLib(): Promise<Lib> {
-    loader ??= import("@pierre/diffs").then((m) => {
-      m.i18n.set({
-        locale: "id",
-        messages: {
-          unmodifiedLines: "{count, plural, other {# baris tidak berubah}}",
-          unknownUnmodifiedLines: "Mungkin ada baris lain yang tidak berubah",
-          loadingUnchangedLines: "Memuat baris…",
-          failedToLoadUnchangedLines: "Gagal memuat baris",
-          expandAll: "Buka semua",
-          expandLine: "Tampilkan baris penuh",
-          noNewlineAtEndOfFile: "Tidak ada baris baru di akhir file",
-        },
-      });
-      return m;
+  const loadLib = (): Promise<Lib> => (loader ??= import("@pierre/diffs"));
+
+  /** The viewer's own texts, in the chosen language. */
+  function setTexts(m: Lib) {
+    m.i18n.set({
+      locale: lang(),
+      messages: {
+        unmodifiedLines: t(
+          "{count, plural, one {# unchanged line} other {# unchanged lines}}",
+          "{count, plural, other {# baris tidak berubah}}",
+        ),
+        unknownUnmodifiedLines: t("There may be more unchanged lines", "Mungkin ada baris lain yang tidak berubah"),
+        loadingUnchangedLines: t("Loading lines…", "Memuat baris…"),
+        failedToLoadUnchangedLines: t("Could not load the lines", "Gagal memuat baris"),
+        expandAll: t("Expand all", "Buka semua"),
+        expandLine: t("Show the whole line", "Tampilkan baris penuh"),
+        noNewlineAtEndOfFile: t("No newline at the end of the file", "Tidak ada baris baru di akhir file"),
+      },
     });
-    return loader;
   }
 
   function cleanUp() {
@@ -79,6 +82,7 @@
     try {
       const m = (lib ??= await loadLib());
       if (token !== renderToken) return;
+      setTexts(m);
       const parsed = text.trim() ? m.parsePatchFiles(text) : [];
       files = parsed.flatMap((p) => p.files).map((f) => withLanguage(m, f));
       await tick();
@@ -108,6 +112,8 @@
   }
 
   $effect(() => {
+    // The language too: the viewer draws its texts when it renders.
+    void lang();
     void render(patch, diffStyle, wrap);
   });
 
@@ -136,11 +142,11 @@
 </script>
 
 {#if failed}
-  <div class="muted note">Penampil diff tidak bisa dimuat ({failed}). Ini diff-nya tanpa warna sintaks.</div>
+  <div class="muted note">{t("The diff viewer could not load", "Penampil diff tidak bisa dimuat")} ({failed}). {t("Here is the diff without syntax colors.", "Ini diff-nya tanpa warna sintaks.")}</div>
   <pre class="plain mono">{#each patch.split("\n") as l, i (i)}<span class={lineClass(l)}>{l}
 </span>{/each}</pre>
 {:else}
-  {#if loading}<div class="muted note">Memuat diff…</div>{/if}
+  {#if loading}<div class="muted note">{t("Loading the diff…", "Memuat diff…")}</div>{/if}
   <div class="files" bind:this={host}>
     {#each files as f, i (`${i}:${f.name}`)}
       <div class="slot" data-slot data-path={f.name}></div>

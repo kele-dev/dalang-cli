@@ -827,3 +827,1634 @@ fn omp_prompt_error_is_a_worker_error() {
     assert_eq!(r.code, 1, "{r:?}");
     assert_eq!(r.json()["error"]["kind"], "worker_error");
 }
+
+#[test]
+fn usage_reads_the_model_usage_of_a_run() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/model_usage_ok.jsonl"), 0, false);
+    let r = env.run(&["--cli", "claude", "--json", "Jelaskan modul auth"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+
+    let json = env.cmd(&["usage", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    assert_eq!(json.json()["total"]["runs"], 1);
+    assert_eq!(json.json()["models"].as_array().map(Vec::len), Some(2));
+
+    let text = env.cmd(&["usage"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(text.stdout.contains("claude-sonnet-4-5"), "{text:?}");
+    assert!(text.stdout.contains("claude-haiku-4-5"), "{text:?}");
+
+    let bad = env.cmd(&["usage", "--since", "x"]);
+    assert_eq!(bad.code, 2, "{bad:?}");
+}
+
+/// Writes `config.toml` into this test's own data folder.
+fn write_config(env: &Env, text: &str) {
+    std::fs::write(
+        env.data.path().join(mandor_core::catalog::CONFIG_FILE),
+        text,
+    )
+    .expect("write config.toml");
+}
+
+/// The example of the PRD: a subscription worker in tier 1 and a priced API worker.
+const PRD_EXAMPLE: &str = r#"
+[router.min_tier]
+review = 1
+
+[[workers]]
+id = "codex-chatgpt"
+cli = "codex"
+tier = 1
+auth = "subscription"
+good_at = ["explore", "edit", "test"]
+
+[[workers]]
+id = "codex-api"
+cli = "codex"
+model = "gpt-5"
+tier = 2
+good_at = ["review", "research"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }
+"#;
+
+const CODEX_PRICED: &str = r#"
+[[workers]]
+id = "codex"
+cli = "codex"
+tier = 2
+good_at = ["explore", "test", "edit", "review", "research"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }
+"#;
+
+/// Two workers that both do explore: a cheap Claude first, then Codex in `second_tier`.
+fn two_workers(second_tier: u8) -> String {
+    format!(
+        r#"
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["explore"]
+
+[[workers]]
+id = "codex-backup"
+cli = "codex"
+tier = {second_tier}
+good_at = ["explore"]
+"#
+    )
+}
+
+#[test]
+fn catalog_auto_explore_picks_the_cheapest_ready_worker() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["Jelaskan modul auth"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("mandor: auto chose claude-haiku (claude, haiku, api_key): "),
+        "{}",
+        r.stderr
+    );
+    let a = args(&env.record("claude"));
+    assert!(a.windows(2).any(|w| w == ["--model", "haiku"]), "{a:?}");
+    let result = read_json(&env.only_run_dir().join("result.json"));
+    assert_eq!(result["route"]["worker"], "claude-haiku");
+}
+
+#[test]
+fn catalog_review_with_only_codex_picks_builtin_codex() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--kind", "review", "--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("mandor: auto chose codex (codex, default model, api_key): "),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.json()["route"]["worker"], "codex");
+}
+
+#[test]
+fn catalog_subscription_worker_in_tier_one_needs_no_key() {
+    let env = Env::new();
+    write_config(&env, PRD_EXAMPLE);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(v["route"]["worker"], "codex-chatgpt");
+    assert_eq!(v["auth_mode"], "subscription");
+    let rec = env.record("codex");
+    assert!(
+        !names(&rec).iter().any(|n| n.ends_with("_API_KEY")),
+        "{rec}"
+    );
+}
+
+#[test]
+fn catalog_broken_config_stops_auto_but_not_an_explicit_worker() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    write_config(&env, "[[workers]]\nid = \"codex\"\ncli = \n");
+    let auto = env.run(&["--json", "Review src"], "");
+    assert_eq!(auto.code, 2, "{auto:?}");
+    let path = env.data.path().join(mandor_core::catalog::CONFIG_FILE);
+    assert!(
+        auto.stderr.contains(&path.display().to_string()),
+        "{}",
+        auto.stderr
+    );
+    let explicit = env.run(&["--cli", "codex", "--json", "Review src"], "");
+    assert_eq!(explicit.code, 0, "{explicit:?}");
+}
+
+#[test]
+fn catalog_nothing_installed_is_no_worker_and_makes_no_run() {
+    let env = Env::new();
+    let r = env.run(&["Review src"], "");
+    assert_eq!(r.code, 4, "{r:?}");
+    assert!(r.stderr.contains("no_worker"), "{}", r.stderr);
+    for id in ["claude-haiku", "claude-sonnet", "codex", "claude-opus"] {
+        assert!(r.stderr.contains(id), "{id} missing: {}", r.stderr);
+    }
+    assert!(!env.data.path().join(mandor_cli::RUNS_DIR).exists());
+}
+
+#[test]
+fn catalog_auto_with_model_or_auth_is_a_usage_error() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let model = env.run(&["--cli", "auto", "--model", "x", "Review"], "");
+    assert_eq!(model.code, 2, "{model:?}");
+    assert!(model.stdout.is_empty());
+    assert!(
+        model.stderr.contains("--model and --auth need --cli"),
+        "{}",
+        model.stderr
+    );
+    let auth = env.run(&["--cli", "auto", "--auth", "subscription", "Review"], "");
+    assert_eq!(auth.code, 2, "{auth:?}");
+    assert!(auth.stderr.contains("need --cli"), "{}", auth.stderr);
+    assert!(!env.data.path().join(mandor_cli::RUNS_DIR).exists());
+}
+
+/// The first worker fails five times, so it is left out and the sixth task goes to the second.
+fn failover_after_five_failures(second_tier: u8) {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test")
+        .set("CODEX_API_KEY", "sk-test");
+    // One run per task: this is about what the router learns from earlier tasks, not about
+    // the ladder, which would hand each failed task over at once.
+    let workers = two_workers(second_tier);
+    write_config(&env, &format!("[router]\nmax_runs = 1\n{workers}"));
+    env.install("claude", None, 1, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    for run in 1..=5 {
+        let r = env.run(&["--json", "Review src"], "");
+        assert_eq!(r.code, 1, "run {run}: {r:?}");
+        assert_eq!(r.json()["route"]["worker"], "claude-cheap", "run {run}");
+    }
+    let sixth = env.run(&["--json", "Review src"], "");
+    assert_eq!(sixth.code, 0, "{sixth:?}");
+    assert_eq!(sixth.json()["route"]["worker"], "codex-backup");
+}
+
+#[test]
+fn catalog_failing_tier_one_worker_hands_over_after_five_tasks() {
+    failover_after_five_failures(1);
+}
+
+#[test]
+fn catalog_failing_tier_one_worker_hands_over_to_tier_two() {
+    failover_after_five_failures(2);
+}
+
+#[test]
+fn catalog_price_reaches_result_state_and_usage() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    write_config(&env, CODEX_PRICED);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    // 6,200 uncached input at 1.25, 12,000 cached at 0.125, 640 output at 10 (per 1M tokens).
+    let expected = 0.01565;
+    let r = env.run(&["--cli", "codex", "--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    let cost = v["usage"]["cost_usd"].as_f64().expect("cost");
+    assert!((cost - expected).abs() < 1e-9, "{cost}");
+    assert_eq!(v["usage"]["cost_source"], "catalog");
+
+    let result = read_json(&env.only_run_dir().join("result.json"));
+    let stored = result["usage"]["cost_usd"].as_f64().expect("stored cost");
+    assert!((stored - expected).abs() < 1e-9, "{stored}");
+    assert_eq!(result["usage"]["cost_source"], "catalog");
+
+    assert!(env.data.path().join("state.db").is_file());
+    let usage = env.cmd(&["usage", "--json", "--since", "all"]);
+    assert_eq!(usage.code, 0, "{usage:?}");
+    assert_eq!(usage.json()["total"]["runs"], 1);
+    let total = usage.json()["total"]["cost_usd"].as_f64().expect("total");
+    assert!((total - expected).abs() < 1e-9, "{total}");
+}
+
+#[test]
+fn catalog_config_check_without_a_file_shows_the_built_in_list() {
+    let env = Env::new();
+    let text = env.cmd(&["config", "check"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(
+        text.stdout
+            .contains("not found, so the built-in values are used"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("Workers (built in):"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("claude-haiku"), "{}", text.stdout);
+
+    let json = env.cmd(&["config", "check", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    let v = json.json();
+    assert_eq!(v["schema"], "mandor.config/v0");
+    assert_eq!(v["found"], false);
+    assert_eq!(v["workers_source"], "built_in");
+    assert_eq!(v["workers"].as_array().map(Vec::len), Some(4));
+}
+
+#[test]
+fn catalog_config_check_and_workers_read_the_file() {
+    let env = Env::new();
+    write_config(&env, PRD_EXAMPLE);
+    let text = env.cmd(&["config", "check"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(
+        text.stdout.contains("Workers (config.toml):"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("codex-chatgpt"), "{}", text.stdout);
+    assert!(
+        text.stdout.contains("review 1 (config.toml)"),
+        "{}",
+        text.stdout
+    );
+
+    let json = env.cmd(&["config", "check", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    let v = json.json();
+    assert_eq!(v["found"], true);
+    assert_eq!(v["workers_source"], "config_file");
+    assert_eq!(v["workers"].as_array().map(Vec::len), Some(2));
+
+    let workers = env.cmd(&["workers"]);
+    assert_eq!(workers.code, 0, "{workers:?}");
+    assert!(
+        workers.stdout.contains("Catalog for auto ("),
+        "{}",
+        workers.stdout
+    );
+    assert!(
+        workers.stdout.contains("codex-api: tier 2"),
+        "{}",
+        workers.stdout
+    );
+}
+
+// The escalation ladder.
+
+use std::time::Duration;
+
+use mandor_core::{AgentEvent, AuthMode, CliId, ContextRef, Route, TaskKind};
+use mandor_runner::{Action, Finished, Runner, TaskRequest};
+
+/// A cheap Claude worker and a stronger Codex one, both for explore and edit.
+const LADDER: &str = r#"
+[router.min_tier]
+explore = 1
+edit = 1
+
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["explore", "edit"]
+
+[[workers]]
+id = "codex-strong"
+cli = "codex"
+tier = 2
+good_at = ["explore", "edit"]
+"#;
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Mandor Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .status()
+        .expect("git on PATH for the tests");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Both keys, and a repository with one committed file in the work folder.
+fn ladder_env(config: &str) -> Env {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test")
+        .set("CODEX_API_KEY", "sk-test");
+    write_config(&env, config);
+    let work = env.work.path();
+    git(work, &["init", "-q"]);
+    git(work, &["config", "core.autocrlf", "false"]);
+    std::fs::write(work.join("a.txt"), "one\n").expect("write");
+    git(work, &["add", "-A"]);
+    git(work, &["commit", "-q", "-m", "first"]);
+    let git_dir = which::which("git").expect("git");
+    let path = std::env::join_paths([env.bin.path(), git_dir.parent().expect("git folder")])
+        .expect("PATH");
+    for (name, value) in &mut env.vars {
+        if name == "PATH" {
+            *value = path.to_string_lossy().into_owned();
+        }
+    }
+    env
+}
+
+/// Installs the fake CLI as `name` with one entry of `runs` per start.
+fn install_runs(env: &Env, name: &str, fixture_file: Option<&str>, runs: Value) {
+    env.install(name, fixture_file, 0, false);
+    let path = env.bin.path().join(format!("{name}.fake.json"));
+    let mut config = read_json(&path);
+    config["runs"] = runs;
+    std::fs::write(path, config.to_string()).expect("write config");
+}
+
+fn starts(env: &Env, name: &str) -> usize {
+    std::fs::read_to_string(env.bin.path().join(format!("{name}.count")))
+        .map_or(0, |s| s.parse().expect("count"))
+}
+
+/// A key for Claude and a repository with one committed file, ready for an `edit` task.
+fn edit_env() -> Env {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let work = env.work.path();
+    git(work, &["init", "-q"]);
+    git(work, &["config", "core.autocrlf", "false"]);
+    std::fs::write(work.join("a.txt"), "one\n").expect("write");
+    git(work, &["add", "-A"]);
+    git(work, &["commit", "-q", "-m", "first"]);
+    // The run looks for git on PATH, so the fake bin folder is added to the real one.
+    let git_dir = which::which("git").expect("git");
+    let path = std::env::join_paths([env.bin.path(), git_dir.parent().expect("git folder")])
+        .expect("PATH");
+    for (name, value) in &mut env.vars {
+        if name == "PATH" {
+            *value = path.to_string_lossy().into_owned();
+        }
+    }
+    env
+}
+
+#[test]
+fn edit_without_time_flags_takes_the_edit_limits() {
+    let env = edit_env();
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--kind",
+            "edit",
+            "--json",
+            "Change a.txt",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    let spec = read_json(&env.only_run_dir().join("spec.json"));
+    assert_eq!(spec["timeouts"]["total_ms"], 3_600_000);
+    assert_eq!(spec["timeouts"]["idle_ms"], 600_000);
+}
+
+#[test]
+fn edit_with_time_flags_keeps_the_given_values() {
+    let env = edit_env();
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--kind",
+            "edit",
+            "--timeout",
+            "120",
+            "--idle-timeout",
+            "30",
+            "--json",
+            "Change a.txt",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    let spec = read_json(&env.only_run_dir().join("spec.json"));
+    assert_eq!(spec["timeouts"]["total_ms"], 120_000);
+    assert_eq!(spec["timeouts"]["idle_ms"], 30_000);
+}
+
+fn edit_with_check(env: &Env, check: &str) -> Run {
+    env.run(
+        &[
+            "--kind",
+            "edit",
+            "--accept",
+            check,
+            "--json",
+            "Change a.txt",
+        ],
+        "",
+    )
+}
+
+fn attempts(result: &Value) -> Vec<(String, String)> {
+    result["attempts"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|a| {
+            (
+                a["worker"].as_str().unwrap_or_default().to_string(),
+                a["error"]["kind"].as_str().unwrap_or("ok").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+fn read(path: PathBuf) -> String {
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn no_worktree_left(env: &Env) -> bool {
+    std::fs::read_dir(env.data.path().join("wt")).map_or(true, |mut d| d.next().is_none())
+}
+
+fn claude_writes(text: &str) -> Value {
+    serde_json::json!({ "write_files": { "a.txt": text } })
+}
+
+#[test]
+fn ladder_climbs_after_two_failed_checks_and_applies_once() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("cheap 1\n"), claude_writes("cheap 2\n")]),
+    );
+    install_runs(
+        &env,
+        "codex",
+        Some("codex/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("strong\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }, { "exit_code": 1 }, { "exit_code": 0 }]),
+    );
+    let r = edit_with_check(&env, "mcheck");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(
+        attempts(&v),
+        pairs(&[
+            ("claude-cheap", "accept_failed"),
+            ("claude-cheap", "accept_failed"),
+            ("codex-strong", "ok"),
+        ])
+    );
+    assert_eq!(v["route"]["worker"], "codex-strong");
+    assert_eq!(v["cli"], "codex");
+    assert_eq!(v["write"]["state"], "applied");
+    assert_eq!(read(env.work.path().join("a.txt")), "strong\n");
+    assert_eq!((starts(&env, "claude"), starts(&env, "codex")), (2, 1));
+
+    let run_dir = env.only_run_dir();
+    for (folder, added) in [
+        ("run-1", "+cheap 1"),
+        ("run-2", "+cheap 2"),
+        ("", "+strong"),
+    ] {
+        let patch = read(run_dir.join(folder).join("changes.patch"));
+        assert!(patch.contains(added), "{folder}: {patch}");
+    }
+    for folder in ["run-1", "run-2"] {
+        for name in [
+            "spec.json",
+            "prompt.txt",
+            "events.jsonl",
+            "stderr.log",
+            "accept.log",
+        ] {
+            assert!(run_dir.join(folder).join(name).is_file(), "{folder}/{name}");
+        }
+        assert_eq!(
+            read_json(&run_dir.join(folder).join("spec.json"))["cli"],
+            "claude"
+        );
+    }
+    assert!(!run_dir.join("run-3").exists());
+    assert_eq!(read_json(&run_dir.join("spec.json"))["cli"], "codex");
+    assert!(no_worktree_left(&env));
+
+    // The cheap worker's two runs are one task for it, so it has one failure.
+    let store = mandor_store::Store::open(&env.data.path().join("state.db")).expect("store");
+    let mut history: Vec<(String, u64, u64)> = store
+        .worker_history(TaskKind::Edit, 0)
+        .expect("history")
+        .into_iter()
+        .map(|h| (h.cli, h.passed, h.failed))
+        .collect();
+    history.sort();
+    assert_eq!(
+        history,
+        [("claude".to_string(), 0, 1), ("codex".to_string(), 1, 0)]
+    );
+    let id = v["task_id"].as_str().expect("id");
+    let row = store.get_task(id).expect("query").expect("row");
+    assert_eq!(row.cli, "codex");
+}
+
+#[test]
+fn ladder_same_worker_passes_on_its_second_run_and_is_told_why() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([
+            { "write_files": { "first.txt": "1\n" } },
+            { "write_files": { "second.txt": "2\n" } },
+        ]),
+    );
+    let output = env.bin.path().join("check-output.txt");
+    std::fs::write(&output, "expected 2 got 3\n").expect("write");
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([
+            { "exit_code": 1, "fixture": output.to_string_lossy() },
+            { "exit_code": 0 },
+        ]),
+    );
+    let r = edit_with_check(&env, "mcheck");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(
+        attempts(&r.json()),
+        pairs(&[("claude-cheap", "accept_failed"), ("claude-cheap", "ok")])
+    );
+    // The second run started from the first one's files.
+    assert_eq!(read(env.work.path().join("first.txt")), "1\n");
+    assert_eq!(read(env.work.path().join("second.txt")), "2\n");
+
+    let run_dir = env.only_run_dir();
+    let first = read(run_dir.join("run-1").join("prompt.txt"));
+    assert!(!first.contains("EARLIER"), "{first}");
+    let second = read(env.bin.path().join("claude.record.2.json"));
+    let second: Value = serde_json::from_str(&second).expect("record");
+    let told = second.to_string();
+    for part in [
+        "An earlier run of this task did not pass. Its changes are still in the working",
+        "the accept check `mcheck` failed",
+        "expected 2 got 3",
+        "EARLIER>>>",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    assert!(!told.contains("the changes wait for you"), "{told}");
+}
+
+#[test]
+fn ladder_leaves_out_what_the_accept_command_made() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n"), {}]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([
+            { "exit_code": 1, "write_files": { "by-check.txt": "x\n" } },
+            { "exit_code": 0, "write_files": { "by-check.txt": "x\n" } },
+        ]),
+    );
+    let r = edit_with_check(&env, "mcheck");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    let files: Vec<&str> = v["write"]["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(files, ["a.txt"]);
+    assert_eq!(read(env.work.path().join("a.txt")), "two\n");
+    assert!(!env.work.path().join("by-check.txt").exists());
+}
+
+#[test]
+fn ladder_moves_up_to_another_cli_after_a_worker_exit() {
+    let env = ladder_env(
+        r#"
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["explore"]
+
+[[workers]]
+id = "claude-mid"
+cli = "claude"
+model = "sonnet"
+tier = 2
+good_at = ["explore"]
+
+[[workers]]
+id = "codex-backup"
+cli = "codex"
+tier = 3
+good_at = ["explore"]
+"#,
+    );
+    env.install("claude", None, 1, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--json", "Look around"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(
+        attempts(&v),
+        pairs(&[("claude-cheap", "worker_exit"), ("codex-backup", "ok")])
+    );
+    assert_eq!(v["route"]["tier"], 3);
+    let run_dir = env.only_run_dir();
+    assert!(run_dir.join("run-1").join("events.jsonl").is_file());
+}
+
+fn request(env: &Env, kind: TaskKind, accept: Option<&str>) -> TaskRequest {
+    TaskRequest {
+        goal: "Look around".into(),
+        kind,
+        cli: CliId::Claude,
+        model: Some("haiku".into()),
+        auth: AuthMode::ApiKey,
+        cwd: Some(env.work.path().to_path_buf()),
+        timeouts: mandor_core::Timeouts::default(),
+        origin: mandor_store::Origin::Run,
+        allow_experimental: false,
+        scope: vec![],
+        accept: accept.map(str::to_string),
+        apply: mandor_core::ApplyMode::Auto,
+        setup: None,
+        route: Some(Route {
+            worker: "claude-cheap".into(),
+            tier: 1,
+            reason: "test".into(),
+        }),
+        budget_usd: None,
+        context: vec![],
+    }
+}
+
+#[tokio::test]
+async fn ladder_moves_aside_when_a_key_is_missing() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    write_config(
+        &env,
+        r#"
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["explore"]
+
+[[workers]]
+id = "codex-backup"
+cli = "codex"
+tier = 1
+good_at = ["explore"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }
+"#,
+    );
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    // The router would not choose a worker without its key, so the route is given.
+    let task = runner.prepare(request(&env, TaskKind::Explore, None));
+    let mut next = Vec::new();
+    let Finished { result, .. } = runner
+        .execute_observed(task, std::future::pending(), |e| {
+            if let AgentEvent::NextRun {
+                number,
+                worker,
+                cli,
+                reason,
+                ..
+            } = e
+            {
+                next.push((*number, worker.clone(), *cli, reason.clone()));
+            }
+        })
+        .await;
+    let v = serde_json::to_value(&result).expect("json");
+    assert_eq!(
+        attempts(&v),
+        pairs(&[("claude-cheap", "auth_missing"), ("codex-backup", "ok")])
+    );
+    assert_eq!(next.len(), 1, "{next:?}");
+    assert_eq!((next[0].0, next[0].1.as_str()), (2, "codex-backup"));
+    assert_eq!(next[0].2, CliId::Codex);
+    assert!(next[0].3.contains("ANTHROPIC_API_KEY"), "{next:?}");
+    assert!(!env.bin.path().join("claude.record.json").exists());
+    // The first worker never started, so it cost nothing.
+    let total = result.total_cost_usd.expect("total");
+    assert!((total - 0.01565).abs() < 1e-9, "{total}");
+}
+
+#[test]
+fn ladder_is_off_with_max_runs_one() {
+    let env = ladder_env(&format!("[router]\nmax_runs = 1\n{LADDER}"));
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }]),
+    );
+    let r = edit_with_check(&env, "mcheck");
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_one_failed_run(&env, &r.json());
+}
+
+#[test]
+fn ladder_never_replaces_a_named_worker() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }]),
+    );
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--kind",
+            "edit",
+            "--accept",
+            "mcheck",
+            "--json",
+            "Change a.txt",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_one_failed_run(&env, &r.json());
+}
+
+fn assert_one_failed_run(env: &Env, v: &Value) {
+    assert_eq!(v["error"]["kind"], "accept_failed");
+    assert!(v.get("attempts").is_none(), "{v}");
+    assert!(v.get("total_cost_usd").is_none(), "{v}");
+    assert_eq!(v["warnings"], serde_json::json!([]));
+    assert_eq!(v["write"]["held"], "accept_failed");
+    assert_eq!((starts(env, "claude"), starts(env, "mcheck")), (1, 1));
+    assert!(!env.only_run_dir().join("run-1").exists());
+}
+
+/// Runs an edit task and cancels it as soon as `signal` appears in the fake CLI folder.
+async fn cancel_when(env: &Env, check: &str, signal: &str) -> Value {
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let task = runner.prepare(request(env, TaskKind::Edit, Some(check)));
+    let signal = env.bin.path().join(signal);
+    let cancel = async move {
+        while !signal.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let done = tokio::time::timeout(Duration::from_secs(60), runner.execute(task, cancel))
+        .await
+        .expect("the task ends soon after the cancel");
+    serde_json::to_value(&done.result).expect("json")
+}
+
+#[tokio::test]
+async fn ladder_starts_nothing_after_a_cancel_during_the_accept_check() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    env.install("slowcheck", None, 0, true);
+    let v = cancel_when(&env, "slowcheck", "slowcheck.record.json").await;
+    assert_eq!(v["status"], "cancelled", "{v}");
+    assert_eq!(v["error"]["kind"], "cancelled");
+    assert!(v.get("attempts").is_none(), "{v}");
+    assert_eq!(v["write"]["state"], "pending");
+    assert_eq!(v["write"]["held"], "worker_failed");
+    assert_eq!(starts(&env, "claude"), 1);
+    assert!(!env.bin.path().join("codex.record.json").exists());
+    assert!(!env.only_run_dir().join("run-1").exists());
+    assert_eq!(read(env.work.path().join("a.txt")), "one\n");
+    assert!(no_worktree_left(&env));
+}
+
+#[tokio::test]
+async fn ladder_cancelled_during_the_second_run_leaves_no_worktree() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([
+            claude_writes("two\n"),
+            { "fixture": null, "hang": true },
+        ]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }]),
+    );
+    let v = cancel_when(&env, "mcheck", "claude.record.2.json").await;
+    assert_eq!(v["status"], "cancelled", "{v}");
+    assert_eq!(
+        attempts(&v),
+        pairs(&[
+            ("claude-cheap", "accept_failed"),
+            ("claude-cheap", "cancelled"),
+        ])
+    );
+    // The first run's changes were still there when the second one was stopped.
+    assert_eq!(v["write"]["state"], "pending");
+    assert_eq!(v["write"]["held"], "worker_failed");
+    assert_eq!(starts(&env, "mcheck"), 1);
+    assert!(!env.only_run_dir().join("accept.log").exists());
+    assert!(no_worktree_left(&env));
+}
+
+#[test]
+fn ladder_stops_when_the_worktree_cannot_be_made() {
+    // No git on PATH, which `next_step` alone would answer with another worker.
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test")
+        .set("CODEX_API_KEY", "sk-test");
+    write_config(&env, LADDER);
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--kind", "edit", "--json", "Change a.txt"], "");
+    let v = r.json();
+    assert_eq!(v["error"]["kind"], "cli_not_found", "{r:?}");
+    assert!(v.get("attempts").is_none(), "{v}");
+    assert_eq!(v["warnings"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn ladder_starts_nothing_after_a_cancel_on_the_next_run_note() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let task = runner.prepare(request(&env, TaskKind::Edit, Some("mcheck")));
+    let (send, receive) = tokio::sync::oneshot::channel::<()>();
+    let mut send = Some(send);
+    let cancel = async move {
+        let _ = receive.await;
+    };
+    let done = runner
+        .execute_observed(task, cancel, |e| {
+            if matches!(e, AgentEvent::NextRun { .. })
+                && let Some(send) = send.take()
+            {
+                let _ = send.send(());
+            }
+        })
+        .await;
+    let v = serde_json::to_value(&done.result).expect("json");
+    assert_eq!(v["status"], "cancelled", "{v}");
+    assert_eq!(
+        attempts(&v),
+        pairs(&[
+            ("claude-cheap", "accept_failed"),
+            ("claude-cheap", "cancelled"),
+        ])
+    );
+    assert_eq!((starts(&env, "claude"), starts(&env, "mcheck")), (1, 1));
+    // The second run would have gone on with the first one's changes, so they are kept.
+    assert_eq!(v["write"]["held"], "worker_failed");
+    assert!(read(env.only_run_dir().join("changes.patch")).contains("+two"));
+    assert!(no_worktree_left(&env));
+}
+
+#[test]
+fn ladder_says_which_limit_ended_it() {
+    let one_worker = r#"
+[router.min_tier]
+edit = 1
+
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["edit"]
+"#;
+    for (config, warning) in [
+        (
+            one_worker.to_string(),
+            "no other worker in the catalog can take over",
+        ),
+        (
+            format!("[router]\nmax_runs = 2\n{one_worker}"),
+            "the task reached its limit of 2 runs",
+        ),
+    ] {
+        let env = ladder_env(&config);
+        install_runs(
+            &env,
+            "claude",
+            Some("claude/read_only_ok.jsonl"),
+            serde_json::json!([claude_writes("two\n")]),
+        );
+        install_runs(
+            &env,
+            "mcheck",
+            None,
+            serde_json::json!([{ "exit_code": 1 }]),
+        );
+        let r = edit_with_check(&env, "mcheck");
+        assert_eq!(r.code, 1, "{r:?}");
+        let v = r.json();
+        assert_eq!(v["warnings"], serde_json::json!([warning]), "{v}");
+        assert_eq!(
+            attempts(&v),
+            pairs(&[
+                ("claude-cheap", "accept_failed"),
+                ("claude-cheap", "accept_failed"),
+            ])
+        );
+        assert_eq!(v["write"]["held"], "accept_failed");
+    }
+}
+
+/// A named Codex worker with a price, on a task that writes and has a budget.
+fn codex_with_budget(env: &Env, budget: f64) -> TaskRequest {
+    TaskRequest {
+        cli: CliId::Codex,
+        model: None,
+        route: None,
+        budget_usd: Some(budget),
+        ..request(env, TaskKind::Edit, None)
+    }
+}
+
+#[tokio::test]
+async fn budget_stops_a_worker_that_reports_its_usage_step_by_step() {
+    let env = ladder_env(CODEX_PRICED);
+    // Two steps of 0.50 USD each and no answer: the worker would go on for ever.
+    let steps = env.bin.path().join("steps.jsonl");
+    let step = r#"{"type":"turn.completed","usage":{"input_tokens":400000,"output_tokens":0}}"#;
+    std::fs::write(&steps, format!("{step}\n{step}\n")).expect("write");
+    install_runs(
+        &env,
+        "codex",
+        Some(&steps.to_string_lossy()),
+        serde_json::json!([{ "write_files": { "a.txt": "half\n" }, "hang": true }]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let mut wanted = codex_with_budget(&env, 0.8);
+    wanted.timeouts.grace_ms = 500;
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    let v = serde_json::to_value(&done.result).expect("json");
+    assert_eq!(v["error"]["kind"], "budget_exceeded", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "the task reached its budget and was stopped"
+    );
+    assert_eq!(v["status"], "failed");
+    assert_eq!(mandor_core::ErrorKind::BudgetExceeded.exit_code(), 1);
+    assert_eq!(done.result.usage.cost_usd, Some(1.0));
+    assert_eq!(v["write"]["held"], "worker_failed", "{v}");
+    assert_eq!(read(env.work.path().join("a.txt")), "one\n");
+    assert!(read(env.only_run_dir().join("changes.patch")).contains("+half"));
+    assert!(no_worktree_left(&env));
+}
+
+#[tokio::test]
+async fn budget_never_fails_a_run_that_gave_its_answer() {
+    let env = ladder_env(CODEX_PRICED);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    // The run costs about 0.016 USD.
+    let mut wanted = codex_with_budget(&env, 0.001);
+    wanted.kind = TaskKind::Review;
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    assert!(
+        done.result.warnings.is_empty(),
+        "{:?}",
+        done.result.warnings
+    );
+}
+
+#[tokio::test]
+async fn budget_used_up_by_the_first_run_starts_no_second_one() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    install_runs(
+        &env,
+        "codex",
+        Some("codex/read_only_ok.jsonl"),
+        serde_json::json!([{}]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let mut wanted = request(&env, TaskKind::Edit, Some("mcheck"));
+    // The first run costs 0.0123 USD.
+    wanted.budget_usd = Some(0.01);
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    let v = serde_json::to_value(&done.result).expect("json");
+    assert_eq!(v["error"]["kind"], "accept_failed", "{v}");
+    assert_eq!(v["warnings"], serde_json::json!(["the budget is used up"]));
+    assert_eq!((starts(&env, "claude"), starts(&env, "codex")), (1, 0));
+    let a = args(&env.record("claude"));
+    assert!(
+        a.windows(2).any(|w| w == ["--max-budget-usd", "0.01"]),
+        "{a:?}"
+    );
+}
+
+#[tokio::test]
+async fn budget_left_is_what_the_next_run_is_given() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }, { "exit_code": 0 }]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let mut wanted = request(&env, TaskKind::Edit, Some("mcheck"));
+    wanted.budget_usd = Some(1.0);
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    let a = args(&env.record("claude"));
+    let at = a
+        .iter()
+        .position(|x| x == "--max-budget-usd")
+        .expect("flag");
+    let left: f64 = a[at + 1].parse().expect("number");
+    assert!((left - (1.0 - 0.0123)).abs() < 1e-9, "{left}");
+    // The files keep the task's own budget.
+    let run_dir = env.only_run_dir();
+    for folder in ["run-1", ""] {
+        let spec = read_json(&run_dir.join(folder).join("spec.json"));
+        assert_eq!(spec["budget_usd"], 1.0, "{folder}");
+    }
+}
+
+#[tokio::test]
+async fn budget_warns_when_a_named_workers_cost_is_unknown() {
+    let env = ladder_env("");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let mut wanted = codex_with_budget(&env, 1.0);
+    wanted.kind = TaskKind::Review;
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    assert_eq!(
+        done.result.warnings,
+        ["the worker did not report a cost, so the budget could not be checked"]
+    );
+}
+
+#[test]
+fn cli_prints_each_next_run_and_the_runs_line() {
+    let env = ladder_env(LADDER);
+    env.install("claude", None, 1, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["Look around"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("mandor: run 2: codex-strong (codex, default model, api_key): "),
+        "{}",
+        r.stderr
+    );
+    // The built-in catalog has no prices, so the cost of a Codex run is unknown.
+    assert!(r.stderr.contains("runs: 2, cost unknown"), "{}", r.stderr);
+}
+
+#[test]
+fn cli_budget_zero_is_a_usage_error() {
+    let env = ladder_env(LADDER);
+    env.install("claude", None, 0, false);
+    let r = env.run(&["--cli", "claude", "--budget", "0", "Look around"], "");
+    assert_eq!(r.code, 2, "{r:?}");
+    assert!(
+        r.stderr.contains("budget must be more than 0"),
+        "{}",
+        r.stderr
+    );
+    // The fake CLI writes this on every start.
+    assert!(!env.bin.path().join("claude.record.json").exists());
+}
+
+#[test]
+fn cli_budget_used_up_by_run_one_starts_no_second_run() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n")]),
+    );
+    install_runs(
+        &env,
+        "codex",
+        Some("codex/read_only_ok.jsonl"),
+        serde_json::json!([{}]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }]),
+    );
+    // The first run costs 0.0123 USD.
+    let r = env.run(
+        &[
+            "--kind",
+            "edit",
+            "--accept",
+            "mcheck",
+            "--budget",
+            "0.01",
+            "Change a.txt",
+        ],
+        "",
+    );
+    assert_ne!(r.code, 0, "{r:?}");
+    assert!(
+        r.stderr.contains("mandor: warning: the budget is used up"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!((starts(&env, "claude"), starts(&env, "codex")), (1, 0));
+}
+
+/// Writes a file of the user's work folder, making its parent folders.
+fn put(env: &Env, name: &str, text: &str) {
+    let path = env.work.path().join(name);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+    std::fs::write(path, text).expect("write");
+}
+
+fn git_status(env: &Env) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(env.work.path())
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+        .output()
+        .expect("git on PATH for the tests");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The check of these tasks: it prints every file of the worker's copy into accept.log.
+const LIST_COPY: &str = "git ls-files --cached --others --full-name :/";
+
+/// Runs an `edit` task in `folder` of the repository whose worker writes `files`. Returns
+/// the result and the files its copy held.
+fn edit_in(env: &Env, folder: &str, files: Value) -> (Value, Vec<String>) {
+    install_runs(
+        env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([{ "write_files": files }]),
+    );
+    let cwd = env.work.path().join(folder);
+    let cwd = cwd.to_string_lossy();
+    let r = env.cmd(&[
+        "run",
+        "-C",
+        &cwd,
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--accept",
+        LIST_COPY,
+        "--json",
+        "Change the files",
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    let run_dir = env
+        .data
+        .path()
+        .join(mandor_cli::RUNS_DIR)
+        .join(v["task_id"].as_str().expect("id"));
+    let mut copy: Vec<String> = read(run_dir.join("accept.log"))
+        .lines()
+        .map(str::to_string)
+        .collect();
+    copy.sort();
+    (v, copy)
+}
+
+fn warnings(result: &Value) -> Vec<String> {
+    result["warnings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w.as_str().map(String::from))
+        .collect()
+}
+
+fn left_out_warnings(result: &Value) -> Vec<String> {
+    warnings(result)
+        .into_iter()
+        .filter(|w| w.contains("left out of the worker's copy"))
+        .collect()
+}
+
+fn no_temporary_files(env: &Env) -> bool {
+    std::fs::read_dir(env.data.path().join("wt")).map_or(true, |d| {
+        d.filter_map(Result::ok).all(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            !name.contains(".paths") && !name.contains(".index")
+        })
+    })
+}
+
+#[test]
+fn new_files_are_in_the_copy_and_changes_to_them_are_applied_and_undone() {
+    let env = edit_env();
+    let work = env.work.path().to_path_buf();
+    put(&env, ".gitignore", "*.log\n");
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "ignore logs"]);
+    // An uncommitted change of a tracked file goes along with the new files.
+    put(&env, "a.txt", "two\n");
+    put(&env, "new file.txt", "new\n");
+    put(&env, ".env", "KEY=secret\n");
+    put(&env, "debug.log", "ignored\n");
+    let before = git_status(&env);
+
+    let (v, copy) = edit_in(&env, "", serde_json::json!({ "new file.txt": "changed\n" }));
+    assert_eq!(copy, [".gitignore", "a.txt", "new file.txt"]);
+    assert_eq!(v["write"]["state"], "applied", "{v}");
+    assert_eq!(read(work.join("new file.txt")), "changed\n");
+    assert_eq!(read(work.join("a.txt")), "two\n");
+    assert_eq!(read(work.join(".env")), "KEY=secret\n");
+    let left = left_out_warnings(&v);
+    assert_eq!(left.len(), 1, "{v}");
+    assert!(
+        left[0].starts_with("left out of the worker's copy: .env (files git"),
+        "{left:?}"
+    );
+    assert_eq!(warnings(&v)[0], left[0]);
+    assert_eq!(git_status(&env), before);
+    assert!(no_temporary_files(&env));
+
+    let task = v["task_id"].as_str().expect("id");
+    let u = env.cmd(&["undo", task]);
+    assert_eq!(u.code, 0, "{u:?}");
+    assert_eq!(read(work.join("new file.txt")), "new\n");
+    assert_eq!(git_status(&env), before);
+}
+
+#[test]
+fn a_second_task_changes_the_file_the_first_one_made() {
+    let env = edit_env();
+    let made = env.work.path().join("src/new.rs");
+
+    let (first, _) = edit_in(&env, "", serde_json::json!({ "src/new.rs": "one\n" }));
+    assert_eq!(first["write"]["state"], "applied", "{first}");
+    assert_eq!(read(made.clone()), "one\n");
+
+    let (second, copy) = edit_in(&env, "", serde_json::json!({ "src/new.rs": "two\n" }));
+    assert_eq!(copy, ["a.txt", "src/new.rs"]);
+    assert_eq!(second["write"]["state"], "applied", "{second}");
+    assert_eq!(read(made), "two\n");
+    assert!(left_out_warnings(&second).is_empty(), "{second}");
+}
+
+#[test]
+fn a_task_below_the_repository_root_gets_the_new_files_of_all_of_it() {
+    let env = edit_env();
+    put(&env, "sub/in.txt", "in\n");
+    put(&env, "top.txt", "top\n");
+    put(&env, "sub/.env", "KEY=secret\n");
+    let before = git_status(&env);
+
+    let (v, copy) = edit_in(&env, "sub", serde_json::json!({ "in.txt": "changed\n" }));
+    assert_eq!(copy, ["a.txt", "sub/in.txt", "top.txt"]);
+    assert_eq!(v["write"]["state"], "applied", "{v}");
+    assert_eq!(read(env.work.path().join("sub/in.txt")), "changed\n");
+    assert!(left_out_warnings(&v)[0].contains(": sub/.env ("), "{v}");
+    assert_eq!(git_status(&env), before);
+    assert!(no_temporary_files(&env));
+}
+
+#[test]
+fn the_left_out_warning_appears_once_in_a_task_with_two_runs() {
+    let env = ladder_env(LADDER);
+    put(&env, ".env", "KEY=secret\n");
+    put(&env, "new.txt", "new\n");
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("cheap 1\n"), claude_writes("cheap 2\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }, { "exit_code": 0 }]),
+    );
+    let r = edit_with_check(&env, "mcheck");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(starts(&env, "claude"), 2);
+    let left = left_out_warnings(&v);
+    assert_eq!(left.len(), 1, "{v}");
+    assert!(left[0].starts_with("left out"), "{left:?}");
+    assert_eq!(warnings(&v)[0], left[0]);
+    assert!(no_temporary_files(&env));
+    assert!(no_worktree_left(&env));
+}
+
+#[test]
+fn the_left_out_warning_stays_when_the_setup_command_fails() {
+    let env = edit_env();
+    put(&env, ".env", "KEY=secret\n");
+    let r = env.run(
+        &[
+            "--cli", "claude", "--kind", "edit", "--setup", "exit 3", "--json", "Change",
+        ],
+        "",
+    );
+    let v = r.json();
+    assert_eq!(v["error"]["kind"], "setup_failed", "{r:?}");
+    assert_eq!(left_out_warnings(&v).len(), 1, "{v}");
+}
+
+fn refers(task_id: &str, agent: &str, goal: &str) -> ContextRef {
+    ContextRef {
+        task_id: task_id.into(),
+        agent: agent.into(),
+        goal: goal.into(),
+    }
+}
+
+/// The prompt and the spec a finished task left in its run folder.
+fn told(done: &Finished) -> (String, Value) {
+    let dir = done.run_dir.clone().expect("run folder");
+    (
+        read(dir.join("prompt.txt")),
+        read_json(&dir.join("spec.json")),
+    )
+}
+
+#[tokio::test]
+async fn context_tells_what_ended_in_this_folder_and_where_its_changes_are() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n"), {}]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let run = async |wanted: TaskRequest| {
+        runner
+            .execute(runner.prepare(wanted), std::future::pending())
+            .await
+    };
+    let first = run(request(&env, TaskKind::Edit, None)).await;
+    assert_eq!(first.result.error, None, "{:?}", first.result);
+    let mut wanted = request(&env, TaskKind::Explore, None);
+    let other = tempfile::tempdir().expect("tempdir");
+    wanted.cwd = Some(other.path().to_path_buf());
+    let elsewhere = run(wanted).await;
+    let unfinished = runner.prepare(request(&env, TaskKind::Explore, None));
+    let refs = vec![
+        refers(&first.result.task_id, "coder", "Change a.txt"),
+        refers(&elsewhere.result.task_id, "other", "in another folder"),
+        refers(unfinished.task_id(), "slow", "not ended"),
+        refers("../nope", "bad", "not an id"),
+    ];
+
+    for (expected, undo) in [
+        ("(in the working directory)", true),
+        ("(taken back, not in the working directory)", false),
+    ] {
+        let mut wanted = request(&env, TaskKind::Review, None);
+        wanted.context = refs.clone();
+        let done = run(wanted).await;
+        let (prompt, spec) = told(&done);
+        assert!(prompt.contains("[1] @coder, ended ok\n"), "{prompt}");
+        assert!(
+            prompt.contains(&format!("Changed files: a.txt {expected}")),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("[2]"), "{prompt}");
+        assert_eq!(spec["context"].as_array().map(Vec::len), Some(1), "{spec}");
+        assert_eq!(spec["context"][0]["goal"], "Change a.txt");
+        if undo {
+            runner
+                .act_on_changes(&first.result.task_id, Action::Undo)
+                .await
+                .expect("undo");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn context_of_a_task_that_waits_at_the_write_gate_has_the_result_it_waited_for() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("two\n"), {}]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let first = runner.prepare(request(&env, TaskKind::Edit, None));
+    let mut wanted = request(&env, TaskKind::Edit, None);
+    wanted.context = vec![refers(first.task_id(), "coder", "Change a.txt")];
+    let mut second = Some(runner.prepare(wanted));
+    let mut waiting = None;
+    let done = runner
+        .execute_observed(first, std::future::pending(), |_| {
+            // The first task holds the gate now. Its thread is held back here so that the
+            // second one reaches the gate while the first has no result yet.
+            if let Some(task) = second.take() {
+                let runner = runner.clone();
+                waiting = Some(tokio::spawn(async move {
+                    runner.execute(task, std::future::pending()).await
+                }));
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    let second = waiting.expect("started").await.expect("join");
+    let (prompt, _) = told(&second);
+    assert!(prompt.contains("[1] @coder, ended ok\n"), "{prompt}");
+    assert!(
+        prompt.contains("Changed files: a.txt (in the working directory)"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn context_stays_for_a_later_run_of_the_ladder() {
+    let env = ladder_env(LADDER);
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([{}, claude_writes("two\n"), claude_writes("three\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }, { "exit_code": 0 }]),
+    );
+    let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+    let earlier = runner
+        .execute(
+            runner.prepare(request(&env, TaskKind::Explore, None)),
+            std::future::pending(),
+        )
+        .await;
+    let mut wanted = request(&env, TaskKind::Edit, Some("mcheck"));
+    wanted.context = vec![refers(&earlier.result.task_id, "scout", "Look around")];
+    let done = runner
+        .execute(runner.prepare(wanted), std::future::pending())
+        .await;
+    assert_eq!(done.result.error, None, "{:?}", done.result);
+    assert_eq!(done.result.attempts.len(), 2);
+    let (second, spec) = told(&done);
+    let first = read(
+        done.run_dir
+            .clone()
+            .expect("run folder")
+            .join("run-1")
+            .join("prompt.txt"),
+    );
+    for prompt in [&first, &second] {
+        assert!(prompt.contains("[1] @scout, ended ok\n"), "{prompt}");
+    }
+    assert!(second.contains("<<<EARLIER"), "{second}");
+    assert_eq!(spec["context"][0]["agent"], "scout", "{spec}");
+}

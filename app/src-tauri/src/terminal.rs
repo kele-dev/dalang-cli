@@ -10,12 +10,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use mandor_core::tr;
 use mandor_term::{Terminal, plan};
 use serde::Serialize;
 use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::AppState;
+use crate::commands::{no_team_yet, team_deleted};
+use crate::config::open_folder_first;
 
 /// The open sessions, by id.
 #[derive(Debug, Default)]
@@ -28,10 +31,15 @@ impl TermHub {
     fn get(&self, id: u32) -> Result<Arc<Terminal>, String> {
         self.sessions
             .lock()
-            .map_err(|_| "terminal rusak".to_string())?
+            .map_err(|_| broken())?
             .get(&id)
             .cloned()
-            .ok_or_else(|| "terminal ini sudah ditutup".to_string())
+            .ok_or_else(|| {
+                tr!(
+                    "this terminal is already closed",
+                    "terminal ini sudah ditutup"
+                )
+            })
     }
 
     /// Sessions whose program still runs.
@@ -51,6 +59,10 @@ impl TermHub {
             s.clear();
         }
     }
+}
+
+fn broken() -> String {
+    tr!("the terminal is broken", "terminal rusak")
 }
 
 /// What the window gets from a session.
@@ -80,12 +92,9 @@ pub(crate) fn terminal_open(
 ) -> Result<TermInfo, String> {
     let (main, host) = {
         let c = state.config();
-        let p = c.project(&project).ok_or("Buka folder proyeknya dulu")?;
-        let team_id = p
-            .team_id
-            .clone()
-            .ok_or("Folder ini belum punya Tim. Pilih atau susun Tim dulu")?;
-        let team = c.team(&team_id).ok_or("Tim folder ini sudah dihapus")?;
+        let p = c.project(&project).ok_or_else(open_folder_first)?;
+        let team_id = p.team_id.clone().ok_or_else(no_team_yet)?;
+        let team = c.team(&team_id).ok_or_else(team_deleted)?;
         (team.main.clone(), crate::engine::host_env(&c.settings))
     };
     let spec = plan(
@@ -111,7 +120,7 @@ pub(crate) fn terminal_open(
         .terms
         .sessions
         .lock()
-        .map_err(|_| "terminal rusak".to_string())?
+        .map_err(|_| broken())?
         .insert(id, Arc::new(terminal));
     Ok(TermInfo {
         id,

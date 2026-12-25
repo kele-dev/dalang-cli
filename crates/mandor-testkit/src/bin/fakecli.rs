@@ -6,6 +6,9 @@
 //!   "stdin_mode": "all", "write_files": { "src/a.txt": "new text\n" }, "delete_files": [] }
 //! ```
 //!
+//! With `"runs": [ {...}, {...} ]`, the n-th start also takes the keys of the n-th entry (the
+//! last one repeats), and its record is kept in `<name>.record.<n>.json` as well.
+//!
 //! `write_file` is an absolute path (a file outside the worker's folder); `write_files` and
 //! `delete_files` are relative to the working directory, like an agent editing its repo.
 //!
@@ -37,10 +40,11 @@ fn main() {
         .unwrap_or("fakecli")
         .to_string();
 
-    let config: Value = std::fs::read_to_string(dir.join(format!("{name}.fake.json")))
+    let mut config: Value = std::fs::read_to_string(dir.join(format!("{name}.fake.json")))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
+    let run = next_run(&dir, &name, &mut config);
 
     if config.get("stdin_mode").and_then(Value::as_str) == Some("codex_app_server") {
         app_server(&dir, &name, &config);
@@ -67,6 +71,12 @@ fn main() {
         "stdin": stdin,
     });
     let _ = std::fs::write(dir.join(format!("{name}.record.json")), record.to_string());
+    if let Some(n) = run {
+        let _ = std::fs::write(
+            dir.join(format!("{name}.record.{n}.json")),
+            record.to_string(),
+        );
+    }
 
     // Optional misbehaviour: write a file in the working directory.
     if let Some(file) = config.get("write_file").and_then(Value::as_str) {
@@ -107,6 +117,24 @@ fn main() {
     }
     let code = config.get("exit_code").and_then(Value::as_i64).unwrap_or(0);
     std::process::exit(i32::try_from(code).unwrap_or(1));
+}
+
+/// With `runs` in the config, counts this start and applies its entry.
+fn next_run(dir: &std::path::Path, name: &str, config: &mut Value) -> Option<usize> {
+    let runs = config.get("runs")?.as_array()?.clone();
+    let counter = dir.join(format!("{name}.count"));
+    let n = std::fs::read_to_string(&counter)
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0)
+        + 1;
+    let _ = std::fs::write(&counter, n.to_string());
+    let entry = runs.get(n - 1).or_else(|| runs.last())?.as_object()?;
+    let config = config.as_object_mut()?;
+    for (key, value) in entry {
+        config.insert(key.clone(), value.clone());
+    }
+    Some(n)
 }
 
 /// A scripted `codex app-server` session (see the module docs).

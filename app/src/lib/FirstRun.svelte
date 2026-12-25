@@ -1,26 +1,31 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { api, errorText, type Detection } from "./api";
+  import { lang, t } from "./i18n";
+  import LanguageChoice from "./LanguageChoice.svelte";
   import { store } from "./store.svelte";
   import WorkerTable from "./WorkerTable.svelte";
 
   let detection: Detection | null = $state(null);
   let error: string | null = $state(null);
 
-  onMount(async () => {
+  // Again in a new language: the texts of the login modes come from Rust.
+  $effect(() => {
+    void lang();
+    untrack(() => void detect());
+  });
+
+  async function detect() {
     try {
       detection = await api.detect();
     } catch (e) {
       error = errorText(e);
     }
-  });
+  }
 
   async function done(next: "teams" | "settings" | "conversation") {
     try {
-      if (store.info) {
-        const settings = await api.saveSettings({ ...store.info.settings, first_run_done: true });
-        store.info.settings = settings;
-      }
+      await store.saveSettings({ first_run_done: true });
     } catch (e) {
       store.error = errorText(e);
     }
@@ -32,26 +37,30 @@
 
 <div class="modal-back">
   <div class="modal">
-    <h1>Selamat datang di Mandor</h1>
+    <LanguageChoice />
+    <h1>{t("Welcome to Mandor", "Selamat datang di Mandor")}</h1>
     <p class="muted">
-      Ini CLI yang Mandor temukan di komputermu. Tiap pasangan CLI dan mode login ditandai boleh atau
-      ditolak menurut tabel ToS. Mandor tidak membaca isi kredensial apa pun, dan login langganan
-      Claude tidak pernah dibaca atau disimpan.
+      {t(
+        "These are the CLIs Mandor found on your computer. Each pair of CLI and login mode is marked as allowed or refused according to the ToS table. Mandor reads no credentials, and a Claude subscription login is never read or stored.",
+        "Ini CLI yang Mandor temukan di komputermu. Tiap pasangan CLI dan mode login ditandai boleh atau ditolak menurut tabel ToS. Mandor tidak membaca isi kredensial apa pun, dan login langganan Claude tidak pernah dibaca atau disimpan.",
+      )}
     </p>
     {#if error}<p class="bad">{error}</p>{/if}
     {#if detection}
       <WorkerTable report={detection.report} {detection} />
     {:else if !error}
-      <p class="muted">Memeriksa…</p>
+      <p class="muted">{t("Checking…", "Memeriksa…")}</p>
     {/if}
     <p>
-      Langkah berikutnya: susun Tim (agen utama dan sampai tiga agen pembantu), lalu buka folder
-      proyek. Kalau butuh API key, simpan di Pengaturan.
+      {t(
+        "Next: set up a team (a main agent and up to three helpers), then open a project folder. If you need an API key, save it in Settings.",
+        "Langkah berikutnya: susun Tim (agen utama dan sampai tiga agen pembantu), lalu buka folder proyek. Kalau butuh API key, simpan di Pengaturan.",
+      )}
     </p>
     <div class="actions">
-      <button onclick={() => done("settings")}>Simpan API key dulu</button>
-      <button onclick={() => done("conversation")}>Nanti saja</button>
-      <button class="primary" onclick={() => done("teams")}>Susun Tim</button>
+      <button onclick={() => done("settings")}>{t("Save an API key first", "Simpan API key dulu")}</button>
+      <button onclick={() => done("conversation")}>{t("Later", "Nanti saja")}</button>
+      <button class="primary" onclick={() => done("teams")}>{t("Set up a team", "Susun Tim")}</button>
     </div>
   </div>
 </div>

@@ -19,12 +19,14 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+use mandor_core::tr;
+
 use crate::AppState;
 
 /// Download progress of an update, for the window: `{ downloaded, total }` in bytes.
 pub(crate) const EVENT_UPDATE_PROGRESS: &str = "mandor://update-progress";
 
-/// The update found by the last check, kept so that "Update sekarang" installs exactly
+/// The update found by the last check, kept so that "Update now" installs exactly
 /// the version the window showed.
 #[derive(Default)]
 pub(crate) struct PendingUpdate(Mutex<Option<Update>>);
@@ -33,7 +35,7 @@ pub(crate) struct PendingUpdate(Mutex<Option<Update>>);
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum UpdateCheck {
-    /// Update checks are off in this build; `reason` says why, in Indonesian.
+    /// Update checks are off in this build; `reason` says why.
     Off { reason: String },
     /// This is the newest version.
     UpToDate { current: String },
@@ -60,7 +62,10 @@ struct Progress {
 /// Why update checks are off in this build, if they are.
 fn off_reason(app: &AppHandle) -> Option<String> {
     if cfg!(debug_assertions) {
-        return Some("Cek update mati di versi pengembangan.".into());
+        return Some(tr!(
+            "Update checks are off in development builds.",
+            "Cek update mati di versi pengembangan."
+        ));
     }
     let pubkey = app
         .config()
@@ -71,9 +76,10 @@ fn off_reason(app: &AppHandle) -> Option<String> {
         .and_then(|k| k.as_str())
         .unwrap_or_default();
     if pubkey.trim().is_empty() {
-        return Some(
-            "Versi ini belum punya kunci update, jadi Mandor tidak mengecek update.".into(),
-        );
+        return Some(tr!(
+            "This version has no update key yet, so Mandor does not check for updates.",
+            "Versi ini belum punya kunci update, jadi Mandor tidak mengecek update."
+        ));
     }
     None
 }
@@ -100,7 +106,10 @@ pub(crate) async fn update_check(
         Ok(found) => found,
         Err(e) => {
             return Ok(UpdateCheck::Failed {
-                message: format!("Tidak bisa mengecek update: {e}"),
+                message: tr!(
+                    "Cannot check for updates: {e}",
+                    "Tidak bisa mengecek update: {e}"
+                ),
             });
         }
     };
@@ -140,7 +149,12 @@ pub(crate) async fn update_install(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
-        .ok_or("Tidak ada update yang menunggu. Cek update lagi.")?;
+        .ok_or_else(|| {
+            tr!(
+                "No update is waiting. Check for updates again.",
+                "Tidak ada update yang menunggu. Cek update lagi."
+            )
+        })?;
 
     let mut downloaded: u64 = 0;
     let progress_app = app.clone();
@@ -153,7 +167,7 @@ pub(crate) async fn update_install(
             || {},
         )
         .await
-        .map_err(|e| format!("Update gagal: {e}"))?;
+        .map_err(|e| tr!("Update failed: {e}", "Update gagal: {e}"))?;
 
     // A task may have started during the download; the installer would close it.
     state.engine.set_closing(true);
@@ -164,15 +178,17 @@ pub(crate) async fn update_install(
     }
     if let Err(e) = update.install(bytes) {
         state.engine.set_closing(false);
-        return Err(format!("Update gagal: {e}"));
+        return Err(tr!("Update failed: {e}", "Update gagal: {e}"));
     }
 
     // Windows never gets here: the setup program takes over.
     app.restart()
 }
 
-fn busy_error(active: usize) -> String {
-    format!(
+pub(crate) fn busy_error(active: usize) -> String {
+    let tasks = if active == 1 { "task is" } else { "tasks are" };
+    tr!(
+        "{active} {tasks} still running or queued. Wait or cancel first, then update.",
         "{active} tugas masih berjalan atau antre. Tunggu selesai atau batalkan dulu, lalu update."
     )
 }

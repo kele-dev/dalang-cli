@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "./i18n";
   import { formatBytes, updater } from "./updater.svelte";
 
   onMount(() => updater.start());
@@ -13,32 +14,32 @@
 {#if u}
   <div class="update" role="status">
     <div class="text">
-      <strong>Mandor {u.version} tersedia</strong>
-      <span class="muted">Kamu memakai {u.current}.</span>
+      <strong>{t(`Mandor ${u.version} is available`, `Mandor ${u.version} tersedia`)}</strong>
+      <span class="muted">{t(`You use ${u.current}.`, `Kamu memakai ${u.current}.`)}</span>
       {#if updater.installing}
         <span class="muted">
           {#if percent !== null}
-            Mengunduh {percent}% ({formatBytes(updater.downloaded)} dari {formatBytes(updater.total ?? 0)}).
+            {t("Downloading", "Mengunduh")} {percent}% ({formatBytes(updater.downloaded)} {t("of", "dari")} {formatBytes(updater.total ?? 0)}).
           {:else if updater.downloaded > 0}
-            Mengunduh {formatBytes(updater.downloaded)}.
+            {t("Downloading", "Mengunduh")} {formatBytes(updater.downloaded)}.
           {:else}
-            Mulai mengunduh.
+            {t("Starting the download.", "Mulai mengunduh.")}
           {/if}
-          Setelah itu Mandor menutup, memasang update, lalu terbuka lagi.
+          {t("Then Mandor closes, installs the update and opens again.", "Setelah itu Mandor menutup, memasang update, lalu terbuka lagi.")}
         </span>
       {/if}
       {#if updater.error}<span class="bad">{updater.error}</span>{/if}
       {#if u.notes && !updater.installing}
         <details>
-          <summary>Apa yang baru</summary>
+          <summary>{t("What's new", "Apa yang baru")}</summary>
           <pre>{u.notes}</pre>
         </details>
       {/if}
     </div>
     <div class="actions">
-      <button class="small" onclick={() => updater.later()} disabled={updater.installing}>Nanti</button>
+      <button class="small" onclick={() => updater.later()} disabled={updater.installing}>{t("Later", "Nanti")}</button>
       <button class="small primary" onclick={() => updater.install()} disabled={updater.installing}>
-        {updater.installing ? "Memasang…" : "Update sekarang"}
+        {updater.installing ? t("Installing…", "Memasang…") : t("Update now", "Update sekarang")}
       </button>
     </div>
   </div>

@@ -1,16 +1,17 @@
 <script lang="ts">
-  // The right panel next to the conversation: Diff and Pekerja tabs, closed with Ctrl+J
+  // The right panel next to the conversation: Diff and Workers tabs, closed with Ctrl+J
   // and resized by dragging its left edge.
   import DiffPanel from "./DiffPanel.svelte";
+  import { t } from "./i18n";
   import { store, type PanelTab } from "./store.svelte";
   import Icon, { type IconName } from "./ui/Icon.svelte";
   import Kbd from "./ui/Kbd.svelte";
   import WorkersPanel from "./WorkersPanel.svelte";
 
-  const TABS: { id: PanelTab; label: string; icon: IconName; key: string }[] = [
+  const tabs = $derived<{ id: PanelTab; label: string; icon: IconName; key: string }[]>([
     { id: "diff", label: "Diff", icon: "diff", key: "Ctrl+Shift+D" },
-    { id: "workers", label: "Pekerja", icon: "workers", key: "Ctrl+T" },
-  ];
+    { id: "workers", label: t("Workers", "Pekerja"), icon: "workers", key: "Ctrl+T" },
+  ]);
 
   const liveCount = $derived(store.liveAll().length);
 
@@ -43,28 +44,28 @@
 <aside class="panel">
   <button
     class={["grip", { dragging }]}
-    aria-label="Ubah lebar panel (seret, atau panah kiri dan kanan)"
-    title="Seret untuk mengubah lebar"
+    aria-label={t("Change the panel width (drag, or left and right arrows)", "Ubah lebar panel (seret, atau panah kiri dan kanan)")}
+    title={t("Drag to change the width", "Seret untuk mengubah lebar")}
     onpointerdown={startDrag}
     onkeydown={keyResize}
   ></button>
   <div class="tabs" role="tablist">
-    {#each TABS as t (t.id)}
+    {#each tabs as tab (tab.id)}
       <button
         role="tab"
-        aria-selected={store.panelTab === t.id}
-        class={["tab", { on: store.panelTab === t.id }]}
-        title={t.key}
-        onclick={() => store.setPanel(true, t.id)}
+        aria-selected={store.panelTab === tab.id}
+        class={["tab", { on: store.panelTab === tab.id }]}
+        title={tab.key}
+        onclick={() => store.setPanel(true, tab.id)}
       >
-        <Icon name={t.icon} size={15} />
-        {t.label}
-        {#if t.id === "workers" && liveCount}<span class="count">{liveCount}</span>{/if}
+        <Icon name={tab.icon} size={15} />
+        {tab.label}
+        {#if tab.id === "workers" && liveCount}<span class="count">{liveCount}</span>{/if}
       </button>
     {/each}
     <span class="spacer"></span>
     <span class="hint"><Kbd>Ctrl+J</Kbd></span>
-    <button class="icon-btn" title="Tutup panel (Ctrl+J)" onclick={() => store.setPanel(false)}>
+    <button class="icon-btn" title={t("Close the panel (Ctrl+J)", "Tutup panel (Ctrl+J)")} onclick={() => store.setPanel(false)}>
       <Icon name="close" size={15} />
     </button>
   </div>

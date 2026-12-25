@@ -17,7 +17,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use mandor_adapters::HostEnv;
 use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
-use mandor_core::{AgentEvent, ApplyMode, ApprovalAnswer, Timeouts, WorkerResult, Ymd};
+use mandor_core::{
+    AgentEvent, ApplyMode, ApprovalAnswer, AuthMode, CliId, ContextRef, TaskKind, Timeouts,
+    WorkerResult, Ymd, tr,
+};
 use mandor_runner::{LiveInput, Runner, TaskRequest};
 use mandor_store::Origin;
 use serde::Serialize;
@@ -65,15 +68,42 @@ pub(crate) struct TaskInfo {
     pub origin: &'static str,
 }
 
-/// How a task that writes should run, from the folder's settings and the message.
+impl TaskInfo {
+    /// A new run starts: the window shows the worker that has the task now.
+    fn take_next_run(&mut self, cli: CliId, model: Option<String>, auth: AuthMode) {
+        self.cli = cli.as_str().to_string();
+        self.cli_name = cli.display_name();
+        self.auth = auth.as_str().to_string();
+        self.model = model;
+    }
+}
+
+/// How a task from the window should run, from the folder's settings and the message.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WriteOptions {
+pub(crate) struct TaskOptions {
     pub mode: WriteMode,
     pub accept: Option<String>,
     /// Run in the fresh worktree before the worker (`/setup`).
     pub setup: Option<String>,
     /// From `@path` in the message.
     pub scope: Vec<String>,
+    /// The folder's time limit (`/batas`); it holds for tasks that read too.
+    pub limit_minutes: Option<u32>,
+    /// The folder's budget per task (`/anggaran`).
+    pub budget_usd: Option<f64>,
+    /// The earlier tasks of the conversation, oldest first.
+    pub context: Vec<ContextRef>,
+}
+
+/// The time limits of a task: those of its kind, with the total from the folder when it
+/// has one. A worker may not be silent for longer than the whole task may take.
+fn task_timeouts(kind: TaskKind, limit_minutes: Option<u32>) -> Timeouts {
+    let mut t = Timeouts::for_kind(kind);
+    if let Some(minutes) = limit_minutes {
+        t.total_ms = u64::from(minutes) * 60 * 1000;
+        t.idle_ms = t.idle_ms.min(t.total_ms);
+    }
+    t
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -268,7 +298,24 @@ impl Engine {
 
     /// One event of the worker, for the window.
     pub fn step(&self, app: &AppHandle, task_id: &str, event: &AgentEvent) {
-        let _ = app.emit(EVENT_STEP, StepEvent { task_id, event });
+        if let AgentEvent::NextRun {
+            cli, model, auth, ..
+        } = event
+        {
+            let info = self.update(task_id, |i| i.take_next_run(*cli, model.clone(), *auth));
+            if let Some(i) = &info {
+                let _ = app.emit(EVENT_TASK, i);
+            }
+        }
+        // The only way events reach the window.
+        let shown = event.for_display();
+        let _ = app.emit(
+            EVENT_STEP,
+            StepEvent {
+                task_id,
+                event: &shown,
+            },
+        );
         if let AgentEvent::ApprovalRequest { kind, .. } = event {
             let info = {
                 let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -331,15 +378,19 @@ impl Engine {
         team: &Team,
         mention: &str,
         goal: String,
-        write: WriteOptions,
+        options: TaskOptions,
     ) -> Result<TaskInfo, String> {
         let goal = goal.trim().to_string();
         if goal.is_empty() {
-            return Err("Tulis tugasnya setelah nama agen".into());
+            return Err(tr!(
+                "Write the task after the agent's name",
+                "Tulis tugasnya setelah nama agen"
+            ));
         }
         let issues = team::check_team(team, policy_ctx(&self.runner()));
         if !team::is_valid(&issues) {
-            return Err(format!(
+            return Err(tr!(
+                "The team {} does not pass the ToS check yet; open Team to fix it",
                 "Tim {} belum lolos pemeriksaan ToS; buka Tim untuk memperbaikinya",
                 team.name
             ));
@@ -347,20 +398,21 @@ impl Engine {
         let index = match team::resolve_mention(team, mention) {
             Some(Target::Helper(i)) => i,
             Some(Target::Main) => {
-                return Err(
-                    "Agen utama dipakai di layar kerja mulai v0.4. Untuk sekarang, kirim tugas ke agen pembantu dengan @peran"
-                        .into(),
-                );
+                return Err(tr!(
+                    "The main agent is in the Terminal tab. Send tasks to a helper with @role",
+                    "Agen utama ada di tab Terminal. Kirim tugas ke agen pembantu dengan @peran"
+                ));
             }
             None => {
                 let names = team::helper_mentions(team)
                     .iter()
-                    .map(|m| format!("@{m}"))
+                    .map(|m| format!("@{}", team::mention_label(m)))
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Err(format!(
+                return Err(tr!(
+                    "No agent @{} in the team {}. Choose from: {names}",
                     "Tidak ada agen @{} di Tim {}. Pilihannya: {names}",
-                    mention.trim_start_matches('@'),
+                    team::mention_label(mention.trim_start_matches('@')),
                     team.name
                 ));
             }
@@ -368,23 +420,24 @@ impl Engine {
         let helper = team
             .helpers
             .get(index)
-            .ok_or_else(|| "agen tidak ditemukan".to_string())?;
+            .ok_or_else(|| tr!("agent not found", "agen tidak ditemukan"))?;
         let writes = helper.role.writes();
-        if writes && write.mode == WriteMode::ReadOnly {
-            return Err(format!(
+        if writes && options.mode == WriteMode::ReadOnly {
+            return Err(tr!(
+                "This folder is read only, so the task for the {} was not sent. Press Shift+Tab to change the mode",
                 "Folder ini dalam mode baca saja, jadi tugas untuk {} tidak dikirim. Tekan Shift+Tab untuk mengganti mode",
                 helper.role.label()
             ));
         }
-        let setup = if writes { write.setup.clone() } else { None };
+        let setup = if writes { options.setup.clone() } else { None };
         let (scope, accept, apply) = if writes {
-            let scope = mandor_core::scope::normalize_all(&write.scope)
-                .map_err(|e| format!("Scope tidak valid: {}", e.message))?;
-            let apply = match write.mode {
+            let scope = mandor_core::scope::normalize_all(&options.scope)
+                .map_err(|e| tr!("Invalid scope: {}", "Scope tidak valid: {}", e.message))?;
+            let apply = match options.mode {
                 WriteMode::Auto => ApplyMode::Auto,
                 _ => ApplyMode::Manual,
             };
-            (scope, write.accept.clone(), Some(apply))
+            (scope, options.accept.clone(), Some(apply))
         } else {
             (vec![], None, None)
         };
@@ -407,7 +460,7 @@ impl Engine {
                 .map(str::to_string),
             auth: helper.agent.auth,
             cwd: Some(project.clone()),
-            timeouts: Timeouts::default(),
+            timeouts: task_timeouts(helper.role.task_kind(), options.limit_minutes),
             origin: Origin::App,
             // Experimental adapters run only when turned on in Settings, which sets
             // MANDOR_EXPERIMENTAL for the runner; a task cannot turn them on by itself.
@@ -416,6 +469,9 @@ impl Engine {
             accept: accept.clone(),
             apply: apply.unwrap_or_default(),
             setup,
+            route: None,
+            budget_usd: options.budget_usd,
+            context: options.context,
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),
@@ -507,22 +563,40 @@ impl Engine {
     }
 }
 
-/// The message of a failed apply, undo or discard, in Indonesian for the window. The
-/// runner's English text follows in brackets.
+/// The message of a failed apply, undo or discard, for the window. The runner's text
+/// follows in brackets.
 pub(crate) fn explain_change_error(e: &mandor_core::MandorError) -> String {
     let m = &e.message;
     let plain = if m.starts_with("cannot undo") {
-        "Undo tidak bisa: file-nya sudah berubah lagi sejak diterapkan. Tidak ada yang diubah."
+        tr(
+            "Cannot undo: the files changed again after they were applied. Nothing was changed.",
+            "Undo tidak bisa: file-nya sudah berubah lagi sejak diterapkan. Tidak ada yang diubah.",
+        )
     } else if m.starts_with("cannot apply") {
-        "Belum bisa diterapkan: foldermu berubah di tempat yang sama. Tidak ada yang ditimpa."
+        tr(
+            "Cannot apply yet: your folder changed in the same places. Nothing was overwritten.",
+            "Belum bisa diterapkan: foldermu berubah di tempat yang sama. Tidak ada yang ditimpa.",
+        )
     } else if m.contains("outside the scope") {
-        "Ada file di luar scope. Pilih Terapkan semua kalau kamu tetap mau."
+        tr(
+            "Some files are outside the scope. Choose Apply all if you still want them.",
+            "Ada file di luar scope. Pilih Terapkan semua kalau kamu tetap mau.",
+        )
     } else if m.contains("undo them first") {
-        "Perubahan ini sudah diterapkan. Undo dulu sebelum membuangnya."
+        tr(
+            "These changes are already applied. Undo them before you discard them.",
+            "Perubahan ini sudah diterapkan. Undo dulu sebelum membuangnya.",
+        )
     } else if m.contains("another apply or undo") {
-        "Masih ada terapkan atau undo lain yang berjalan. Coba lagi sebentar."
+        tr(
+            "Another apply or undo is still running. Try again in a moment.",
+            "Masih ada terapkan atau undo lain yang berjalan. Coba lagi sebentar.",
+        )
     } else if m.contains("behind a link to another folder") {
-        "Ada file yang lewat link ke folder lain. Demi keamanan, Mandor tidak mengubahnya."
+        tr(
+            "A file goes through a link to another folder. To be safe, Mandor does not change it.",
+            "Ada file yang lewat link ke folder lain. Demi keamanan, Mandor tidak mengubahnya.",
+        )
     } else {
         return m.clone();
     };
@@ -591,6 +665,49 @@ mod tests {
             .await
             .expect("the task must start after resume")
             .expect("the waiter must not panic");
+    }
+
+    #[test]
+    fn next_run_moves_the_live_task_to_its_new_worker() {
+        let mut info = TaskInfo {
+            task_id: "t1".into(),
+            project: String::new(),
+            team_id: String::new(),
+            agent: "reviewer".into(),
+            cli: "claude".into(),
+            cli_name: "Claude Code",
+            auth: "api_key".into(),
+            model: Some("haiku".into()),
+            kind: "review".into(),
+            goal: String::new(),
+            scope: vec![],
+            apply: None,
+            accept: None,
+            phase: Phase::Running,
+            result: None,
+            origin: "app",
+        };
+        info.take_next_run(CliId::Codex, Some("gpt-5".into()), AuthMode::Subscription);
+        assert_eq!(info.cli, "codex");
+        assert_eq!(info.cli_name, CliId::Codex.display_name());
+        assert_eq!(info.auth, "subscription");
+        assert_eq!(info.model.as_deref(), Some("gpt-5"));
+        assert_eq!(info.agent, "reviewer", "the @ name stays with the task");
+    }
+
+    #[test]
+    fn a_folder_limit_replaces_the_total_and_caps_the_idle_limit() {
+        let minute = 60 * 1000;
+        for kind in [TaskKind::Review, TaskKind::Edit] {
+            assert_eq!(task_timeouts(kind, None), Timeouts::for_kind(kind));
+        }
+        let t = task_timeouts(TaskKind::Edit, Some(90));
+        assert_eq!((t.total_ms, t.idle_ms), (90 * minute, 10 * minute));
+        let t = task_timeouts(TaskKind::Review, Some(90));
+        assert_eq!((t.total_ms, t.idle_ms), (90 * minute, 5 * minute));
+        let t = task_timeouts(TaskKind::Edit, Some(3));
+        assert_eq!((t.total_ms, t.idle_ms), (3 * minute, 3 * minute));
+        assert_eq!(t.grace_ms, Timeouts::for_kind(TaskKind::Edit).grace_ms);
     }
 
     #[test]

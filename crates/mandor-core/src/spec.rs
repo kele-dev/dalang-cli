@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::context::PastTask;
 use crate::error::{ErrorKind, MandorError};
 use crate::write::ApplyMode;
 
@@ -111,6 +112,17 @@ impl TaskKind {
     }
 }
 
+impl TaskKind {
+    /// Every kind, in the order the catalog lists them.
+    pub const ALL: [TaskKind; 5] = [
+        TaskKind::Explore,
+        TaskKind::Test,
+        TaskKind::Edit,
+        TaskKind::Review,
+        TaskKind::Research,
+    ];
+}
+
 impl fmt::Display for TaskKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
@@ -121,25 +133,40 @@ impl fmt::Display for TaskKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timeouts {
-    /// Whole run (default 15 minutes).
+    /// Whole run.
     pub total_ms: u64,
-    /// Longest stretch without output (default 120 seconds).
+    /// Longest stretch without output.
     pub idle_ms: u64,
-    /// Wait between the soft stop and the hard kill (default 10 seconds).
+    /// Wait between the soft stop and the hard kill (10 seconds for every kind).
     pub grace_ms: u64,
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
+impl Timeouts {
+    /// Limits for a task of this kind. Reading tasks get 15 minutes in all and
+    /// 5 minutes without output; writing tasks (`edit`, `test`) get 60 and 10,
+    /// because a change and its checks take longer.
+    pub fn for_kind(kind: TaskKind) -> Self {
+        let (total_min, idle_min) = if kind.is_read_only() {
+            (15, 5)
+        } else {
+            (60, 10)
+        };
         Self {
-            total_ms: 15 * 60 * 1000,
-            idle_ms: 120 * 1000,
+            total_ms: total_min * 60 * 1000,
+            idle_ms: idle_min * 60 * 1000,
             grace_ms: 10 * 1000,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl Default for Timeouts {
+    /// The reading values, the same as `for_kind(TaskKind::Explore)`.
+    fn default() -> Self {
+        Self::for_kind(TaskKind::Explore)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSpec {
     pub schema: String,
@@ -159,6 +186,13 @@ pub struct TaskSpec {
     pub apply: ApplyMode,
     pub timeouts: Timeouts,
     pub prompt_version: String,
+    /// What the task may cost in USD, all runs together. `None` is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+    /// The earlier tasks of the conversation, oldest first; filled right before the
+    /// first prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<PastTask>,
 }
 
 impl TaskSpec {
@@ -195,6 +229,12 @@ impl TaskSpec {
                 "time limits must be greater than zero",
             ));
         }
+        if self.budget_usd.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
+            return Err(MandorError::new(
+                ErrorKind::Usage,
+                "budget must be more than 0",
+            ));
+        }
         Ok(())
     }
 }
@@ -216,6 +256,8 @@ pub fn test_spec(cli: CliId, kind: TaskKind) -> TaskSpec {
         apply: ApplyMode::Auto,
         timeouts: Timeouts::default(),
         prompt_version: crate::prompt::PROMPT_VERSION.into(),
+        budget_usd: None,
+        context: vec![],
     }
 }
 
@@ -287,6 +329,22 @@ mod tests {
             apply: ApplyMode::Auto,
             timeouts: Timeouts::default(),
             prompt_version: "mandor.prompt/v0".into(),
+            budget_usd: None,
+            context: vec![],
+        }
+    }
+
+    #[test]
+    fn a_budget_must_be_finite_and_above_zero() {
+        let with = |budget| TaskSpec {
+            budget_usd: Some(budget),
+            ..spec()
+        };
+        assert!(with(0.000_001).validate().is_ok());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let e = with(bad).validate().expect_err("refused");
+            assert_eq!(e.kind, ErrorKind::Usage);
+            assert_eq!(e.message, "budget must be more than 0");
         }
     }
 
@@ -362,6 +420,26 @@ mod tests {
         v.as_object_mut().expect("object").remove("apply");
         let back: TaskSpec = serde_json::from_value(v).expect("parse");
         assert_eq!(back.apply, ApplyMode::Auto);
+    }
+
+    #[test]
+    fn timeouts_follow_the_kind() {
+        let minute = 60 * 1000;
+        for kind in [TaskKind::Explore, TaskKind::Review, TaskKind::Research] {
+            let t = Timeouts::for_kind(kind);
+            assert_eq!(
+                (t.total_ms, t.idle_ms, t.grace_ms),
+                (15 * minute, 5 * minute, 10_000)
+            );
+        }
+        for kind in [TaskKind::Edit, TaskKind::Test] {
+            let t = Timeouts::for_kind(kind);
+            assert_eq!(
+                (t.total_ms, t.idle_ms, t.grace_ms),
+                (60 * minute, 10 * minute, 10_000)
+            );
+        }
+        assert_eq!(Timeouts::default(), Timeouts::for_kind(TaskKind::Explore));
     }
 
     #[test]

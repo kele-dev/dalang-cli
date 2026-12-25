@@ -25,3 +25,5 @@ the fake `codex` prints after `turn/start` (`stdin_mode: codex_app_server`). It 
 (`codex-rs/app-server-protocol`, read 2026-12-23); the handshake, the API key login with
 `cli_auth_credentials_store="ephemeral"`, `thread/start` and `turn/start` were checked
 against a real Codex 0.180.0 the same day (the turn itself could not reach the model).
+
+`claude/model_usage_ok.jsonl` is **synthetic**: `read_only_ok.jsonl` with a `modelUsage` for a second, subagent model, following the Agent SDK cost docs (code.claude.com/docs/en/agent-sdk/cost-tracking, read 2026-12-25).

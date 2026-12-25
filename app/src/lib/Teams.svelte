@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, agentLabel, errorText, folderName, roleLabel, type Team } from "./api";
+  import { mentionLabel, t } from "./i18n";
   import { store } from "./store.svelte";
   import TeamEditor from "./TeamEditor.svelte";
 
@@ -9,7 +10,7 @@
     const id = store.editTeam;
     if (!id) return null;
     if (id.startsWith("new:")) {
-      const tpl = store.teams.templates.find((t) => `new:${t.id}` === id);
+      const tpl = store.teams.templates.find((x) => `new:${x.id}` === id);
       return tpl
         ? { ...structuredClone($state.snapshot(tpl.team)), id: "" }
         : {
@@ -20,15 +21,15 @@
             helpers: [{ role: "reviewer", cli: "codex", auth: "api_key", model: null }],
           };
     }
-    return store.teams.teams.find((t) => t.id === id) ?? null;
+    return store.teams.teams.find((x) => x.id === id) ?? null;
   });
 
   const usedBy = (id: string) => store.projects.filter((p) => p.team_id === id);
 
-  async function remove(t: Team) {
+  async function remove(team: Team) {
     error = null;
     try {
-      await api.deleteTeam(t.id);
+      await api.deleteTeam(team.id);
       await store.loadTeams();
       await store.loadProjects();
     } catch (e) {
@@ -38,7 +39,7 @@
 
   async function done(saved: Team | null) {
     store.editTeam = null;
-    // A Tim made while a folder without a Tim is open goes to that folder.
+    // A team made while a folder without a team is open goes to that folder.
     if (saved && store.project && !store.project.team_id) {
       await store.setTeam(saved.id);
     }
@@ -48,55 +49,57 @@
 <div class="page">
   {#if editing}
     {#key store.editTeam}
-      <h2>{editing.id ? `Ubah ${editing.name}` : "Tim baru"}</h2>
+      <h2>{editing.id ? t(`Edit ${editing.name}`, `Ubah ${editing.name}`) : t("New team", "Tim baru")}</h2>
       <TeamEditor initial={editing} onDone={done} />
     {/key}
   {:else}
     <p class="muted">
-      Tim adalah satu agen utama dan sampai tiga agen pembantu dengan perannya. Pemeriksaan ToS
-      terjadi saat Tim disusun. Tim disimpan di folder data Mandor, bukan di repo.
+      {t(
+        "A team is one main agent and up to three helpers, each with a role. The ToS check happens when you set up a team. Teams are stored in Mandor's data folder, not in the repo.",
+        "Tim adalah satu agen utama dan sampai tiga agen pembantu dengan perannya. Pemeriksaan ToS terjadi saat Tim disusun. Tim disimpan di folder data Mandor, bukan di repo.",
+      )}
     </p>
     {#if error}<p class="bad">{error}</p>{/if}
 
-    <h2>Mulai dari template</h2>
+    <h2>{t("Start from a template", "Mulai dari template")}</h2>
     <div class="cards">
-      {#each store.teams.templates as t (t.id)}
-        <button class="card" onclick={() => (store.editTeam = `new:${t.id}`)}>
-          <strong>{t.name}</strong>
-          <span class="muted">{t.description}</span>
+      {#each store.teams.templates as tpl (tpl.id)}
+        <button class="card" onclick={() => (store.editTeam = `new:${tpl.id}`)}>
+          <strong>{tpl.name}</strong>
+          <span class="muted">{tpl.description}</span>
         </button>
       {/each}
       <button class="card" onclick={() => (store.editTeam = "new:")}>
-        <strong>Tim kosong</strong>
-        <span class="muted">Susun sendiri dari awal</span>
+        <strong>{t("Empty team", "Tim kosong")}</strong>
+        <span class="muted">{t("Set it up yourself from scratch", "Susun sendiri dari awal")}</span>
       </button>
     </div>
 
-    <h2>Tim kamu</h2>
-    {#each store.teams.teams as t (t.id)}
+    <h2>{t("Your teams", "Tim kamu")}</h2>
+    {#each store.teams.teams as team (team.id)}
       <div class="team">
         <div class="head">
-          <strong>{t.name}</strong>
+          <strong>{team.name}</strong>
           <div class="buttons">
-            {#if store.project && store.project.team_id !== t.id}
-              <button class="small" onclick={() => store.setTeam(t.id)}>
-                Pakai untuk {folderName(store.project.path)}
+            {#if store.project && store.project.team_id !== team.id}
+              <button class="small" onclick={() => store.setTeam(team.id)}>
+                {t("Use for", "Pakai untuk")} {folderName(store.project.path)}
               </button>
             {/if}
-            <button class="small" onclick={() => (store.editTeam = t.id)}>Ubah</button>
-            <button class="small danger" onclick={() => remove(t)}>Hapus</button>
+            <button class="small" onclick={() => (store.editTeam = team.id)}>{t("Edit", "Ubah")}</button>
+            <button class="small danger" onclick={() => remove(team)}>{t("Delete", "Hapus")}</button>
           </div>
         </div>
-        <div class="muted">Utama: {agentLabel(t.main)}</div>
-        {#each t.helpers as h, i (i)}
-          <div><code>@{store.mentionsOf(t.id)[i]}</code> {roleLabel(h.role)}: {agentLabel(h)}</div>
+        <div class="muted">{t("Main", "Utama")}: {agentLabel(team.main)}</div>
+        {#each team.helpers as h, i (i)}
+          <div><code>@{mentionLabel(store.mentionsOf(team.id)[i] ?? "")}</code> {roleLabel(h.role)}: {agentLabel(h)}</div>
         {/each}
-        {#if usedBy(t.id).length}
-          <div class="muted small">Dipakai di: {usedBy(t.id).map((p) => folderName(p.path)).join(", ")}</div>
+        {#if usedBy(team.id).length}
+          <div class="muted small">{t("Used in", "Dipakai di")}: {usedBy(team.id).map((p) => folderName(p.path)).join(", ")}</div>
         {/if}
       </div>
     {:else}
-      <p class="muted">Belum ada Tim. Pilih template di atas.</p>
+      <p class="muted">{t("No teams yet. Choose a template above.", "Belum ada Tim. Pilih template di atas.")}</p>
     {/each}
   {/if}
 </div>
