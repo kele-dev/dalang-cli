@@ -155,6 +155,8 @@ pub(crate) struct Checked {
     pub worker_ok: bool,
     /// The worktree as the worker left it, without what the accept command wrote.
     pub tree: Option<String>,
+    /// The changes were never saved, so the worktree must stay for a manual recovery.
+    pub keep_worktree: bool,
 }
 
 /// Collects the changes, saves the patch, checks the scope and runs the accept check, and
@@ -186,11 +188,14 @@ pub(crate) async fn check<F: Future<Output = ()>>(
     let collected = worktree::collect(wt).await;
     let worker_ok = result.error.is_none();
     let mut tree = None;
+    let mut keep_worktree = false;
     match collected {
         Err(e) => {
             w.note = Some(e.message.clone());
+            w.state = ApplyState::Conflict;
+            keep_worktree = true;
             result.warnings.push(format!(
-                "Mandor could not collect the worker's changes: {}",
+                "Mandor could not collect the worker's changes: {}; its worktree is kept",
                 e.message
             ));
         }
@@ -200,6 +205,11 @@ pub(crate) async fn check<F: Future<Output = ()>>(
             tree = worktree::write_tree(wt).await.ok();
             if let Err(e) = fs::write(run_dir.join(PATCH_FILE), &patch) {
                 w.note = Some(format!("cannot save the patch: {e}"));
+                w.state = ApplyState::Conflict;
+                keep_worktree = true;
+                result.warnings.push(format!(
+                    "Mandor could not save the patch: {e}; the worktree is kept"
+                ));
             } else {
                 w.files = changes
                     .into_iter()
@@ -254,6 +264,7 @@ pub(crate) async fn check<F: Future<Output = ()>>(
         outcome: w,
         worker_ok,
         tree,
+        keep_worktree,
     }
 }
 
@@ -270,9 +281,12 @@ pub(crate) async fn settle(
     let Checked {
         outcome: mut w,
         worker_ok,
+        keep_worktree,
         ..
     } = checked;
-    worktree::remove(wt).await;
+    if !keep_worktree {
+        worktree::remove(wt).await;
+    }
 
     let out_of_scope = !w.out_of_scope().is_empty();
     let accept_failed = w.accept.as_ref().is_some_and(|a| !a.passed);
