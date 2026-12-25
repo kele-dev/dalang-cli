@@ -1,7 +1,7 @@
 # Improvement Backlog
 
 Project: Mandor Dev
-Last updated: 2026-12-26 (cycle 004)
+Last updated: 2026-12-26 (cycle 005)
 
 Scoring and priority bands: see the improvement-cycle skill `references/scoring.md` (Score = Impact x Confidence / Effort).
 
@@ -66,13 +66,20 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-057 | P1 | 4.0 | UX & accessibility | FirstRun close into another view leaves focus at document start | app/src/lib/FirstRun.svelte:28-36 closes modal and changes view; modal.ts:3,37 restores detached previous; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
 | IC-058 | P1 | 4.0 | UX & accessibility | Compact approval detail is a focusable unlabeled generic element | app/src/lib/ApprovalCard.svelte:41-43 compact detail tabindex=0 without role or accessible name; std: WCAG 2.2 SC 4.1.2; goal: none | S | proposed | 003 |
 | IC-059 | P1 | 4.0 | DX/CI-CD/dependencies | Pinned Actions, CLIs and dependencies have no automated updater | no .github/dependabot.yml or renovate config; std: practice; goal: none | S | proposed | 003 |
-| IC-060 | P1 | 12.0 | DX/CI-CD/dependencies | Write-scoped GH_TOKEN is exposed to every step of the dist host job | .github/workflows/release.yml:219-229 host job sets contents write and job-level GH_TOKEN inherited by download/upload-artifact/checkout steps; std: CWE-250; goal: baseline safety | S | proposed | 004 |
-| IC-061 | P1 | 12.0 | DX/CI-CD/dependencies | CI and conformance checkouts persist GITHUB_TOKEN during build scripts | .github/workflows/ci.yml:26,43,60,71,84 and conformance.yml:33 checkout without persist-credentials:false; std: CWE-522; goal: baseline safety | S | proposed | 004 |
-| IC-062 | P1 | 12.0 | DX/CI-CD/dependencies | Installers continue unverified when checksum fetch or hash tool fails | install/install.sh:161-175 and install.ps1:110-121 warn and continue; README.md:53-54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | proposed | 004 |
+| IC-060 | P1 | 12.0 | DX/CI-CD/dependencies | Write-scoped GH_TOKEN is exposed to every step of the dist host job | .github/workflows/release.yml:219-229 host job sets contents write and job-level GH_TOKEN inherited by download/upload-artifact/checkout steps; std: CWE-250; goal: baseline safety | S | done | 004 |
+| IC-061 | P1 | 12.0 | DX/CI-CD/dependencies | CI and conformance checkouts persist GITHUB_TOKEN during build scripts | .github/workflows/ci.yml:26,43,60,71,84 and conformance.yml:33 checkout without persist-credentials:false; std: CWE-522; goal: baseline safety | S | done | 004 |
+| IC-062 | P1 | 12.0 | DX/CI-CD/dependencies | Installers continue unverified when checksum fetch or hash tool fails | install/install.sh:161-175 and install.ps1:110-121 warn and continue; README.md:53-54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 004 |
 | IC-063 | P1 | 9.0 | DX/CI-CD/dependencies | Windows installer overwrites mandor.exe in place | install/install.ps1:132 Copy-Item -Force truncates before writing; install.sh:185-186 uses .new plus mv; std: practice; goal: baseline safety | S | proposed | 004 |
 | IC-064 | P1 | 6.0 | DX/CI-CD/dependencies | Release pipeline installs cargo-dist and rustup via unverified curl pipe | .github/workflows/release.yml:67,127,135 curl pipe sh without checksum; release.yml is dist-generated; std: CWE-494; goal: baseline safety | M | proposed | 004 |
 | IC-065 | P1 | 4.5 | DX/CI-CD/dependencies | Rust crate license notices are not generated or shipped | app/scripts/notices.mjs:1-4 covers npm only; Cargo.lock crates statically linked into binaries; README.md:895-898; std: practice; goal: G2 v0.5.0 | M | proposed | 004 |
 | IC-066 | P1 | 4.0 | DX/CI-CD/dependencies | Dependency audits never run between pushes | .github/workflows/ci.yml:3-7 triggers only push/pr/dispatch; std: practice; goal: none | S | proposed | 004 |
+| IC-067 | P0 | 15.0 | DX/CI-CD/dependencies | Tag refs are interpolated into release shell commands | .github/workflows/release.yml:54,80,149,202,254,286 github.ref_name and plan outputs inside run scripts; git tag names allow shell metacharacters; std: CWE-78; goal: baseline safety | S | proposed | 005 |
+| IC-068 | P1 | 12.0 | DX/CI-CD/dependencies | Installers still install unverified when the release has no checksum asset | install/install.sh:174-176 and install.ps1:120-122 warn and continue; README.md:54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | proposed | 005 |
+| IC-069 | P1 | 9.0 | DX/CI-CD/dependencies | Release tag filters differ between dist and app workflows | .github/workflows/release.yml:44-46 accepts any version tag; app-release.yml:19-22 only v-prefixed; non-v tags publish without app installer or latest.json; std: practice; goal: G2 v0.5.0 | S | proposed | 005 |
+| IC-070 | P1 | 6.0 | DX/CI-CD/dependencies | Dist host job still grants write permission to all its steps | .github/workflows/release.yml:220-221 job-level contents write; plan/build/announce keep job-level GH_TOKEN at 57,113,179,298; std: CWE-250; goal: baseline safety | M | proposed | 005 |
+| IC-071 | P1 | 6.0 | DX/CI-CD/dependencies | Dead announce job carries GH_TOKEN and only checks out | .github/workflows/release.yml:288-302 announce job has env GH_TOKEN and only actions/checkout, no announce step; std: practice; goal: G2 v0.5.0 | S | proposed | 005 |
+| IC-072 | P1 | 6.0 | DX/CI-CD/dependencies | Tag-push releases are not gated by CI tests or audits | .github/workflows/ci.yml:3-7 runs only push main, PR, dispatch; app-release.yml:19-22 and release.yml:41-46 build on tag without tests or audits; std: practice; goal: G1 baseline CI | M | proposed | 005 |
+| IC-073 | P1 | 6.0 | DX/CI-CD/dependencies | Signing key is inherited by cargo and npm build children during signed build | .github/workflows/app-release.yml:84-93 puts TAURI_SIGNING_PRIVATE_KEY and password in npm run tauri build env; src-tauri/build.rs and cargo build scripts inherit; std: CWE-200; goal: baseline safety | M | proposed | 005 |
 
 ## Archive
 
