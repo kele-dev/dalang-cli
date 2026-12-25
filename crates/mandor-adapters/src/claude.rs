@@ -141,7 +141,10 @@ impl Decoder for ClaudeDecoder {
             }
             "assistant" => content_blocks(&v)
                 .filter_map(|b| match str_field(b, "type").as_deref() {
-                    Some("text") => str_field(b, "text").map(|text| AgentEvent::Message { text }),
+                    Some("text") => str_field(b, "text").map(|text| AgentEvent::Message {
+                        part_of: None,
+                        text,
+                    }),
                     Some("thinking") => {
                         str_field(b, "thinking").map(|text| AgentEvent::Reasoning { text })
                     }
@@ -197,11 +200,8 @@ fn tool_detail(input: Option<&Value>) -> Option<String> {
 /// The changed lines of a call of one of the editing tools, from its input.
 fn tool_diff(name: &str, input: Option<&Value>) -> Option<String> {
     fn replace(diff: &mut DiffLines, edit: &Value) {
-        for (mark, key) in [('-', "old_string"), ('+', "new_string")] {
-            if let Some(text) = edit.get(key).and_then(Value::as_str) {
-                diff.add(Some(mark), text);
-            }
-        }
+        let text = |key| edit.get(key).and_then(Value::as_str).unwrap_or_default();
+        diff.replace(text("old_string"), text("new_string"));
     }
     let input = input?;
     let mut diff = DiffLines::default();
@@ -348,6 +348,61 @@ mod tests {
     use super::*;
     use crate::HostEnv;
     use mandor_core::TaskKind;
+
+    fn edit(old: &str, new: &str) -> Option<String> {
+        let input = serde_json::json!({"old_string": old, "new_string": new});
+        tool_diff("Edit", Some(&input))
+    }
+
+    fn numbered(word: &str, n: usize) -> String {
+        (1..=n).map(|i| format!("{word} {i}\n")).collect()
+    }
+
+    #[test]
+    fn an_edit_leaves_out_the_lines_both_texts_share() {
+        let head = numbered("head", 30);
+        let tail = numbered("tail", 30);
+        assert_eq!(
+            edit(&format!("{head}a\n{tail}"), &format!("{head}b\n{tail}")).as_deref(),
+            Some("-a\n+b")
+        );
+        // Only added or only removed lines, with repeated ones around them.
+        assert_eq!(edit("x\ny", "x\ny\nz").as_deref(), Some("+z"));
+        assert_eq!(edit("x\nx\nx", "x\nx").as_deref(), Some("-x"));
+        assert_eq!(edit("x\r\ny\r\n", "x\nz\n").as_deref(), Some("-y\n+z"));
+        assert_eq!(edit(&head, &head), None);
+        assert_eq!(edit("", ""), None);
+    }
+
+    #[test]
+    fn a_long_edit_still_shows_its_new_lines() {
+        let marks = |d: &str| {
+            let of = |m| d.lines().filter(|l| l.starts_with(m)).count();
+            (of('-'), of('+'))
+        };
+        let many = numbered("line", 50);
+        let d = edit(&many, &numbered("new", 50)).expect("diff");
+        assert_eq!(marks(&d), (10, 10));
+        // What one side does not need, the other one takes.
+        let d = edit(&many, "one\ntwo").expect("diff");
+        assert_eq!(marks(&d), (18, 2));
+        let d = edit("one", &numbered("new", 50)).expect("diff");
+        assert_eq!(marks(&d), (1, 19));
+
+        let long = "o".repeat(9_000);
+        let d = edit(&long, &"n".repeat(9_000)).expect("diff");
+        assert_eq!((d.chars().count(), marks(&d)), (2_000, (1, 1)));
+        assert!(d.matches('n').count() >= 990);
+        let d = edit(&long, "new").expect("diff");
+        assert_eq!(d.chars().count(), 2_000);
+        assert!(d.ends_with("\n+new"));
+
+        let edits: Vec<_> = (0..30)
+            .map(|i| serde_json::json!({"old_string": format!("o{i}"), "new_string": format!("n{i}")}))
+            .collect();
+        let d = tool_diff("MultiEdit", Some(&serde_json::json!({"edits": edits}))).expect("diff");
+        assert_eq!(marks(&d), (10, 10));
+    }
 
     fn spec() -> TaskSpec {
         mandor_core::spec::test_spec(CliId::Claude, TaskKind::Explore)

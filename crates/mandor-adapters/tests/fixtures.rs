@@ -437,3 +437,35 @@ fn codex_app_server_output_and_diffs() {
         ]
     );
 }
+
+/// The ids of the pieces of streamed messages, in order.
+fn parts(events: &[AgentEvent]) -> Vec<Option<&str>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Message { part_of, .. } => Some(part_of.as_deref()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pieces_of_one_message_carry_one_id() {
+    let (events, _) = decode(
+        OpencodeDecoder::default(),
+        &fixture("opencode/read_only_ok.jsonl"),
+    );
+    assert_eq!(parts(&events), [Some("msg_2"), Some("msg_2")]);
+
+    let (events, _) = decode(AgyDecoder::default(), &fixture("agy/read_only_ok.jsonl"));
+    assert_eq!(parts(&events), [Some("0"), Some("0")]);
+    let step = |state: &str, text: &str| {
+        serde_json::json!({"event": "step_update", "step_update": {
+            "step_type": "agent_response", "state": state, "text_delta": text,
+        }})
+        .to_string()
+    };
+    let lines = [step("ACTIVE", "a"), step("DONE", "b"), step("ACTIVE", "c")].join("\n");
+    let (events, _) = decode(AgyDecoder::default(), lines.as_bytes());
+    assert_eq!(parts(&events), [Some("0"), Some("0"), Some("1")]);
+}

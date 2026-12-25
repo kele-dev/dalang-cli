@@ -98,6 +98,8 @@ impl Adapter for AgyAdapter {
 pub struct AgyDecoder {
     text: String,
     tool_steps: Vec<u64>,
+    /// Counts the messages of the answer that are over; it names the one being written.
+    message: u32,
 }
 
 /// An event's fields may sit under a key named after the event or at the top level.
@@ -148,7 +150,13 @@ impl AgyDecoder {
             && step_type == "agent_response"
         {
             self.text.push_str(&delta);
-            out.push(AgentEvent::Message { text: delta });
+            out.push(AgentEvent::Message {
+                text: delta,
+                part_of: Some(self.message.to_string()),
+            });
+        }
+        if step_type == "agent_response" && state == "DONE" {
+            self.message += 1;
         }
         if step_type == "tool" {
             let name = str_field(p, "tool_name")

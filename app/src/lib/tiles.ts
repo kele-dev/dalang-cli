@@ -137,14 +137,30 @@ function split(text: string): string[] {
   return text.replace(/\r\n/g, "\n").replace(/\n+$/, "").split("\n");
 }
 
+/** Whether the last of the messages, together, say `text`: a final that repeats them. */
+function endsIn(messages: string[], text: string): boolean {
+  let tail = "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    tail = messages[i] + tail;
+    if (tail.length < text.length) continue;
+    const said = plain(tail);
+    if (said === text) return true;
+    if (said.length > text.length) break;
+  }
+  return false;
+}
+
+/** Whether `text` is the error again; the error's own text may be cut. */
+function repeats(text: string, error: string): boolean {
+  const cut = error.replace(/\.\.\.$/, "");
+  return cut === error ? text === error : text.startsWith(cut);
+}
+
 /** The lines a step draws at least, to know how far back to read. */
-function weight(e: AgentEvent, joined: boolean): number {
+function weight(e: AgentEvent): number {
   switch (e.type) {
-    case "message": {
-      const breaks = plain(e.text).split("\n").length;
-      // A piece of a streamed message adds only its line breaks.
-      return joined ? breaks - 1 : e.text ? breaks : 0;
-    }
+    case "message":
+      return e.text ? plain(e.text).split("\n").length : 0;
     case "reasoning":
       return e.text.trim() ? 1 : 0;
     case "tool_call":
@@ -173,25 +189,24 @@ interface Block {
 /**
  * A task's steps as terminal lines, at most `limit`. Only the newest steps that fill the
  * limit are read. A result is written under its call: by `call_id`, and without one under
- * the oldest open call. `joinMessages` is for a CLI that streams a message in pieces.
+ * the oldest open call.
  */
-export function linesOf(steps: AgentEvent[], limit = TILE_LINES, joinMessages = false): Line[] {
+export function linesOf(steps: AgentEvent[], limit = TILE_LINES): Line[] {
   if (limit <= 0) return [];
   let start = steps.length;
-  for (let found = 0; start > 0 && found < limit; start--) found += weight(steps[start - 1]!, joinMessages);
+  for (let found = 0; start > 0 && found < limit; start--) found += weight(steps[start - 1]!);
 
   const blocks: Block[] = [];
   let open: Block[] = [];
-  let said: string | null = null;
-  /** All pieces so far: the final of a CLI that streams holds them together. */
-  let streamed = "";
-  let stream: { block: Block; text: string; id: number } | null = null;
+  /** The messages of this run, and its last error: a final may repeat them. */
+  let messages: string[] = [];
+  let failed: string | null = null;
 
   for (let i = start; i < steps.length; i++) {
     const e = steps[i]!;
     const id = stepId(e);
-    const lines = (kind: LineKind, text: string, first = "", rest = first, from = 0): Line[] =>
-      split(text).map((t, n) => ({ key: `${id}:${from + n}`, kind, text: (n ? rest : first) + t }));
+    const lines = (kind: LineKind, text: string, first = "", rest = first): Line[] =>
+      split(text).map((t, n) => ({ key: `${id}:${n}`, kind, text: (n ? rest : first) + t }));
     const add = (head: Line[]): Block => {
       const block: Block = { head, result: [], shell: false, open: false };
       blocks.push(block);
@@ -207,24 +222,11 @@ export function linesOf(steps: AgentEvent[], limit = TILE_LINES, joinMessages = 
               text: t,
             }))
         : [];
-    // What draws nothing, such as usage, does not break a streamed message.
-    if (e.type !== "message" && weight(e, false) > 0) stream = null;
-
     switch (e.type) {
       case "message": {
-        if (joinMessages) {
-          if (!stream) stream = { block: add([]), text: "", id };
-          stream.text += e.text;
-          streamed += e.text;
-          said = plain(stream.text);
-          const key = stream.id;
-          stream.block.head = said ? split(said).map((t, n) => ({ key: `${key}:${n}`, kind: "text", text: t })) : [];
-        } else {
-          const text = plain(e.text);
-          if (!text) break;
-          said = text;
-          add(lines("text", text));
-        }
+        messages.push(e.text);
+        const text = plain(e.text);
+        if (text) add(lines("text", text));
         break;
       }
       case "reasoning":
@@ -262,6 +264,7 @@ export function linesOf(steps: AgentEvent[], limit = TILE_LINES, joinMessages = 
         add([...lines("tool", `± ${e.change} ${e.path}`), ...diff(e.diff)]);
         break;
       case "error":
+        failed = e.message;
         add(lines("bad", e.message, "! ", "  "));
         break;
       case "approval_request":
@@ -280,6 +283,8 @@ export function linesOf(steps: AgentEvent[], limit = TILE_LINES, joinMessages = 
       case "next_run":
         // The calls of the run before never get a result.
         open = [];
+        messages = [];
+        failed = null;
         add(lines("note", `↻ Percobaan ${e.number}: ${e.worker}. ${e.reason}`));
         break;
       case "steered":
@@ -287,8 +292,9 @@ export function linesOf(steps: AgentEvent[], limit = TILE_LINES, joinMessages = 
         break;
       case "final": {
         const text = plain(e.text);
-        // It repeats the last message.
-        if (text && text !== said && text !== plain(streamed)) add(lines(e.is_error ? "bad" : "text", text));
+        if (!text || endsIn(messages, text)) break;
+        if (e.is_error && failed !== null && repeats(text, failed)) break;
+        add(lines(e.is_error ? "bad" : "text", text));
         break;
       }
     }
@@ -306,7 +312,6 @@ export interface LineTask {
   durationMs: number | null;
   /** Who did it, for a tile that does not say so itself. */
   who?: string;
-  joinMessages?: boolean;
 }
 
 export const STATE_WORDS: Record<string, string> = {
@@ -332,7 +337,7 @@ export function tileLines(tasks: LineTask[], clock: (ms: number) => string, limi
       kind: "goal",
       text: (n ? "  " : "> ") + text,
     }));
-    const body = linesOf(t.steps, left, t.joinMessages);
+    const body = linesOf(t.steps, left);
     const end = (kind: LineKind, text: string): Line => ({ key: `${t.id}:end`, kind, text });
     let last: Line | null = null;
     if (t.phase === "done") {
@@ -385,16 +390,50 @@ export function moveDivider(sizes: number[], index: number, delta: number, total
 /** Approvals and the user's messages are never dropped, and neither is what closes them. */
 const KEPT = new Set<AgentEvent["type"]>(["approval_request", "approval_resolved", "next_run", "steered"]);
 
+/** Puts `changed` where the step at `at` was; a tile keeps its rows. */
+function replace(steps: AgentEvent[], at: number, changed: AgentEvent) {
+  const id = stepId(steps[at]!);
+  steps[at] = changed;
+  // Read it back: a Svelte state array hands out its own object for it.
+  stepIds.set(steps[at]!, id);
+}
+
 /**
- * Adds a step to a task's steps. The step that just left the newest ones loses its output
- * and changed lines; a list far over the limit comes back as a new, shorter one, so that
- * this happens once in a while and not on every step.
+ * Appends a piece of a streamed message to the message it belongs to, when nothing that
+ * draws a line came after that one. False when the piece starts a message of its own.
+ */
+function joinPiece(steps: AgentEvent[], piece: Extract<AgentEvent, { type: "message" }>): boolean {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const e = steps[i]!;
+    if (e.type === "message") {
+      if (e.part_of !== piece.part_of) return false;
+      replace(steps, i, { ...e, text: e.text + piece.text });
+      return true;
+    }
+    if (weight(e) > 0) return false;
+  }
+  return false;
+}
+
+/**
+ * Adds a step to a task's steps; a piece of a streamed message goes into that message. The
+ * step that just left the newest ones loses its output and changed lines; a list far over
+ * the limit comes back as a new, shorter one, so that this happens once in a while and not
+ * on every step.
  */
 export function appendStep(steps: AgentEvent[], event: AgentEvent): AgentEvent[] {
+  if (event.type === "message" && event.part_of != null && joinPiece(steps, event)) return steps;
   steps.push(event);
-  const aged = steps[steps.length - 1 - FULL_STEPS];
-  if (aged?.type === "tool_result") delete aged.output;
-  else if (aged?.type === "tool_call" || aged?.type === "file_change") delete aged.diff;
+  // A copy without the field: deleting it from a state proxy keeps the text in memory.
+  const at = steps.length - 1 - FULL_STEPS;
+  const aged = steps[at];
+  if (aged?.type === "tool_result" && aged.output) {
+    const { output, ...rest } = aged;
+    replace(steps, at, rest);
+  } else if ((aged?.type === "tool_call" || aged?.type === "file_change") && aged.diff) {
+    const { diff, ...rest } = aged;
+    replace(steps, at, rest);
+  }
   if (steps.length <= MAX_STEPS + STEP_SLACK) return steps;
   let drop = steps.length - MAX_STEPS;
   return steps.filter((e) => {

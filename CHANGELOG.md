@@ -4,6 +4,13 @@
 
 ### Added
 
+- Worker tiles in the **Terminal** tab: beside the main agent's terminal, one read-only tile
+  per helper of the Tim (at least two) shows what that worker does while it works: messages,
+  tool calls, the end of shell output and changed lines (Codex over `exec` reports only the
+  path of a changed file). Approvals can be answered and tasks cancelled in the tile, the
+  dividers can be dragged or moved with the arrow keys, and a narrow window puts the main
+  agent on top. Mandor sends no tool output and no changed lines to the main CLI, which still
+  gets the worker's summary, and stores nothing new.
 - An escalation ladder for `auto`: when a run fails, Mandor tries again by itself, on the same
   worker with the error message, on a worker one tier higher, or on another CLI after a CLI
   error. A named worker still gets one run. `[router] max_runs` in `config.toml` sets the most

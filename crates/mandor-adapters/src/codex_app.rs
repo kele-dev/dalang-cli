@@ -401,7 +401,10 @@ impl AppServerDecoder {
             "agentMessage" => {
                 let text = str_field(item, "text").unwrap_or_default();
                 self.last_message = Some(text.clone());
-                vec![AgentEvent::Message { text }]
+                vec![AgentEvent::Message {
+                    part_of: None,
+                    text,
+                }]
             }
             "reasoning" => {
                 let parts = |k: &str| {

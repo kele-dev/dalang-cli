@@ -83,11 +83,12 @@
   let now = $state(Date.now());
   $effect(() => {
     if (phase !== "running") return;
+    now = Date.now();
     const t = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(t);
   });
   const worked = $derived(
-    result ? clockDuration(result.duration_ms) : phase === "running" ? clockDuration(now - entry.created) : null,
+    result ? clockDuration(result.duration_ms) : phase === "running" ? clockDuration(Math.max(0, now - (view?.began ?? entry.created))) : null,
   );
 
   // Plain words for the errors people meet most; others keep the runner's message.

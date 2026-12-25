@@ -241,7 +241,10 @@ impl CodexDecoder {
             "agent_message" => {
                 let text = str_field(item, "text").unwrap_or_default();
                 self.last_message = Some(text.clone());
-                vec![AgentEvent::Message { text }]
+                vec![AgentEvent::Message {
+                    part_of: None,
+                    text,
+                }]
             }
             "reasoning" => vec![AgentEvent::Reasoning {
                 text: str_field(item, "text").unwrap_or_default(),
@@ -488,6 +491,12 @@ mod tests {
     fn decodes_old_item_type_field() {
         let mut d = CodexDecoder::default();
         let ev = d.feed(br#"{"type":"item.completed","item":{"id":"item_0","item_type":"agent_message","text":"hi"}}"#);
-        assert_eq!(ev, vec![AgentEvent::Message { text: "hi".into() }]);
+        assert_eq!(
+            ev,
+            vec![AgentEvent::Message {
+                part_of: None,
+                text: "hi".into()
+            }]
+        );
     }
 }

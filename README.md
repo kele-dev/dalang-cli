@@ -571,6 +571,23 @@ Windows setup program on every pull request (see Testing). The design in short:
   type or paste (and the terminal's standard replies to the program's own queries, as in
   any terminal). Ctrl+C copies when text is selected, Ctrl+V pastes. Closing the window
   while a terminal runs hides Mandor to the tray; quitting ends the session.
+- **Worker tiles beside it (unreleased).** The **Terminal** tab shows the main agent in a
+  large tile on the left and, stacked on the right, one tile per helper of the Tim, in the
+  Tim's order and at least two. A tile reads like a terminal and shows the newest 5 tasks of
+  its agent from this session: the goal, the worker's messages and reasoning, each tool call
+  (a shell command with the end of its output, other tools with the count of output lines),
+  the changed lines in red and green, and how the task ended and how long it took. Codex
+  over `exec` shows only the path of a changed file; the diff is on the task's card when it
+  ends. The tiles are read only: tasks come from the conversation or from the main agent. An
+  approval request can be answered in the tile, and **Batalkan** in its head stops the
+  running task. A tile follows the newest line until you scroll up; **Ke bawah** goes back.
+  The dividers can be dragged, or focused and moved with the arrow keys, and the sizes are
+  kept. When the middle column is narrower than 720 px, the main agent is on top and the
+  workers are side by side below it. A task from MCP goes to the helper with that CLI whose
+  role fits, else to the first one with that CLI, else to a tile **Pekerja lain** (other
+  workers). A tile shows what a
+  command prints, secrets included, as a terminal would. Mandor sends no tool output and no
+  changed lines to the main CLI, which still gets the worker's summary, and stores nothing new.
 - **The `mandor` command and `mandor mcp` stay.** Not released yet: on Windows, `mandor mcp`
   forwards tool calls to the running app over a local named pipe (see
   [Forwarding to the app](#forwarding-to-the-app-windows)). Without the app (macOS, Linux) it
@@ -621,7 +638,7 @@ Windows setup program on every pull request (see Testing). The design in short:
   step. A message for a busy agent waits in its queue.
   Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/usage`, `/tim`,
   `/config`, `/baru`, `/batas`, `/anggaran`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`,
-  `/izin`. The main agent is in the **Terminal** tab.
+  `/izin`. The main agent is in the **Terminal** tab, with the workers in tiles beside it.
 - **Earlier tasks go along (unreleased).** A task from the window tells its worker about the
   last tasks of the conversation (at most 5): the goal, how each ended, the answer, the
   changed files and whether they are in your folder, about 12,000 characters of answers in

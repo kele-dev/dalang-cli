@@ -153,17 +153,23 @@ impl Decoder for OpencodeDecoder {
                     self.text.clear();
                 }
                 self.text.push_str(&delta);
-                vec![AgentEvent::Message { text: delta }]
+                vec![AgentEvent::Message {
+                    text: delta,
+                    part_of: self.message_id.clone(),
+                }]
             }
             "reasoning" => vec![AgentEvent::Reasoning {
                 text: str_field(part, "text").unwrap_or_default(),
             }],
             "tool_use" => {
                 let state = part.get("state").unwrap_or(&Value::Null);
-                let detail = state
-                    .get("input")
-                    .filter(|i| !i.is_null())
-                    .map(|i| short(&i.to_string()));
+                // A shell call reads best as its command.
+                let detail = state.get("input").filter(|i| !i.is_null()).map(|i| {
+                    match i.get("command").and_then(Value::as_str) {
+                        Some(command) => short(command),
+                        None => short(&i.to_string()),
+                    }
+                });
                 vec![
                     AgentEvent::ToolCall {
                         name: str_field(part, "tool").unwrap_or_else(|| "tool".into()),
@@ -293,6 +299,22 @@ mod tests {
         assert_eq!(get("OPENCODE_DISABLE_PROJECT_CONFIG"), Some("1"));
         assert_eq!(sp.stdin, b"prompt");
         assert_eq!(sp.create_dirs.len(), 5);
+    }
+
+    #[test]
+    fn a_shell_call_is_named_by_its_command() {
+        let mut d = OpencodeDecoder::default();
+        let mut detail = |input: &str| {
+            let line = format!(r#"{{"type":"tool_use","part":{{"state":{{"input":{input}}}}}}}"#);
+            match d.feed(line.as_bytes()).remove(0) {
+                AgentEvent::ToolCall { detail, .. } => detail,
+                other => panic!("{other:?}"),
+            }
+        };
+        let command = detail(r#"{"command":"npm test","description":"run"}"#);
+        assert_eq!(command.as_deref(), Some("npm test"));
+        let other = detail(r#"{"command":["a"]}"#);
+        assert_eq!(other.as_deref(), Some(r#"{"command":["a"]}"#));
     }
 
     #[test]

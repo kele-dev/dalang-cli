@@ -43,8 +43,6 @@
           status: info.result?.status ?? task.view.state,
           durationMs: info.result?.duration_ms ?? null,
           who,
-          // agy sends a message in pieces.
-          joinMessages: info.cli === "agy",
         };
       }),
       clockDuration,
@@ -123,7 +121,7 @@
     <span class="spacer"></span>
     {#if tile.type !== "add"}
       <span class={["state", { warn: approvals.length, on: active }]}>
-        {summary}{#if active}{" "}· {clockDuration(now - active.since)}{/if}
+        {summary}{#if active}{" "}· {clockDuration(Math.max(0, now - (active.view.began ?? active.since)))}{/if}
       </span>
     {/if}
     {#if active}

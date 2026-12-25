@@ -12,7 +12,6 @@
   const STEP = 0.02;
 
   let width = $state(0);
-  let height = $state(0);
   let columnHeight = $state(0);
   let main = $state(store.tileMain);
   let rows: number[] = $state(store.tileRows);
@@ -130,7 +129,7 @@
   ></div>
 {/snippet}
 
-<div class={["tiles", { narrow }]} style={columns} bind:clientWidth={width} bind:clientHeight={height}>
+<div class={["tiles", { narrow }]} style={columns} bind:clientWidth={width}>
   <div class="main">
     {#await import("./TerminalView.svelte")}
       <div class="muted loading">Memuat terminal…</div>

@@ -90,7 +90,6 @@ impl ToolOutput {
         let mut line = String::new();
         let mut lines = 0u32;
         let mut returned = false;
-        let mut blank = true;
         plain_chars(raw, |c| match c {
             '\n' => {
                 push_line(&mut kept, &mut line);
@@ -104,7 +103,6 @@ impl ToolOutput {
                 if std::mem::take(&mut returned) {
                     line.clear();
                 }
-                blank &= c.is_whitespace();
                 line.push(c);
                 // A very long line is trimmed now and then, not on every character.
                 if line.len() > OUTPUT_CHARS * 8 {
@@ -116,11 +114,12 @@ impl ToolOutput {
             push_line(&mut kept, &mut line);
             lines = lines.saturating_add(1);
         }
-        if blank {
-            return None;
-        }
         let mut text = Vec::from(kept).join("\n");
         keep_end(&mut text, OUTPUT_CHARS);
+        // What is left out may have held the only text, so the kept one decides.
+        if text.trim().is_empty() {
+            return None;
+        }
         Some(Self { text, lines })
     }
 }
@@ -164,7 +163,10 @@ fn escape_step(state: Escape, c: char) -> (Escape, Option<char>) {
     match (state, c) {
         (Escape::None, '\u{1b}') => (Escape::Start, None),
         (Escape::None, '\t' | '\n' | '\r') => (Escape::None, Some(c)),
-        (Escape::None, c) => (Escape::None, (!c.is_control()).then_some(c)),
+        (Escape::None, c) => (
+            Escape::None,
+            (!c.is_control() && !is_hidden(c)).then_some(c),
+        ),
         (Escape::Start, '[') => (Escape::Csi, None),
         (Escape::Start, ']') => (Escape::Osc, None),
         (Escape::Start | Escape::Intermediate, ' '..='/') => (Escape::Intermediate, None),
@@ -172,6 +174,9 @@ fn escape_step(state: Escape, c: char) -> (Escape, Option<char>) {
         (Escape::Csi, ' '..='?') => (Escape::Csi, None),
         (Escape::Csi, '@'..='~') => (Escape::None, None),
         (Escape::Osc, '\u{7}') | (Escape::OscEnd, '\\') => (Escape::None, None),
+        // A title that is never closed must not take the rest of the text with it.
+        (Escape::Osc | Escape::OscEnd, '\n') => (Escape::None, Some(c)),
+        (Escape::Osc | Escape::OscEnd, '\u{9c}' | '\u{18}' | '\u{1a}') => (Escape::None, None),
         (Escape::Osc, '\u{1b}') => (Escape::OscEnd, None),
         (Escape::Osc, _) => (Escape::Osc, None),
         (Escape::OscEnd, c) => escape_step(Escape::Start, c),
@@ -180,8 +185,48 @@ fn escape_step(state: Escape, c: char) -> (Escape, Option<char>) {
     }
 }
 
-/// Passes on the characters of `text` that are safe to show: terminal escape sequences and
-/// control characters are left out, except tab, line feed and carriage return.
+/// Characters that are not seen but change how the text around them reads: the controls of
+/// text direction, and spaces without width. The joiners U+200C and U+200D stay, because
+/// scripts and emoji need them.
+fn is_hidden(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+fn clean(text: &mut String) {
+    let mut out = String::with_capacity(text.len());
+    plain_chars(text, |c| out.push(c));
+    *text = out;
+}
+
+/// Writes what `clean` would leave out as `\u{...}`, for a text the user decides on: they
+/// must see what would run.
+fn reveal(text: &mut String) {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\t' | '\n' => out.push(c),
+            '\r' if chars.peek() == Some(&'\n') => {}
+            c if c.is_control() || is_hidden(c) => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    *text = out;
+}
+
+/// Passes on the characters of `text` that are safe to show: terminal escape sequences,
+/// control characters (except tab, line feed and carriage return) and hidden characters
+/// are left out.
 pub fn plain_chars(text: &str, mut sink: impl FnMut(char)) {
     let mut state = Escape::None;
     for c in text.chars() {
@@ -231,6 +276,9 @@ pub enum AgentEvent {
     },
     Message {
         text: String,
+        /// The pieces of one streamed message carry the same id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part_of: Option<String>,
     },
     Reasoning {
         text: String,
@@ -316,9 +364,111 @@ pub enum AgentEvent {
     },
 }
 
+impl AgentEvent {
+    /// The event as a window may show it: its texts without escape sequences, control and
+    /// hidden characters, and an approval's with them written out. Ids stay as they are.
+    /// What is stored and what the outcome is made of stay the event itself.
+    pub fn for_display(&self) -> AgentEvent {
+        let mut event = self.clone();
+        match &mut event {
+            Self::Started { model, .. } => model.iter_mut().for_each(clean),
+            Self::Message { text, .. } | Self::Reasoning { text } | Self::Final { text, .. } => {
+                clean(text);
+            }
+            Self::ToolCall {
+                name, detail, diff, ..
+            } => {
+                clean(name);
+                detail.iter_mut().chain(diff).for_each(clean);
+            }
+            Self::ToolResult { output, .. } => {
+                output.iter_mut().for_each(|o| clean(&mut o.text));
+            }
+            Self::FileChange { path, diff, .. } => {
+                clean(path);
+                diff.iter_mut().for_each(clean);
+            }
+            Self::Error { message } => clean(message),
+            Self::ApprovalRequest {
+                command,
+                cwd,
+                reason,
+                ..
+            } => command.iter_mut().chain(cwd).chain(reason).for_each(reveal),
+            Self::Steered { text, message, .. } => {
+                clean(text);
+                message.iter_mut().for_each(clean);
+            }
+            Self::NextRun {
+                worker,
+                model,
+                reason,
+                ..
+            } => {
+                clean(worker);
+                clean(reason);
+                model.iter_mut().for_each(clean);
+            }
+            Self::Usage { .. }
+            | Self::ModelUsage { .. }
+            | Self::BudgetReached
+            | Self::ApprovalResolved { .. }
+            | Self::Other { .. } => {}
+        }
+        event
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_without_an_end_keeps_the_lines_after_it() {
+        let o = output("start\n\u{1b}]0;t\nline2\nerror: boom\n");
+        assert_eq!(o.text, "start\n\nline2\nerror: boom");
+        assert_eq!(o.lines, 4);
+        for end in ['\u{9c}', '\u{18}', '\u{1a}'] {
+            assert_eq!(output(&format!("a\u{1b}]0;t{end}b")).text, "ab");
+            assert_eq!(output(&format!("a\u{1b}]0;t\u{1b}{end}b")).text, "ab");
+        }
+    }
+
+    #[test]
+    fn blankness_is_decided_on_the_kept_text() {
+        let raw = format!("early{}", "\n ".repeat(40));
+        assert_eq!(ToolOutput::from_raw(&raw), None);
+    }
+
+    #[test]
+    fn a_shown_event_loses_hidden_characters_and_an_approval_writes_them_out() {
+        let dirty = "a\u{1b}[31mb\u{7}\u{61c}\u{200b}\u{200e}\u{200f}\u{202a}\u{202e}\u{2060}\u{2066}\u{2069}\u{feff}\u{200c}\u{200d}\tc";
+        let shown = "ab\u{200c}\u{200d}\tc";
+        let message = |text: &str| AgentEvent::Message {
+            text: text.into(),
+            part_of: Some("m\u{202e}".into()),
+        };
+        assert_eq!(message(dirty).for_display(), message(shown));
+        let call = |text: &str| AgentEvent::ToolCall {
+            name: text.into(),
+            detail: Some(text.into()),
+            call_id: Some("\u{200b}".into()),
+            diff: Some(text.into()),
+        };
+        assert_eq!(call(dirty).for_display(), call(shown));
+
+        let ask = |command: &str| AgentEvent::ApprovalRequest {
+            approval_id: "a\u{202e}".into(),
+            kind: ApprovalKind::Command,
+            command: Some(command.into()),
+            cwd: None,
+            reason: Some(command.into()),
+        };
+        assert_eq!(
+            ask("rm \u{202e}x\u{1b}\r\ny\r\t\u{200d}").for_display(),
+            ask("rm \\u{202e}x\\u{1b}\ny\\u{d}\t\u{200d}")
+        );
+    }
 
     #[test]
     fn events_serialize_with_a_type_tag() {

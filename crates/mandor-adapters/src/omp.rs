@@ -225,7 +225,10 @@ impl OmpDecoder {
             .join("");
         if !text.trim().is_empty() {
             self.last_text = Some(text.clone());
-            out.push(AgentEvent::Message { text });
+            out.push(AgentEvent::Message {
+                part_of: None,
+                text,
+            });
         }
         if let Some(u) = m.get("usage") {
             let cost = u.get("cost").and_then(|c| {

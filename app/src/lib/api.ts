@@ -299,7 +299,8 @@ export interface RunAttempt {
 
 export type AgentEvent =
   | { type: "started"; session_id: string | null; model: string | null }
-  | { type: "message"; text: string }
+  /** The pieces of one streamed message have the same `part_of`. */
+  | { type: "message"; text: string; part_of?: string }
   | { type: "reasoning"; text: string }
   | { type: "tool_call"; name: string; detail: string | null; call_id?: string; diff?: string }
   /** `output` holds the end of a tool's output; `lines` counts all of it. */

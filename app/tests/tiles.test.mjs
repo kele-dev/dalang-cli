@@ -66,6 +66,8 @@ const result = (ok, call_id, text, lines) => ({
   call_id,
   output: text === undefined ? undefined : { text, lines: lines ?? text.split("\n").length },
 });
+const piece = (text, part_of) => ({ type: "message", text, part_of });
+const fed = (events) => events.reduce(appendStep, []);
 const texts = (steps, ...rest) => linesOf(steps, ...rest).map((l) => l.text);
 const drawn = (steps) => linesOf(steps).map((l) => [l.kind, l.text]);
 
@@ -136,17 +138,39 @@ test("a final that repeats the last message is not drawn twice", () => {
   const final = (text, is_error = false) => ({ type: "final", text, is_error });
   assert.deepStrictEqual(texts([{ type: "message", text: "beres" }, final("beres\n")]), ["beres"]);
   assert.deepStrictEqual(texts([final("sendirian")]), ["sendirian"]);
-  const pieces = [{ type: "message", text: "be" }, { type: "message", text: "res" }, final("beres")];
-  assert.deepStrictEqual(texts(pieces, 500, true), ["beres"]);
+  assert.deepStrictEqual(texts(fed([piece("be", "1"), piece("res", "1"), final("beres")])), ["beres"]);
   const around = [
-    { type: "message", text: "satu " },
+    piece("satu ", "1"),
     call("tool", null, "1"),
-    { type: "message", text: "du" },
+    piece("du", "2"),
     { type: "usage", usage: {}, cumulative: true },
-    { type: "message", text: "a" },
+    piece("a", "2"),
     final("satu dua"),
   ];
-  assert.deepStrictEqual(texts(around, 500, true), ["satu", "tool", "dua"]);
+  assert.deepStrictEqual(texts(fed(around)), ["satu", "tool", "dua"]);
+});
+
+test("pieces of one message make one step, also past steps that draw nothing", () => {
+  const usage = { type: "usage", usage: {}, cumulative: false };
+  const other = { type: "other", raw_type: "x" };
+  let steps = fed([piece("sa", "1"), usage, other, piece("tu\ndu", "1")]);
+  assert.deepStrictEqual(steps, [piece("satu\ndu", "1"), usage, other]);
+  const key = linesOf(steps)[0].key;
+  steps = appendStep(steps, piece("a", "1"));
+  assert.deepStrictEqual(linesOf(steps).map((l) => l.text), ["satu", "dua"]);
+  assert.equal(linesOf(steps)[0].key, key);
+  // Another id, no id, or a line drawn in between: a step of its own.
+  assert.equal(fed([piece("a", "1"), piece("b", "2")]).length, 2);
+  assert.equal(fed([piece("a"), piece("b")]).length, 2);
+  assert.equal(fed([piece("a", "1"), call("shell", "x", "c"), piece("b", "1")]).length, 3);
+});
+
+test("an error final that repeats the last error is not drawn twice", () => {
+  const long = "x".repeat(300);
+  const failed = (message, text) => [{ type: "error", message }, { type: "final", text, is_error: true }];
+  assert.deepStrictEqual(texts(failed("putus", "putus\n")), ["! putus"]);
+  assert.deepStrictEqual(texts(failed(`${long.slice(0, 200)}...`, long)), [`! ${long.slice(0, 200)}...`]);
+  assert.deepStrictEqual(texts(failed("putus", "putus karena kuota")), ["! putus", "putus karena kuota"]);
 });
 
 test("at most 500 lines, and only the newest steps are read", () => {
@@ -212,6 +236,13 @@ test("steps older than the newest 300 lose output and changed lines", () => {
   assert.equal(steps[0].diff, undefined);
   assert.equal(steps[1].output, undefined);
   assert.equal(steps[2].diff, undefined);
+  // The step is a copy without the field, and it stays the same row.
+  const first = call("Edit", "a", "1", "+x");
+  let aging = [first];
+  const key = linesOf(aging)[0].key;
+  for (let i = 0; i < 300; i++) aging = appendStep(aging, { type: "message", text: "m" });
+  assert.notEqual(aging[0], first);
+  assert.equal(linesOf(aging, 1000)[0].key, key);
   steps = appendStep([], result(true, "2", "baru"));
   assert.equal(steps[0].output.text, "baru");
 });

@@ -40,6 +40,8 @@ export interface TaskView {
   asks: ApprovalRequest[];
   /** When this window began to follow the task; null for a task of an earlier session. */
   since: number | null;
+  /** When the worker began to run, or when the window first saw it running. */
+  began: number | null;
 }
 
 export type View = "conversation" | "teams" | "workers" | "usage" | "settings";
@@ -335,7 +337,7 @@ class AppStore {
         // A queued or running row that this app is not running belongs to a session
         // that ended (or to the mandor command); this window cannot follow it.
         const state = !s.result && (s.state === "queued" || s.state === "running") ? "detached" : s.state;
-        this.tasks[s.task_id] = { info: null, steps: [], state, tools: 0, asks: [], since: null };
+        this.tasks[s.task_id] = { info: null, steps: [], state, tools: 0, asks: [], since: null, began: null };
         if (s.result) {
           const entry = entries.find((e) => e.task_id === s.task_id);
           this.tasks[s.task_id]!.state = s.result.status;
@@ -530,8 +532,10 @@ class AppStore {
         t.since ??= Date.now();
       } else {
         const state = info.result?.status ?? info.phase;
-        this.tasks[info.task_id] = { info, steps: [], state, tools: 0, asks: [], since: Date.now() };
+        this.tasks[info.task_id] = { info, steps: [], state, tools: 0, asks: [], since: Date.now(), began: null };
       }
+      // The time in the queue does not count as work.
+      if (info.phase === "running") this.tasks[info.task_id]!.began ??= Date.now();
     }
     this.addMcpEntry(info);
     if (ended) this.refreshUsage();
@@ -555,10 +559,12 @@ class AppStore {
   private onStep(taskId: string, event: AgentEvent) {
     let t = this.tasks[taskId];
     if (!t) {
-      this.tasks[taskId] = { info: null, steps: [], state: "running", tools: 0, asks: [], since: Date.now() };
+      this.tasks[taskId] = { info: null, steps: [], state: "running", tools: 0, asks: [], since: Date.now(), began: null };
       t = this.tasks[taskId]!;
     }
     t.since ??= Date.now();
+    // Only a worker that runs sends steps.
+    t.began ??= Date.now();
     if (event.type === "tool_call") t.tools++;
     else if (event.type === "approval_request") {
       t.asks = [...t.asks.filter((a) => a.approval_id !== event.approval_id), event];

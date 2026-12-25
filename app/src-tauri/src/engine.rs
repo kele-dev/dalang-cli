@@ -307,7 +307,15 @@ impl Engine {
                 let _ = app.emit(EVENT_TASK, i);
             }
         }
-        let _ = app.emit(EVENT_STEP, StepEvent { task_id, event });
+        // The only way events reach the window.
+        let shown = event.for_display();
+        let _ = app.emit(
+            EVENT_STEP,
+            StepEvent {
+                task_id,
+                event: &shown,
+            },
+        );
         if let AgentEvent::ApprovalRequest { kind, .. } = event {
             let info = {
                 let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
