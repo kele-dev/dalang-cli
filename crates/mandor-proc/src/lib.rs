@@ -352,6 +352,32 @@ async fn spawn_retrying(spec: &ProcSpec) -> io::Result<Box<dyn ChildWrapper>> {
     }
 }
 
+/// Runs a short command to its end and collects its output. Dropping the future kills the
+/// command. On Windows that takes its children along: the `git.exe` on PATH is a launcher,
+/// and the real git would go on and keep its files locked.
+pub async fn output(mut cmd: tokio::process::Command) -> io::Result<std::process::Output> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut wrap = CommandWrap::from(cmd);
+    #[cfg(windows)]
+    wrap.wrap(process_wrap::tokio::JobObject);
+    wrap.wrap(KillOnDrop);
+    let mut child = wrap.spawn()?;
+    let mut out = child.stdout().take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let mut err = child.stderr().take().ok_or(io::ErrorKind::BrokenPipe)?;
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    // The inner child: waiting on the job would also wait for a daemon the command left.
+    let (status, _, _) = tokio::try_join!(
+        child.inner_mut().wait(),
+        out.read_to_end(&mut stdout),
+        err.read_to_end(&mut stderr),
+    )?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn spawn(spec: &ProcSpec) -> io::Result<Box<dyn ChildWrapper>> {
     let mut cmd = tokio::process::Command::new(&spec.program);
     cmd.args(&spec.args);

@@ -119,11 +119,8 @@ impl Git {
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+            .stdin(Stdio::null());
+        let out = tokio::time::timeout(GIT_TIMEOUT, mandor_proc::output(cmd))
             .await
             .map_err(|_| MandorError::new(ErrorKind::Io, "git took too long and was stopped"))?
             .map_err(|e| MandorError::new(ErrorKind::Io, format!("cannot run git: {e}")))?;
