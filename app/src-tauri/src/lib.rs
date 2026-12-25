@@ -4,8 +4,8 @@
 //! CLI) hands tasks to it, and it runs the workers with the same crates as the CLI
 //! (`mandor-runner`, `mandor-adapters`, `mandor-core`). This crate holds the window's
 //! commands, the task engine, the app's settings and Tim (`app.json`), API keys in
-//! Credential Manager, the tray, update notices (`updater`) and the terminal panel
-//! (`terminal`).
+//! Credential Manager, the tray, update notices (`updater`), the terminal panel
+//! (`terminal`) and Windows notifications (`notify`).
 
 mod commands;
 mod config;
@@ -14,6 +14,8 @@ mod engine;
 mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mcp;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod notify;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod rules;
 mod terminal;
@@ -87,9 +89,13 @@ pub(crate) const EVENT_CONFIRM_QUIT: &str = "mandor://confirm-quit";
 /// Starts the app. Called from `main.rs`.
 pub fn run() {
     let app = tauri::Builder::default()
-        // A second start (for example from the Start menu) shows the running window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        // A second start (for example from the Start menu or a clicked `mandor://` link)
+        // shows the running window; a link also asks the window to open its task.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             show_main_window(app);
+            if let Some(task) = notify::opened(&args) {
+                let _ = app.emit(notify::EVENT_OPEN_TASK, task);
+            }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

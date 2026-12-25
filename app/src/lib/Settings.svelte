@@ -116,6 +116,16 @@
   </label>
   <p class="muted">Selama ada tugas berjalan, menutup jendela selalu menyembunyikannya ke tray, supaya pekerja tidak ikut mati.</p>
 
+  <label class="check">
+    <input
+      type="checkbox"
+      checked={!(store.info?.settings.mute_notifications ?? false)}
+      onchange={(e) => update({ mute_notifications: !e.currentTarget.checked })}
+    />
+    Tampilkan notifikasi Windows saat jendela tidak di depan
+  </label>
+  <p class="muted">Mandor memberi tahu saat tugas butuh izin, perubahan menunggu persetujuanmu, atau tugas selesai. Tugas lewat MCP hanya memberi tahu kalau butuh kamu.</p>
+
   <h2>Codex</h2>
   <label class="check">
     <input

@@ -21,10 +21,11 @@ use mandor_core::{AgentEvent, ApplyMode, ApprovalAnswer, Timeouts, WorkerResult,
 use mandor_runner::{LiveInput, Runner, TaskRequest};
 use mandor_store::Origin;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::config::{Settings, WriteMode};
+use crate::{AppState, notify};
 
 /// Event names the window listens to.
 pub(crate) const EVENT_TASK: &str = "mandor://task";
@@ -268,21 +269,41 @@ impl Engine {
     /// One event of the worker, for the window.
     pub fn step(&self, app: &AppHandle, task_id: &str, event: &AgentEvent) {
         let _ = app.emit(EVENT_STEP, StepEvent { task_id, event });
+        if let AgentEvent::ApprovalRequest { kind, .. } = event {
+            let info = {
+                let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                live.get(task_id).map(|l| l.info.clone())
+            };
+            if let Some(info) = info {
+                notify::show(app, &info, notify::approval(&info, *kind));
+            }
+        }
     }
 
     /// The task ended: its result is kept, and it leaves the live tasks.
     pub fn finish(&self, app: &AppHandle, task_id: &str, result: &WorkerResult) {
-        if let Some(i) = self.update(task_id, |i| {
+        let done = self.update(task_id, |i| {
             i.phase = Phase::Done;
             i.result = Some(result.clone());
-        }) {
-            let _ = app.emit(EVENT_TASK, &i);
+        });
+        if let Some(i) = &done {
+            let _ = app.emit(EVENT_TASK, i);
         }
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             live.remove(task_id);
         }
         self.publish_counts(app);
+        if let Some(info) = done {
+            let approve_mode = app
+                .state::<AppState>()
+                .config()
+                .project(&info.project)
+                .is_some_and(|p| p.write_mode == WriteMode::Approve);
+            if let Some(notice) = notify::ended(&info, result, approve_mode) {
+                notify::show(app, &info, notice);
+            }
+        }
     }
 
     /// Resolves when the queue is not paused.

@@ -148,6 +148,15 @@ class AppStore {
       this.counts = e.payload;
       this.confirmQuit = true;
     });
+    // A click on a Windows notification: open the task, or the Pekerja tab if its folder is gone.
+    await listen<{ project: string; task_id: string }>("mandor://open-task", async (e) => {
+      if (this.projects.some((p) => p.path === e.payload.project)) {
+        this.centerTab = "chat";
+        await this.selectTask(e.payload.project, e.payload.task_id);
+      } else {
+        this.setPanel(true, "workers");
+      }
+    });
     try {
       this.info = await api.appInfo();
       this.showFirstRun = !this.info.settings.first_run_done;

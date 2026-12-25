@@ -47,6 +47,7 @@ export interface Settings {
   keep_in_tray: boolean;
   experimental: CliId[];
   codex_app_server: boolean;
+  mute_notifications: boolean;
 }
 
 export interface AppInfo {

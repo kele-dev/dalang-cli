@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4: notifications. Finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)). See [Roadmap](#roadmap) |
+| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -457,6 +457,13 @@ Windows setup program on every pull request (see Testing). The design in short:
 - **Tray.** Closing the window hides it to the tray while tasks run, so workers are not
   killed; otherwise the app quits unless "keep in tray" is on. The tray menu shows how many
   tasks run, pauses the queue, and asks before quitting with tasks running.
+- **Notifications (Windows).** When the window is not in front, Mandor shows a Windows
+  notification for a task that needs you: an approval request, changes that wait for your
+  Terapkan or Buang, or a task that ends (not one you cancelled). Tasks from MCP notify only
+  when they need you. A click opens the task in the window, through a `mandor://` link the
+  installer registers. The command of an approval request is never in the notification; answer
+  it in the window. Turn it off under **Pengaturan > Jendela dan tray**. Windows' Focus Assist
+  can hide the notification.
 
 ## Roadmap
 
@@ -464,7 +471,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | --- | --- |
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
-| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications |
+| v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications (unreleased) |
 | v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 

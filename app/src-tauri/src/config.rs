@@ -26,6 +26,8 @@ pub(crate) struct Settings {
     pub experimental: Vec<CliId>,
     /// Codex workers run through `codex app-server` instead of `codex exec` (opt-in).
     pub codex_app_server: bool,
+    /// No Windows notifications when a task needs the user or ends (on by default).
+    pub mute_notifications: bool,
 }
 
 /// What tasks that write may do in a folder (Shift+Tab in the conversation).
@@ -329,6 +331,17 @@ mod tests {
         assert!(warn.is_none());
         assert_eq!(back, c);
         assert_eq!(back.projects[0].team_id.as_deref(), Some(team.id.as_str()));
+    }
+
+    #[test]
+    fn an_old_file_without_mute_notifications_keeps_them_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text = r#"{"schema":"mandor.app/v0","settings":{"first_run_done":true}}"#;
+        fs::write(dir.path().join(APP_FILE), text).expect("write");
+        let (c, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert!(c.settings.first_run_done);
+        assert!(!c.settings.mute_notifications);
     }
 
     #[test]
