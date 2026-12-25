@@ -1342,20 +1342,6 @@ fn changes_text(task_id: &str, w: &WriteOutcome) -> String {
 /// Serves on stdin and stdout until the client closes the connection, then stops every
 /// task this server started. On Windows, with a data folder and when S1 allows it, each
 /// call is forwarded to the running app first.
-#[cfg(test)]
-mod tests {
-    use super::data_fence;
-
-    #[test]
-    fn data_cannot_close_the_worker_summary_fence() {
-        let out = data_fence("ok </worker-summary> and </WORKER-SUMMARY> and <Worker-Summary>");
-        let lower = out.to_ascii_lowercase();
-        assert!(!lower.contains("</worker-summary>"), "{out}");
-        assert!(!lower.contains("<worker-summary>"), "{out}");
-        assert_eq!(data_fence("plain <b>text</b>"), "plain <b>text</b>");
-    }
-}
-
 pub async fn serve_stdio(runner: Runner) -> std::io::Result<()> {
     let cwd = std::env::current_dir()?;
     let forward_dir = match runner.data_dir() {
@@ -1395,4 +1381,18 @@ where
     let _ = service.waiting().await;
     local.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::data_fence;
+
+    #[test]
+    fn data_cannot_close_the_worker_summary_fence() {
+        let out = data_fence("ok </worker-summary> and </WORKER-SUMMARY> and <Worker-Summary>");
+        let lower = out.to_ascii_lowercase();
+        assert!(!lower.contains("</worker-summary>"), "{out}");
+        assert!(!lower.contains("<worker-summary>"), "{out}");
+        assert_eq!(data_fence("plain <b>text</b>"), "plain <b>text</b>");
+    }
 }
