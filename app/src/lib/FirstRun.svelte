@@ -5,6 +5,7 @@
   import LanguageChoice from "./LanguageChoice.svelte";
   import { store } from "./store.svelte";
   import WorkerTable from "./WorkerTable.svelte";
+  import { modal } from "./ui/modal";
 
   let detection: Detection | null = $state(null);
   let error: string | null = $state(null);
@@ -36,9 +37,15 @@
 </script>
 
 <div class="modal-back">
-  <div class="modal">
+  <div
+    class="modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="first-run-title"
+    {@attach (node) => modal(node, { onEscape: () => done("conversation") })}
+  >
     <LanguageChoice />
-    <h1>{t("Welcome to Mandor", "Selamat datang di Mandor")}</h1>
+    <h1 id="first-run-title">{t("Welcome to Mandor", "Selamat datang di Mandor")}</h1>
     <p class="muted">
       {t(
         "These are the CLIs Mandor found on your computer. Each pair of CLI and login mode is marked as allowed or refused according to the ToS table. Mandor reads no credentials, and a Claude subscription login is never read or stored.",
@@ -60,7 +67,7 @@
     <div class="actions">
       <button onclick={() => done("settings")}>{t("Save an API key first", "Simpan API key dulu")}</button>
       <button onclick={() => done("conversation")}>{t("Later", "Nanti saja")}</button>
-      <button class="primary" onclick={() => done("teams")}>{t("Set up a team", "Susun Tim")}</button>
+      <button class="primary" data-autofocus onclick={() => done("teams")}>{t("Set up a team", "Susun Tim")}</button>
     </div>
   </div>
 </div>
