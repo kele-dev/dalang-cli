@@ -155,6 +155,14 @@ fn owner_index(entries: &[Entry], comps: &[String]) -> Option<usize> {
     best
 }
 
+/// The project the folder `cwd` belongs to, by the same rules as [`folder_rules`].
+/// `None` when it is outside every project or cannot be resolved.
+pub(crate) fn owner<'a>(projects: &'a [Project], cwd: &Path) -> Option<&'a Project> {
+    let cwd = canonical(cwd)?;
+    let entries = entries(projects);
+    owner_index(&entries, &components(&cwd)).map(|i| entries[i].project)
+}
+
 fn rank(mode: WriteMode) -> u8 {
     match mode {
         WriteMode::ReadOnly => 2,

@@ -1,6 +1,6 @@
 // Typed wrappers around the commands in app/src-tauri/src/commands.rs.
 import { invoke } from "@tauri-apps/api/core";
-import { mentionLabel, t, type Lang } from "./i18n";
+import { isAgentName, mentionLabel, t, type Lang } from "./i18n";
 
 export type CliId = "claude" | "codex" | "agy" | "opencode" | "omp";
 export type AuthMode = "api_key" | "subscription";
@@ -359,7 +359,7 @@ export type Phase = "queued" | "running" | "done";
 
 export interface TaskInfo {
   task_id: string;
-  /** "mcp": a main CLI started the task through MCP; team_id is "" then. */
+  /** "mcp": a main CLI started the task through MCP; it may name an agent of the team. team_id is "" only when it does not. */
   origin: "app" | "mcp";
   project: string;
   team_id: string;
@@ -450,9 +450,14 @@ export function folderName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-/** The shown name of an agent in a task: `@<agent>`, or `<agent> via MCP` for a task a main CLI started. */
+/**
+ * The shown name of an agent in a task: `@<agent>`, or `@<agent> via MCP` for a task a main CLI started
+ * that names an agent of the team, else `<agent> via MCP`.
+ */
 export function taskAgentLabel(x: { agent: string; origin?: "app" | "mcp" }): string {
-  return x.origin === "mcp" ? t(`${x.agent} via MCP`, `${x.agent} lewat MCP`) : `@${mentionLabel(x.agent)}`;
+  if (x.origin !== "mcp") return `@${mentionLabel(x.agent)}`;
+  const who = isAgentName(x.agent) ? `@${mentionLabel(x.agent)}` : x.agent;
+  return t(`${who} via MCP`, `${who} lewat MCP`);
 }
 
 export function agentLabel(a: AgentSpec): string {

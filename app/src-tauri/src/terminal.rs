@@ -104,6 +104,7 @@ pub(crate) fn terminal_open(
         &PathBuf::from(&project),
         cols,
         rows,
+        state.pipe.link(),
     )?;
     let out = on_event.clone();
     let terminal = Terminal::spawn(

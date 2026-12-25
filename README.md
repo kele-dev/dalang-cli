@@ -386,8 +386,8 @@ never sent through MCP and never shown by `mandor_workers`. A task forwarded to 
 
 | Tool | Input | Notes |
 | --- | --- | --- |
-| `mandor_workers` | none | Call once per session |
-| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs` (default 900, or 3600 for `edit` and `test`), `idle_timeout_secs` (default 300, or 600 for `edit` and `test`), `budget_usd`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_workers` | none | Call once per session; with the app it also lists the folder's team |
+| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `agent` (an agent of the folder's team in the app, such as `reviewer2`; then leave `worker`, `model` and `auth` out), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs` (default 900, or 3600 for `edit` and `test`), `idle_timeout_secs` (default 300, or 600 for `edit` and `test`), `budget_usd`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
 | `mandor_fanout` | `tasks` (2 to 4 `mandor_delegate` inputs), optional `wait_secs` | Starts them together; tasks that write in one folder must have scopes that do not overlap |
 | `mandor_apply` | `task_id`, optional `force` | Applies changes that wait |
 | `mandor_discard` | `task_id` | Throws away changes that wait |
@@ -420,6 +420,9 @@ CLI's MCP session. There is no setup and no setting.
   through the app server can ask for approval there (see
   [Codex through `codex app-server`](#codex-through-codex-app-server-opt-in)). It keeps running
   when the main CLI closes; tasks that `mandor mcp` ran itself still stop with it.
+- `agent` names an agent of the team that the folder has in the app, for example `reviewer2`.
+  The CLI, the model and the login come from the team, and the role holds: a reviewer takes no
+  `edit` task. The task shows in that agent's tile. Without the app, `agent` is refused.
 - The folder's write mode holds. **Read only** refuses tasks that write. **Write with
   approval** keeps the changes for you and refuses `mandor_apply`. **Write automatically**
   applies as requested. The folder's own check and setup commands run for a task in the
@@ -560,33 +563,37 @@ Windows setup program on every pull request (see Testing). The design in short:
 - **Windows first.** A per-user NSIS setup program that needs no admin rights. The first
   builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
   comes later.
-- **A real terminal for the main agent (v0.4.0).** The **Terminal**
-  tab next to **Conversation** (or Ctrl+`) runs the main agent of the folder's Team, Claude
-  Code or Codex, in a pseudo-terminal (ConPTY) in the folder, and you type in it yourself.
-  It is the CLI's own program with its own login: with a subscription login Mandor removes
-  that CLI's API key variables from the session, with an API key login it passes the key
-  from your environment or Credential Manager, and it adds no flags. Mandor never types
-  into it, never presses Enter for you, never reads its screen for results and never
-  offers a "sign in with Claude" button. The only thing sent to the program is what you
-  type or paste (and the terminal's standard replies to the program's own queries, as in
-  any terminal). Ctrl+C copies when text is selected, Ctrl+V pastes. Closing the window
-  while a terminal runs hides Mandor to the tray; quitting ends the session.
-- **Worker tiles beside it (unreleased).** The **Terminal** tab shows the main agent in a
-  large tile on the left and, stacked on the right, one tile per helper of the Team, in the
-  Team's order and at least two. A tile reads like a terminal and shows the newest 5 tasks
-  of its agent from this session: the goal, the worker's messages and reasoning, each tool
-  call (a shell command with the end of its output, other tools with the count of output
-  lines), the changed lines in red and green, and how the task ended and how long it took.
-  Codex over `exec` shows only the path of a changed file; the diff is on the task's card
-  when it ends. The tiles are read only: tasks come from the conversation or from the main
-  agent. An approval request can be answered in the tile, and **Cancel** in its head stops
-  the running task. A tile follows the newest line until you scroll up; **To the bottom**
-  goes back. The dividers can be dragged, or focused and moved with the arrow keys, and the
-  sizes are kept. When the middle column is narrower than 720 px, the main agent is on top
-  and the workers are side by side below it. A task from MCP goes to the helper with that
-  CLI whose role fits, else to the first one with that CLI, else to a tile **Other
-  workers**. A tile shows what a command prints, secrets included, as a terminal would.
-  Mandor sends no tool output and no changed lines to the main CLI, which still gets the
+- **A real terminal for the main agent (v0.4.0).** The **Terminal** tab next to **Conversation**
+  (or Ctrl+`) runs the main agent of the folder's Team, Claude Code or Codex, in a
+  pseudo-terminal (ConPTY) in the folder, and you type in it yourself. It is the CLI's own
+  program with its own login: with a subscription login Mandor removes that CLI's API key
+  variables from the session, with an API key login it passes the key from your environment or
+  Credential Manager, and it adds no flags that change the login. Mandor never types into it,
+  never presses Enter for you, never reads its screen for results and never offers a "sign in
+  with Claude" button. The only thing sent to the program is what you type or paste (and the
+  terminal's standard replies to the program's own queries, as in any terminal). Ctrl+C copies
+  when text is selected, Ctrl+V pastes. Closing the window while a terminal runs hides Mandor to
+  the tray; quitting ends the session. On Windows the session is also connected to Mandor by
+  itself (unreleased): Claude Code gets `--mcp-config` and Codex gets `-c
+  mcp_servers.mandor...`, for this session only, and none of your settings files change. So you
+  can write "ask @reviewer to review the last commit" in the terminal. The server is the app's
+  own program (`mandor-dev.exe mcp`), so the `mandor` command is not needed for it.
+- **Worker tiles beside it (unreleased).** The **Terminal** tab shows the main agent in a large
+  tile on the left and, stacked on the right, one tile per helper of the Team, in the Team's
+  order and at least two. A tile reads like a terminal and shows the newest 5 tasks of its agent
+  from this session: the goal, the worker's messages and reasoning, each tool call (a shell
+  command with the end of its output, other tools with the count of output lines), the changed
+  lines in red and green, and how the task ended and how long it took. Codex over `exec` shows
+  only the path of a changed file; the diff is on the task's card when it ends. The tiles are
+  read only: tasks come from the conversation or from the main agent. An approval request can be
+  answered in the tile, and **Cancel** in its head stops the running task. A tile follows the
+  newest line until you scroll up; **To the bottom** goes back. The dividers can be dragged, or
+  focused and moved with the arrow keys, and the sizes are kept. When the middle column is
+  narrower than 720 px, the main agent is on top and the workers are side by side below it. A
+  task from the main agent goes to the tile of the agent it names; one that names only a CLI
+  goes to the helper with that CLI whose role fits, else to the first one with that CLI, else to
+  a tile **Other workers**. A tile shows what a command prints, secrets included, as a terminal
+  would. Mandor sends no tool output and no changed lines to the main CLI, which still gets the
   worker's summary, and stores nothing new.
 - **The `mandor` command and `mandor mcp` stay.** Not released yet: on Windows, `mandor mcp`
   forwards tool calls to the running app over a local named pipe (see

@@ -20,6 +20,16 @@ pub fn panel_supports(cli: CliId) -> bool {
     matches!(cli, CliId::Claude | CliId::Codex)
 }
 
+/// How the main agent reaches the MCP server of the app.
+#[derive(Debug, Clone)]
+pub struct McpLink {
+    /// The app's own program; it serves MCP with the argument `mcp`.
+    pub command: PathBuf,
+    pub data_dir: PathBuf,
+    /// The file for Claude Code's `--mcp-config`.
+    pub config_file: PathBuf,
+}
+
 /// Builds the session for `cli` in `cwd`.
 ///
 /// With a subscription login the CLI's API key variables are removed, so it uses its own
@@ -33,6 +43,7 @@ pub fn plan(
     cwd: &Path,
     cols: u16,
     rows: u16,
+    mcp: Option<&McpLink>,
 ) -> Result<TermSpec, String> {
     if !panel_supports(cli) {
         return Err(tr!(
@@ -76,9 +87,17 @@ pub fn plan(
                 cli.display_name()
             )
         })?;
+    let args = match (cli, mcp) {
+        (CliId::Claude, Some(link)) => vec![
+            "--mcp-config".to_string(),
+            link.config_file.to_string_lossy().into_owned(),
+        ],
+        (CliId::Codex, Some(link)) => codex_args(link),
+        _ => vec![],
+    };
     Ok(TermSpec {
         program,
-        args: vec![],
+        args,
         cwd: PathBuf::from(cwd),
         env: env
             .vars()
@@ -88,6 +107,36 @@ pub fn plan(
         cols,
         rows,
     })
+}
+
+/// Codex takes the MCP server as `-c` settings, each pair after its own `-c`.
+fn codex_args(link: &McpLink) -> Vec<String> {
+    let pairs = [
+        format!(
+            "mcp_servers.mandor.command={}",
+            toml_literal(&link.command.to_string_lossy())
+        ),
+        "mcp_servers.mandor.args=['mcp']".to_string(),
+        format!(
+            "mcp_servers.mandor.env.MANDOR_DATA_DIR={}",
+            toml_literal(&link.data_dir.to_string_lossy())
+        ),
+        // Longer than the longest wait the app allows, so a wait is never cut by Codex.
+        "mcp_servers.mandor.tool_timeout_sec=660".to_string(),
+    ];
+    pairs
+        .into_iter()
+        .flat_map(|p| ["-c".to_string(), p])
+        .collect()
+}
+
+/// A TOML literal string: `'...'`, or `'''...'''` when the text has a single quote.
+fn toml_literal(text: &str) -> String {
+    if text.contains('\'') {
+        format!("'''{text}'''")
+    } else {
+        format!("'{text}'")
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +170,14 @@ mod tests {
             .map(|(_, v)| v.as_str())
     }
 
+    fn link(command: &str) -> McpLink {
+        McpLink {
+            command: PathBuf::from(command),
+            data_dir: PathBuf::from(r"C:\Users\me\AppData\Roaming\Mandor"),
+            config_file: PathBuf::from(r"C:\Users\me\AppData\Roaming\Mandor\mcp.json"),
+        }
+    }
+
     #[test]
     fn a_subscription_session_gets_no_api_key() {
         let bin = tempfile::tempdir().expect("tmp");
@@ -140,6 +197,7 @@ mod tests {
             bin.path(),
             80,
             24,
+            None,
         )
         .expect("plan");
         assert_eq!(var(&s, "ANTHROPIC_API_KEY"), None);
@@ -155,11 +213,28 @@ mod tests {
         let bin = tempfile::tempdir().expect("tmp");
         fake_cli(bin.path(), "codex");
         let none = host_with(bin.path(), &[]);
-        let err =
-            plan(CliId::Codex, AuthMode::ApiKey, &none, bin.path(), 80, 24).expect_err("no key");
+        let err = plan(
+            CliId::Codex,
+            AuthMode::ApiKey,
+            &none,
+            bin.path(),
+            80,
+            24,
+            None,
+        )
+        .expect_err("no key");
         assert!(err.contains("API key"), "{err}");
         let with = host_with(bin.path(), &[("OPENAI_API_KEY", "sk-x")]);
-        let s = plan(CliId::Codex, AuthMode::ApiKey, &with, bin.path(), 80, 24).expect("plan");
+        let s = plan(
+            CliId::Codex,
+            AuthMode::ApiKey,
+            &with,
+            bin.path(),
+            80,
+            24,
+            None,
+        )
+        .expect("plan");
         assert_eq!(var(&s, "OPENAI_API_KEY"), Some("sk-x"));
     }
 
@@ -167,8 +242,16 @@ mod tests {
     fn other_clis_and_missing_programs_are_refused() {
         let bin = tempfile::tempdir().expect("tmp");
         let host = host_with(bin.path(), &[]);
-        let err = plan(CliId::Opencode, AuthMode::ApiKey, &host, bin.path(), 80, 24)
-            .expect_err("opencode");
+        let err = plan(
+            CliId::Opencode,
+            AuthMode::ApiKey,
+            &host,
+            bin.path(),
+            80,
+            24,
+            None,
+        )
+        .expect_err("opencode");
         assert!(err.contains("Claude Code and Codex"), "{err}");
         let err = plan(
             CliId::Claude,
@@ -177,8 +260,91 @@ mod tests {
             bin.path(),
             80,
             24,
+            None,
         )
         .expect_err("missing");
         assert!(err.contains("not on PATH"), "{err}");
+    }
+
+    #[test]
+    fn claude_gets_the_mcp_config_file() {
+        let bin = tempfile::tempdir().expect("tmp");
+        fake_cli(bin.path(), "claude");
+        let host = host_with(bin.path(), &[]);
+        let mcp = link(r"C:\Program Files\Mandor\mandor-dev.exe");
+        let s = plan(
+            CliId::Claude,
+            AuthMode::Subscription,
+            &host,
+            bin.path(),
+            80,
+            24,
+            Some(&mcp),
+        )
+        .expect("plan");
+        assert_eq!(
+            s.args,
+            vec![
+                "--mcp-config".to_string(),
+                mcp.config_file.to_string_lossy().into_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_gets_the_mcp_settings_without_double_quotes() {
+        let bin = tempfile::tempdir().expect("tmp");
+        fake_cli(bin.path(), "codex");
+        let host = host_with(bin.path(), &[]);
+        let mcp = link(r"C:\Program Files\Mandor\mandor-dev.exe");
+        let s = plan(
+            CliId::Codex,
+            AuthMode::Subscription,
+            &host,
+            bin.path(),
+            80,
+            24,
+            Some(&mcp),
+        )
+        .expect("plan");
+        assert_eq!(
+            s.args,
+            vec![
+                "-c".to_string(),
+                r"mcp_servers.mandor.command='C:\Program Files\Mandor\mandor-dev.exe'".to_string(),
+                "-c".to_string(),
+                "mcp_servers.mandor.args=['mcp']".to_string(),
+                "-c".to_string(),
+                r"mcp_servers.mandor.env.MANDOR_DATA_DIR='C:\Users\me\AppData\Roaming\Mandor'"
+                    .to_string(),
+                "-c".to_string(),
+                "mcp_servers.mandor.tool_timeout_sec=660".to_string(),
+            ]
+        );
+        assert!(s.args.iter().all(|a| !a.contains('"')), "{:?}", s.args);
+    }
+
+    #[test]
+    fn a_path_with_a_single_quote_uses_triple_quotes() {
+        let bin = tempfile::tempdir().expect("tmp");
+        fake_cli(bin.path(), "codex");
+        let host = host_with(bin.path(), &[]);
+        let mcp = link(r"C:\Users\O'Brien\x.exe");
+        let s = plan(
+            CliId::Codex,
+            AuthMode::Subscription,
+            &host,
+            bin.path(),
+            80,
+            24,
+            Some(&mcp),
+        )
+        .expect("plan");
+        assert!(
+            s.args
+                .contains(&r"mcp_servers.mandor.command='''C:\Users\O'Brien\x.exe'''".to_string()),
+            "{:?}",
+            s.args
+        );
     }
 }

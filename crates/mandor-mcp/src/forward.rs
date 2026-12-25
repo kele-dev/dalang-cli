@@ -212,7 +212,7 @@ mod tests {
     use serde_json::json;
     use tokio::sync::watch;
 
-    use crate::TaskHost;
+    use crate::{TaskHost, TeamAgent};
 
     /// Records the queue and the end of each task, and can hold every task at the queue.
     struct Rec {
@@ -226,7 +226,12 @@ mod tests {
             self.runner.clone()
         }
 
-        fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>) {
+        fn queued(
+            &self,
+            task: &mut Task,
+            _cancel: watch::Sender<bool>,
+            _agent: Option<&TeamAgent>,
+        ) {
             self.record(format!("queued {}", task.task_id()));
         }
 

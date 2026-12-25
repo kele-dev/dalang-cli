@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mandor_adapters::HostEnv;
-use mandor_core::{AgentEvent, ApplyState, WriteOutcome};
-use mandor_mcp::{MandorServer, TaskHost};
+use mandor_core::{AgentEvent, ApplyState, AuthMode, CliId, TaskKind, WriteOutcome};
+use mandor_mcp::{MandorServer, TaskHost, TeamAgent};
 use mandor_runner::{Finished, Runner, Task, TaskRequest};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -74,7 +74,7 @@ impl TaskHost for Rec {
         Ok(())
     }
 
-    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>) {
+    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>, _agent: Option<&TeamAgent>) {
         self.record("queued", task.task_id());
     }
 
@@ -606,4 +606,211 @@ async fn a_row_left_running_by_a_dead_owner_is_answered_as_ended() {
         v["error"].as_str().is_some_and(|e| e.contains("orphaned")),
         "{v}"
     );
+}
+
+/// What `queued` was given: the named agent, and the task's cli, model and auth.
+type Queued = (Option<TeamAgent>, CliId, Option<String>, AuthMode);
+
+/// A host with a team, as the app is.
+struct TeamHost {
+    runner: Arc<Runner>,
+    queued: Arc<Mutex<Vec<Queued>>>,
+}
+
+fn team_of_two() -> Vec<TeamAgent> {
+    let agent = |name: &str, cli, model: Option<&str>, auth| TeamAgent {
+        name: name.to_string(),
+        id: name.to_string(),
+        team_id: "team-1".to_string(),
+        kind: TaskKind::Review,
+        cli,
+        model: model.map(str::to_string),
+        auth,
+    };
+    vec![
+        agent("reviewer", CliId::Agy, None, AuthMode::Subscription),
+        agent("reviewer2", CliId::Codex, Some("gpt-x"), AuthMode::ApiKey),
+    ]
+}
+
+impl TaskHost for TeamHost {
+    fn runner(&self) -> Arc<Runner> {
+        self.runner.clone()
+    }
+
+    fn team(&self, _cwd: &Path) -> Vec<TeamAgent> {
+        team_of_two()
+    }
+
+    fn agent(&self, _cwd: &Path, name: &str) -> Result<TeamAgent, String> {
+        team_of_two()
+            .into_iter()
+            .find(|a| a.name == name.trim_start_matches('@'))
+            .ok_or_else(|| format!("no agent {name}; there are reviewer and reviewer2"))
+    }
+
+    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>, agent: Option<&TeamAgent>) {
+        let spec = task.spec();
+        self.queued.lock().expect("queued").push((
+            agent.cloned(),
+            spec.cli,
+            spec.model.clone(),
+            spec.auth,
+        ));
+    }
+}
+
+async fn connect_team(env: &Env) -> (Arc<Mutex<Vec<Queued>>>, RunningService<RoleClient, ()>) {
+    let queued = Arc::new(Mutex::new(Vec::new()));
+    let host = TeamHost {
+        runner: env.runner(),
+        queued: queued.clone(),
+    };
+    let (_server, client) = env.connect(Arc::new(host)).await;
+    (queued, client)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_agent_brings_its_cli_model_and_login() {
+    let env = Env::new();
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let (queued, client) = connect_team(&env).await;
+    let v = structured(
+        &call(
+            &client,
+            "mandor_delegate",
+            json!({ "goal": "Review", "kind": "review", "agent": "@reviewer2", "wait_secs": 60 }),
+        )
+        .await,
+    );
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(
+        *queued.lock().expect("queued"),
+        vec![(
+            Some(team_of_two().remove(1)),
+            CliId::Codex,
+            Some("gpt-x".to_string()),
+            AuthMode::ApiKey
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_with_worker_model_or_auth_starts_nothing() {
+    let env = Env::new();
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let (queued, client) = connect_team(&env).await;
+    for (field, value) in [
+        ("worker", "codex"),
+        ("worker", "auto"),
+        ("model", "gpt-y"),
+        ("auth", "subscription"),
+    ] {
+        let mut args = json!({ "goal": "Review", "kind": "review", "agent": "reviewer2" });
+        args[field] = json!(value);
+        let r = call(&client, "mandor_delegate", args).await;
+        assert_eq!(r.is_error, Some(true), "{}", text(&r));
+        assert!(
+            text(&r).contains("agent already decides the worker, model and auth"),
+            "{}",
+            text(&r)
+        );
+    }
+    assert!(queued.lock().expect("queued").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_keeps_its_role() {
+    let env = Env::new();
+    env.install("agy", Some("agy/read_only_ok.jsonl"), 0, false);
+    let (queued, client) = connect_team(&env).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Change", "kind": "edit", "agent": "reviewer" }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(
+        text(&r).contains("@reviewer takes review tasks; send this one with kind review"),
+        "{}",
+        text(&r)
+    );
+    assert!(queued.lock().expect("queued").is_empty());
+
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Look", "kind": "explore", "agent": "reviewer", "wait_secs": 60 }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let queued = queued.lock().expect("queued");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].1, CliId::Agy);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_hosts_error_for_an_unknown_agent_reaches_the_caller() {
+    let env = Env::new();
+    let (queued, client) = connect_team(&env).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Review", "kind": "review", "agent": "nobody" }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(
+        text(&r).contains("no agent nobody; there are reviewer and reviewer2"),
+        "{}",
+        text(&r)
+    );
+    assert!(queued.lock().expect("queued").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_without_a_team_refuses_an_agent() {
+    let env = Env::new();
+    let rec = Rec::new(env.runner());
+    let log = rec.log.clone();
+    let (_server, client) = env.connect(Arc::new(rec)).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Review", "kind": "review", "agent": "reviewer" }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains(mandor_mcp::NO_TEAM), "{}", text(&r));
+    assert!(log.lock().expect("log").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_list_the_team_of_the_folder() {
+    let env = Env::new();
+    let (_queued, client) = connect_team(&env).await;
+    let r = call(&client, "mandor_workers", json!({})).await;
+    assert_eq!(
+        structured(&r)["team"],
+        json!([
+            { "name": "reviewer", "kind": "review", "cli": "agy", "model": null,
+              "auth": "subscription" },
+            { "name": "reviewer2", "kind": "review", "cli": "codex", "model": "gpt-x",
+              "auth": "api_key" }
+        ])
+    );
+    assert!(
+        text(&r).contains(
+            "Team of this folder:\n- @reviewer: review, agy, subscription\n\
+             - @reviewer2: review, codex, api_key"
+        ),
+        "{}",
+        text(&r)
+    );
+
+    let (_server, client) = env.connect(Arc::new(Rec::new(env.runner()))).await;
+    let r = call(&client, "mandor_workers", json!({})).await;
+    assert_eq!(structured(&r)["team"], json!([]));
+    assert!(!text(&r).contains("Team of this folder"), "{}", text(&r));
 }
