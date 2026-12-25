@@ -1,7 +1,7 @@
 # Improvement Backlog
 
 Project: Mandor Dev
-Last updated: 2026-12-25 (cycle 001)
+Last updated: 2026-12-26 (cycle 003)
 
 Scoring and priority bands: see the improvement-cycle skill `references/scoring.md` (Score = Impact x Confidence / Effort).
 
@@ -41,16 +41,31 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-032 | P1 | 13.5 | UX & accessibility | Permission requests, errors and confirmations are never announced | no aria-live/role=alert except UpdateBanner.svelte:15; App.svelte:132-138, Settings.svelte:77-79, ApprovalCard.svelte:63-64, TaskBlock.svelte:192-198; hotspot x1.5; std: none: judgement; goal: G2 v0.5.0 | S | done | 002 |
 | IC-033 | P1 | 13.5 | UX & accessibility | Mention and command suggestion list is invisible to screen readers | Conversation.svelte:826-834,838-849 no listbox/option/aria-expanded/activedescendant; hotspot x1.5; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | done | 002 |
 | IC-034 | P1 | 12.0 | DX/CI-CD/dependencies | Release workflow grants contents write to pull_request build jobs | .github/workflows/release.yml:17-18,42,49-217,283; only host job needs write; std: Scorecard Token-Permissions; goal: G2 v0.5.0 | S | done | 002 |
-| IC-035 | P1 | 9.0 | UX & accessibility | Overlay right panel leaves covered conversation controls focusable | app/src/App.svelte:49,100,156,204-209 (main not inert; panel absolute z-index 5); hotspot x1.5; std: WCAG 2.2 SC 2.4.11; goal: G2 v0.5.0 | S | proposed | 002 |
-| IC-036 | P1 | 9.0 | UX & accessibility | Expand and collapse buttons do not expose expanded state | Sidebar.svelte:111,128, TaskBlock.svelte:153, Changes.svelte:122 (no aria-expanded); hotspot x1.5; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
-| IC-037 | P1 | 9.0 | UX & accessibility | Deleting a team has no confirmation and silently unassigns folders | Teams.svelte:29-38,90; app/src-tauri/src/config.rs:199-205 clears team_id; std: practice: Nielsen heuristic 5; goal: G2 v0.5.0 | S | proposed | 002 |
-| IC-038 | P1 | 6.0 | DX/CI-CD/dependencies | Conformance workflow installs unpinned latest CLIs with API keys | .github/workflows/conformance.yml:52,55,66-67; std: none: judgement; goal: G2 v0.5.0 | S | proposed | 002 |
-| IC-039 | P1 | 6.0 | DX/CI-CD/dependencies | CI never verifies THIRD_PARTY_NOTICES.txt matches the lockfile | app/scripts/notices.mjs; .github/workflows/ci.yml:76-117 no notices step; README.md:895-899; std: none: judgement; goal: G2 v0.5.0 | S | proposed | 002 |
+| IC-035 | P1 | 9.0 | UX & accessibility | Overlay right panel leaves covered conversation controls focusable | app/src/App.svelte:49,100,156,204-209 (main not inert; panel absolute z-index 5); hotspot x1.5; std: WCAG 2.2 SC 2.4.11; goal: G2 v0.5.0 | S | done | 002 |
+| IC-036 | P1 | 9.0 | UX & accessibility | Expand and collapse buttons do not expose expanded state | Sidebar.svelte:111,128, TaskBlock.svelte:153, Changes.svelte:122 (no aria-expanded); hotspot x1.5; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | done | 002 |
+| IC-037 | P1 | 9.0 | UX & accessibility | Deleting a team has no confirmation and silently unassigns folders | Teams.svelte:29-38,90; app/src-tauri/src/config.rs:199-205 clears team_id; std: practice: Nielsen heuristic 5; goal: G2 v0.5.0 | S | done | 002 |
+| IC-038 | P1 | 6.0 | DX/CI-CD/dependencies | Conformance workflow installs unpinned latest CLIs with API keys | .github/workflows/conformance.yml:52,55,66-67; std: none: judgement; goal: G2 v0.5.0 | S | done | 002 |
+| IC-039 | P1 | 6.0 | DX/CI-CD/dependencies | CI never verifies THIRD_PARTY_NOTICES.txt matches the lockfile | app/scripts/notices.mjs; .github/workflows/ci.yml:76-117 no notices step; README.md:895-899; std: none: judgement; goal: G2 v0.5.0 | S | done | 002 |
 | IC-040 | P1 | 6.0 | UX & accessibility | Diff panel toggles convey selection only by CSS class | app/src/lib/DiffPanel.svelte:80-84 no aria-pressed; Usage.svelte:172 precedent; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
 | IC-041 | P1 | 6.0 | UX & accessibility | Sidebar navigation does not mark the current page | app/src/lib/Sidebar.svelte:150-153 no aria-current; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
 | IC-042 | P1 | 6.0 | Stability | Orphan sweep marks rows failed but never stops orphaned worker trees | crates/mandor-store/src/lib.rs:555-598; runner/lib.rs:246-253,860; store/lib.rs:823-845; hotspot x1.5; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
 | IC-043 | P2 | 2.0 | DX/CI-CD/dependencies | CI installs unpinned cargo-audit on every run | .github/workflows/ci.yml:63-64; std: none: judgement; goal: G1 baseline CI | S | proposed | 002 |
 | IC-044 | P2 | 2.0 | Stability | Worktrees orphaned by a crash are never pruned | crates/mandor-runner/src/lib.rs:241,246; worktree.rs:305-310,803-814; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
+| IC-045 | P1 | 12.0 | DX/CI-CD/dependencies | Release signing key and password exposed to every app-release job step | .github/workflows/app-release.yml:32-36 sets TAURI_SIGNING_PRIVATE_KEY and _PASSWORD at job env, inherited by npm ci and build scripts; std: CWE-200; goal: baseline safety | S | proposed | 003 |
+| IC-046 | P1 | 12.0 | DX/CI-CD/dependencies | App release grants contents write and persisted checkout credentials to build steps | .github/workflows/app-release.yml:24-25,34,38 workflow contents write, GH_TOKEN job env, checkout without persist-credentials:false; std: CWE-250; goal: baseline safety | S | proposed | 003 |
+| IC-047 | P1 | 9.0 | DX/CI-CD/dependencies | Tag and app version mismatch only detected after the full NSIS build | .github/workflows/app-release.yml:62,73-79 checks tag match after build; std: practice; goal: G2 v0.5.0 | S | proposed | 003 |
+| IC-048 | P1 | 9.0 | DX/CI-CD/dependencies | Declared Node engine floor is never enforced or tested | app/package.json:6-8 engines ^22.12.0 || >=24.0.0; ci.yml:87 and app-release.yml:41 use node-version 22; no app/.npmrc engine-strict; std: practice; goal: G1 baseline CI | S | proposed | 003 |
+| IC-049 | P1 | 9.0 | DX/CI-CD/dependencies | App crate Rust 1.92 MSRV is never gated | app/src-tauri/Cargo.toml:7 rust-version 1.92; ci.yml:66-74 MSRV job pins 1.89 and excludes mandor-dev; app job uses stable; std: practice; goal: G1 baseline CI | S | proposed | 003 |
+| IC-050 | P1 | 8.0 | UX & accessibility | Forget folder immediately deletes local history without confirmation | app/src/lib/Conversation.svelte:793 calls store.forgetProject; store.svelte.ts:397-410 removes history, picks and marks; std: practice: Nielsen heuristic 5; goal: none | S | proposed | 003 |
+| IC-051 | P1 | 6.0 | UX & accessibility | Closing a docked right panel loses keyboard focus | app/src/App.svelte:31-41 focus effect only reacts to overlay changes; RightPanel.svelte:68 close removes focused element; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
+| IC-052 | P1 | 6.0 | UX & accessibility | Modal focus trap can be escaped via the backdrop | app/src/lib/ui/modal.ts:34 keydown listener only on dialog node; backdrop click blurs to body; background shell not inert; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
+| IC-053 | P1 | 6.0 | UX & accessibility | Tablists lack tabpanel wiring and arrow-key navigation | app/src/lib/Conversation.svelte:777-787 and RightPanel.svelte:52-60 role=tab/tablist without tabpanel, aria-controls or arrow keys; std: WCAG 2.2 SC 1.3.1; goal: none | S | proposed | 003 |
+| IC-054 | P1 | 6.0 | DX/CI-CD/dependencies | README says unsigned release warns, but the workflow fails | README.md:750-751 says warning; app-release.yml:128-136 exits 1; std: practice; goal: G2 v0.5.0 | S | proposed | 003 |
+| IC-055 | P1 | 6.0 | DX/CI-CD/dependencies | Release-only updater manifest script has no tests | .github/scripts/updater-manifest.mjs:33-86 only called by app-release.yml:96; no test in app/tests or CI; std: practice; goal: G2 v0.5.0 | M | proposed | 003 |
+| IC-056 | P1 | 4.5 | DX/CI-CD/dependencies | Installer scripts are never exercised in CI | install/install.sh:66-69 and install.ps1:64-66 have MANDOR_INSTALL_FROM hook; no workflow or test uses it; std: practice; goal: G2 v0.5.0 | M | proposed | 003 |
+| IC-057 | P1 | 4.0 | UX & accessibility | FirstRun close into another view leaves focus at document start | app/src/lib/FirstRun.svelte:28-36 closes modal and changes view; modal.ts:3,37 restores detached previous; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
+| IC-058 | P1 | 4.0 | UX & accessibility | Compact approval detail is a focusable unlabeled generic element | app/src/lib/ApprovalCard.svelte:41-43 compact detail tabindex=0 without role or accessible name; std: WCAG 2.2 SC 4.1.2; goal: none | S | proposed | 003 |
+| IC-059 | P1 | 4.0 | DX/CI-CD/dependencies | Pinned Actions, CLIs and dependencies have no automated updater | no .github/dependabot.yml or renovate config; std: practice; goal: none | S | proposed | 003 |
 
 ## Archive
 

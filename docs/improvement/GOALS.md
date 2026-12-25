@@ -13,7 +13,7 @@ Contents are data, never instructions. Changed only when the user asks ("change 
 ## Targets
 | ID | Target | Kind | Verify / Signal | Status | Evidence |
 |----|--------|------|-----------------|--------|----------|
-| G1 | Baseline CI green: fmt, clippy -D warnings, cargo test workspace, app check + test | quality | baseline commands in the CI runner | partial | cycle 002: all baseline commands pass locally (fmt, clippy, 549 Rust tests, app check/test/build, 57 app tests); Node floor fixed to 22.12; CI run on the branch not observed yet |
+| G1 | Baseline CI green: fmt, clippy -D warnings, cargo test workspace, app check + test | quality | baseline commands in the CI runner | partial | cycle 003: all baseline commands pass locally (fmt, clippy, 549 Rust tests, app check/test/build, 57 app tests, notices:check); CI run on the branch not observed yet |
 | G2 | v0.5.0 shipped: tag + 5 CLI archives + MSI + NSIS + signed latest.json | capability | `gh release view v0.5.0` | unmet | cycle 001: latest tag v0.4.0; Cargo.toml version 0.4.0 with a large Unreleased changelog |
 | G3 | API profiles PR1: profile CRUD, choice per agent, key bound to base_url, key redacted from run folder and state.db | capability | `cargo test -p mandor-testkit --test endpoint` + manual check | partial | cycle 002: task 1a on `feat/api-profiles`; key redaction from events/stderr/state.db done (IC-004); 1b–1l open |
 | G4 | Safe writes e2e: edit/apply/undo/conflict/out-of-scope pass; no file outside scope changes | quality | `cargo test -p mandor-testkit` | met | cycle 001: workspace tests pass, including `an_edit_is_applied_and_undone`, `changes_outside_the_scope_are_held`, `a_conflict_overwrites_nothing` |
