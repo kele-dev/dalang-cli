@@ -60,6 +60,53 @@ fn claude_read_only_ok() {
 }
 
 #[test]
+fn claude_model_usage_ok() {
+    let (events, d) = decode(ClaudeDecoder, &fixture("claude/model_usage_ok.jsonl"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ModelUsage { .. }))
+    );
+    // The run's total is the sum of its models, subagent included.
+    assert_eq!(d.usage.input_tokens, Some(3700));
+    assert_eq!(d.usage.output_tokens, Some(310));
+    assert_eq!(d.usage.cache_read_tokens, Some(9000));
+    assert_eq!(d.usage.cache_write_tokens, Some(300));
+    assert!((d.usage.cost_usd.unwrap_or(0.0) - 0.0153).abs() < 1e-9);
+    assert_eq!(d.usage.cost_source, CostSource::Reported);
+
+    assert_eq!(d.usage_by_model.len(), 2);
+    let haiku = &d.usage_by_model[0];
+    assert_eq!(haiku.model, "claude-haiku-4-5");
+    assert_eq!(haiku.usage.input_tokens, Some(2500));
+    assert_eq!(haiku.usage.output_tokens, Some(100));
+    assert_eq!(haiku.usage.cache_read_tokens, Some(0));
+    assert_eq!(haiku.usage.cache_write_tokens, Some(0));
+    assert!((haiku.usage.cost_usd.unwrap_or(0.0) - 0.0030).abs() < 1e-9);
+    let sonnet = &d.usage_by_model[1];
+    assert_eq!(sonnet.model, "claude-sonnet-4-5");
+    assert_eq!(sonnet.usage.input_tokens, Some(1200));
+    assert_eq!(sonnet.usage.output_tokens, Some(210));
+    assert_eq!(sonnet.usage.cache_read_tokens, Some(9000));
+    assert_eq!(sonnet.usage.cache_write_tokens, Some(300));
+    assert!((sonnet.usage.cost_usd.unwrap_or(0.0) - 0.0123).abs() < 1e-9);
+}
+
+#[test]
+fn claude_without_model_usage_has_no_per_model_rows() {
+    for f in ["claude/read_only_ok.jsonl", "claude/real_invalid_key.jsonl"] {
+        let (events, d) = decode(ClaudeDecoder, &fixture(f));
+        assert!(d.usage_by_model.is_empty(), "{f}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ModelUsage { .. })),
+            "{f}"
+        );
+    }
+}
+
+#[test]
 fn claude_auth_error_is_worker_error() {
     let (_, d) = decode(ClaudeDecoder, &fixture("claude/auth_error.jsonl"));
     assert!(d.final_is_error);

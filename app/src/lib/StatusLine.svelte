@@ -1,6 +1,7 @@
 <script lang="ts">
   import { authLabel, CLI_NAMES } from "./api";
   import { store } from "./store.svelte";
+  import { compactTokens } from "./usage";
 
   // A Tim has at most one Codex subscription agent.
   const codexSubFree = $derived.by(() => {
@@ -26,7 +27,16 @@
   {#if store.counts.queued}<span class="muted">antre: {store.counts.queued}</span>{/if}
   {#if store.counts.paused}<span class="warn">antrean dijeda</span>{/if}
   {#if codexSubFree !== null}<span class="muted">slot Codex langganan: {codexSubFree}/1</span>{/if}
-  <span class="muted right">Mandor {store.info?.version ?? ""} · tabel ToS {store.info?.policy_checked_on ?? "?"}</span>
+  {#if store.usageToday !== null}
+    <button class="usage muted" title="Buka halaman Pemakaian" onclick={() => (store.view = "usage")}>
+      token hari ini: {compactTokens(store.usageToday)}
+    </button>
+  {/if}
+  <span
+    class="muted right"
+    title="Mandor {store.info?.version ?? ''} · tabel ToS {store.info?.policy_checked_on ?? '?'}"
+    >Mandor {store.info?.version ?? ""} · tabel ToS {store.info?.policy_checked_on ?? "?"}</span
+  >
 </footer>
 
 <style>
@@ -40,5 +50,8 @@
     white-space: nowrap;
     overflow: hidden;
   }
-  .right { margin-left: auto; }
+  footer > * { flex: none; }
+  .right { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-left: auto; }
+  .usage { background: transparent; border: none; padding: 0; }
+  .usage:focus-visible { outline-offset: -1px; }
 </style>

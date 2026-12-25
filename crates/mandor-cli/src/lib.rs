@@ -4,6 +4,7 @@
 mod changes;
 mod run;
 mod tasks;
+mod usage;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -14,6 +15,7 @@ use mandor_adapters::HostEnv;
 use mandor_core::{ApplyMode, AuthMode, CliId, TaskKind};
 
 pub use mandor_runner::RUNS_DIR;
+use usage::UsageArgs;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -39,6 +41,8 @@ enum Command {
     Cancel(CancelArgs),
     /// List worker CLIs, their login modes and today's tokens.
     Workers(WorkersArgs),
+    /// Show the tokens and cost of worker runs, per model, CLI, day or task.
+    Usage(UsageArgs),
     /// Apply the changes of a task that wrote to your folder (only your files, never the index).
     Apply(ApplyArgs),
     /// Take the applied changes of a task back out of your folder.
@@ -281,6 +285,7 @@ pub fn main_with(
         Command::Result(args) => tasks::cmd_result(&args, host, stdout, stderr),
         Command::Cancel(args) => tasks::cmd_cancel(&args, host, stdout, stderr),
         Command::Workers(args) => tasks::cmd_workers(&args, host, stdout),
+        Command::Usage(args) => usage::cmd_usage(&args, host, stdout, stderr),
         Command::Apply(args) => runtime.block_on(changes::cmd_act(
             &args.task_id,
             mandor_runner::Action::Apply { force: args.force },

@@ -54,6 +54,14 @@ impl Usage {
     }
 }
 
+/// What one model used in a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    /// The model's name as the CLI reports it.
+    pub model: String,
+    pub usage: Usage,
+}
+
 /// What a worker asks permission for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,6 +120,10 @@ pub enum AgentEvent {
     Usage {
         usage: Usage,
         cumulative: bool,
+    },
+    /// The run's usage per model, for CLIs that report it. Replaces earlier reports.
+    ModelUsage {
+        models: Vec<ModelUsage>,
     },
     Final {
         text: String,
@@ -175,5 +187,17 @@ mod tests {
         assert_eq!(a.output_tokens, Some(2));
         assert_eq!(a.reasoning_tokens, None);
         assert_eq!(a.cost_source, CostSource::Unknown);
+    }
+
+    #[test]
+    fn model_usage_serializes_with_its_tag() {
+        let e = AgentEvent::ModelUsage {
+            models: vec![ModelUsage {
+                model: "m".into(),
+                usage: Usage::default(),
+            }],
+        };
+        let json = serde_json::to_string(&e).expect("serialize");
+        assert!(json.starts_with(r#"{"type":"model_usage","models":[{"model":"m""#));
     }
 }

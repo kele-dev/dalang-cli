@@ -12,7 +12,7 @@ use mandor_core::project_file::{self, ProjectFile};
 use mandor_core::team::{self, Team, TeamIssue, Template};
 use mandor_core::write::WriteOutcome;
 use mandor_runner::Action;
-use mandor_runner::WorkersReport;
+use mandor_runner::{UsagePeriod, UsageReport, WorkersReport};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -62,6 +62,24 @@ pub(crate) async fn workers_report(state: State<'_, AppState>) -> Result<Workers
     let runner = state.engine.runner();
     tauri::async_runtime::spawn_blocking(move || runner.workers_report())
         .await
+        .map_err(|e| e.to_string())
+}
+
+/// Token usage per model over a period: all time when `days` is absent, otherwise the
+/// last `days` days. It runs on a blocking thread because it opens `state.db`.
+#[tauri::command]
+pub(crate) async fn usage_report(
+    state: State<'_, AppState>,
+    days: Option<u32>,
+) -> Result<UsageReport, String> {
+    let runner = state.engine.runner();
+    let period = match days {
+        None => UsagePeriod::All,
+        Some(n) => UsagePeriod::LastDays(n),
+    };
+    tauri::async_runtime::spawn_blocking(move || runner.usage_report(period))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())
 }
 

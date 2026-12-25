@@ -10,7 +10,9 @@
 //! to answer. Mandor runs the acceptance check itself afterwards.
 
 use mandor_core::event::CostSource;
-use mandor_core::{AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, Usage};
+use mandor_core::{
+    AgentEvent, AuthMode, CliId, ErrorKind, MandorError, ModelUsage, TaskSpec, Usage,
+};
 use serde_json::Value;
 
 use crate::env::build_env;
@@ -177,6 +179,41 @@ fn tool_detail(input: Option<&Value>) -> Option<String> {
         .map(short)
 }
 
+/// The run's usage per model, from `modelUsage`, sorted by model name. Empty when the field
+/// is missing, not an object, or `{}`. Entries with no readable number are left out, so the
+/// top-level `usage` is used when none are left.
+fn model_usages(v: &Value) -> Vec<ModelUsage> {
+    let Some(models) = v.get("modelUsage").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut out: Vec<ModelUsage> = models
+        .iter()
+        .filter(|(_, m)| m.is_object())
+        .map(|(name, m)| {
+            let cost = m.get("costUSD").and_then(Value::as_f64);
+            ModelUsage {
+                model: name.clone(),
+                usage: Usage {
+                    input_tokens: u64_field(m, "inputTokens"),
+                    output_tokens: u64_field(m, "outputTokens"),
+                    cache_read_tokens: u64_field(m, "cacheReadInputTokens"),
+                    cache_write_tokens: u64_field(m, "cacheCreationInputTokens"),
+                    reasoning_tokens: u64_field(m, "thinkingTokens"),
+                    cost_usd: cost,
+                    cost_source: if cost.is_some() {
+                        CostSource::Reported
+                    } else {
+                        CostSource::Unknown
+                    },
+                },
+            }
+        })
+        .filter(|m| m.usage != Usage::default())
+        .collect();
+    out.sort_by(|a, b| a.model.cmp(&b.model));
+    out
+}
+
 fn decode_result(v: &Value) -> Vec<AgentEvent> {
     let subtype = str_field(v, "subtype").unwrap_or_default();
     let is_error =
@@ -185,7 +222,7 @@ fn decode_result(v: &Value) -> Vec<AgentEvent> {
 
     let u = v.get("usage");
     let cost = v.get("total_cost_usd").and_then(Value::as_f64);
-    let usage = Usage {
+    let top = Usage {
         input_tokens: u.and_then(|u| u64_field(u, "input_tokens")),
         output_tokens: u.and_then(|u| u64_field(u, "output_tokens")),
         cache_read_tokens: u.and_then(|u| u64_field(u, "cache_read_input_tokens")),
@@ -198,10 +235,37 @@ fn decode_result(v: &Value) -> Vec<AgentEvent> {
             CostSource::Unknown
         },
     };
+    // The top-level `usage` leaves out subagents, `modelUsage` includes them. When it is
+    // there, the run's total is the sum of its entries.
+    let mut models = model_usages(v);
+    // One entry gets the run's cost when it has none of its own. With several, the cost
+    // cannot be split without guessing, so they stay unknown.
+    if let ([only], Some(c)) = (models.as_mut_slice(), cost)
+        && only.usage.cost_usd.is_none()
+    {
+        only.usage.cost_usd = Some(c);
+        only.usage.cost_source = CostSource::Reported;
+    }
+    let usage = if models.is_empty() {
+        top
+    } else {
+        let mut sum = Usage::default();
+        for m in &models {
+            sum.add(&m.usage);
+        }
+        if cost.is_some() {
+            sum.cost_usd = cost;
+            sum.cost_source = CostSource::Reported;
+        }
+        sum
+    };
     out.push(AgentEvent::Usage {
         usage,
         cumulative: true,
     });
+    if !models.is_empty() {
+        out.push(AgentEvent::ModelUsage { models });
+    }
 
     let text = str_field(v, "result").unwrap_or_else(|| {
         if is_error {
@@ -328,6 +392,41 @@ mod tests {
             Some(AgentEvent::Final { is_error: true, .. })
         ));
         assert!(ev.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
+    }
+
+    #[test]
+    fn empty_model_entry_falls_back_to_top_level_usage() {
+        let mut d = ClaudeDecoder;
+        let ev = d.feed(
+            br#"{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":1200,"output_tokens":210},"modelUsage":{"claude-x":{}}}"#,
+        );
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            AgentEvent::Usage { usage, cumulative: true }
+                if usage.input_tokens == Some(1200) && usage.output_tokens == Some(210)
+        )));
+        assert!(
+            !ev.iter()
+                .any(|e| matches!(e, AgentEvent::ModelUsage { .. }))
+        );
+    }
+
+    #[test]
+    fn single_model_entry_takes_the_run_cost() {
+        let mut d = ClaudeDecoder;
+        let ev = d.feed(
+            br#"{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.05,"modelUsage":{"m":{"inputTokens":10,"outputTokens":2}}}"#,
+        );
+        let models = ev
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::ModelUsage { models } => Some(models.clone()),
+                _ => None,
+            })
+            .expect("model usage");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].usage.cost_usd, Some(0.05));
+        assert_eq!(models[0].usage.cost_source, CostSource::Reported);
     }
 
     #[test]

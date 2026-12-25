@@ -34,7 +34,7 @@ export interface TaskView {
   state: string;
 }
 
-export type View = "conversation" | "teams" | "workers" | "settings";
+export type View = "conversation" | "teams" | "workers" | "usage" | "settings";
 export type PanelTab = "diff" | "workers";
 
 interface UiPrefs {
@@ -48,6 +48,8 @@ export const PANEL_MIN = 320;
 export const PANEL_MAX = 900;
 /** Tasks per folder whose state the sidebar reads when the app starts. */
 const SIDEBAR_SNAPSHOT = 30;
+/** `mandor run` and `mandor mcp` also write runs this window gets no event for. */
+const USAGE_REFRESH_MS = 5 * 60_000;
 
 function loadUi(): UiPrefs {
   const d: UiPrefs = { sidebar: true, panel: false, tab: "diff", width: 420 };
@@ -119,6 +121,11 @@ class AppStore {
   confirmQuit = $state(false);
   /** A Tim to open in the editor (id, or "new:<template>"). */
   editTeam: string | null = $state(null);
+  /** Today's tokens for the status line, null while unknown. */
+  usageToday: number | null = $state(null);
+  /** Goes up when the usage may have changed; the Pemakaian page reloads then. */
+  usageTick = $state(0);
+  private usageRequest = 0;
 
   get project(): Project | null {
     return this.projects.find((p) => p.path === this.current) ?? null;
@@ -151,12 +158,13 @@ class AppStore {
     // A click on a Windows notification: open the task, or the Pekerja tab if its folder is gone.
     await listen<{ project: string; task_id: string }>("mandor://open-task", async (e) => {
       if (this.projects.some((p) => p.path === e.payload.project)) {
-        this.centerTab = "chat";
         await this.selectTask(e.payload.project, e.payload.task_id);
       } else {
         this.setPanel(true, "workers");
       }
     });
+    void this.loadUsageToday();
+    setInterval(() => this.refreshUsage(), USAGE_REFRESH_MS);
     try {
       this.info = await api.appInfo();
       this.showFirstRun = !this.info.settings.first_run_done;
@@ -173,6 +181,20 @@ class AppStore {
     } catch (e) {
       this.error = errorText(e);
     }
+  }
+
+  private refreshUsage() {
+    this.usageTick++;
+    void this.loadUsageToday();
+  }
+
+  private async loadUsageToday() {
+    const mine = ++this.usageRequest;
+    const total = await api.usageReport(1).then(
+      (r) => r.total.total_tokens,
+      () => null,
+    );
+    if (mine === this.usageRequest) this.usageToday = total;
   }
 
   async loadTeams() {
@@ -231,6 +253,8 @@ class AppStore {
   /** Opens a task from the sidebar: its folder, the conversation scrolled to it. */
   async selectTask(project: string, taskId: string) {
     if (this.current !== project || this.view !== "conversation") await this.selectProject(project);
+    // The conversation is hidden while the Terminal tab is open.
+    this.centerTab = "chat";
     this.focusTask = taskId;
     this.scrollTo = taskId;
   }
@@ -438,6 +462,8 @@ class AppStore {
     // Events can overtake the answer of start_task, and liveTasks can be older than an event:
     // never go back to an earlier phase.
     const rank = { queued: 0, running: 1, done: 2 } as const;
+    // A task first seen as done ended before this window followed it.
+    const ended = info.phase === "done" && !!t && t.info?.phase !== "done";
     if (!(t?.info && rank[t.info.phase] > rank[info.phase])) {
       if (t) {
         t.info = info;
@@ -447,6 +473,7 @@ class AppStore {
       }
     }
     this.addMcpEntry(info);
+    if (ended) this.refreshUsage();
   }
 
   /** A task a main CLI started through MCP gets a conversation entry in its folder, once. */

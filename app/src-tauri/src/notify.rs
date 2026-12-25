@@ -291,6 +291,7 @@ mod tests {
             files_changed: vec![],
             warnings: vec![],
             usage: Usage::default(),
+            usage_by_model: vec![],
             exit: None,
             started_at: String::new(),
             finished_at: String::new(),

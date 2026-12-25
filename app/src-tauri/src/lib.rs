@@ -122,6 +122,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::workers_report,
+            commands::usage_report,
             commands::detect,
             commands::save_settings,
             commands::list_teams,

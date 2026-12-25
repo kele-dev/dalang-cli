@@ -19,14 +19,22 @@
   for Terapkan or Buang, or a task that ends. Tasks from MCP notify only when they need you.
   A click opens the task, through a `mandor://` link the installer registers; such a link can
   only show the window and select a task. Turn it off in **Pengaturan > Jendela dan tray**.
+- The Pemakaian page (sidebar, or `/usage`): tokens and each CLI's cost estimate per model,
+  CLI, day and task. The status line shows today's tokens.
+- `mandor usage [--by model|cli|day|task] [--since today|7d|all|YYYY-MM-DD] [--json]`.
+- `usage_by_model` in `result.json`.
 
 ### Changed
 
 - A task that writes is refused when its git repository keeps its files in another folder
   (`core.worktree`), from the app, the CLI or MCP.
+- "Today" is the computer's own day, not UTC, in `mandor workers`, `mandor_workers` and the
+  status line.
 
 ### Fixed
 
+- A Claude Code run's tokens now include its subagents. This applies to new runs; runs
+  recorded earlier keep their old numbers.
 - A worker's change could be written through a junction or symlink in your folder into
   another folder. Such changes are now held and never applied.
 - An update no longer closes the app while a task that started during the download runs.

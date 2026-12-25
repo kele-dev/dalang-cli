@@ -5,10 +5,15 @@
 mod gate;
 mod git;
 mod safe;
+mod usage;
 mod workers;
 mod worktree;
 
 pub use safe::{ACCEPT_TIMEOUT, Action, PATCH_FILE, WRITE_FILE};
+pub use usage::{
+    CliRow, CliTokens, DayRow, ModelRow, TaskUsage, USAGE_SCHEMA, USAGE_TASKS, UsagePeriod,
+    UsageReport, UsageSum,
+};
 pub use workers::{ModeInfo, TokensToday, WORKERS_SCHEMA, WorkerInfo, WorkersReport};
 pub use worktree::WORKTREES_DIR;
 
@@ -840,14 +845,16 @@ impl Runner {
             .unwrap_or(false)
     }
 
-    /// Token totals per CLI for today (UTC).
+    /// Token totals per CLI for today (the computer's local day).
     pub fn tokens_today(&self) -> Vec<TokenTotals> {
         let Some(store) = &self.store else {
             return vec![];
         };
-        let day = rfc3339_utc(now_unix())[..10].to_string();
         store
-            .call_sync(|s| s.tokens_for_day(&day).ok())
+            .call_sync(|s| {
+                let day = s.local_day(now_unix()).ok()?;
+                s.tokens_for_day(&day).ok()
+            })
             .unwrap_or_default()
     }
 
@@ -923,6 +930,7 @@ fn build_result(
         files_changed: vec![],
         warnings: vec![],
         usage: Usage::default(),
+        usage_by_model: vec![],
         exit: None,
         started_at: rfc3339_utc(started),
         finished_at: rfc3339_utc(unix(task.started + elapsed)),
@@ -947,6 +955,7 @@ fn build_result(
                 r.model = out.decoded.model;
             }
             r.usage = out.decoded.usage;
+            r.usage_by_model = out.decoded.usage_by_model;
             r.exit = Some(out.exit);
             r.warnings = out.warnings;
         }

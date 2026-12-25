@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorKind, MandorError};
-use crate::event::Usage;
+use crate::event::{ModelUsage, Usage};
 use crate::spec::{AuthMode, CliId};
 use crate::write::WriteOutcome;
 
@@ -72,6 +72,9 @@ pub struct WorkerResult {
     #[serde(default)]
     pub warnings: Vec<String>,
     pub usage: Usage,
+    /// The same usage split by model, for CLIs that report it. Empty when they do not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_by_model: Vec<ModelUsage>,
     pub exit: Option<ExitInfo>,
     pub started_at: String,
     pub finished_at: String,

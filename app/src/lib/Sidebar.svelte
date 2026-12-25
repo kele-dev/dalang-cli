@@ -1,7 +1,7 @@
 <script lang="ts">
   // The left column: folders with their tasks and each task's status, newest first.
   // Tasks that wait for you or are running stay on top; finished ones fold under
-  // "Selesai". Tim, Pekerja and Pengaturan sit at the bottom.
+  // "Selesai". Tim, Pekerja, Pemakaian and Pengaturan sit at the bottom.
   import { folderName, taskAgentLabel } from "./api";
   import { store, type Entry, type View } from "./store.svelte";
   import { ago, taskStatus, type Status } from "./tasks";
@@ -69,6 +69,7 @@
   const NAV: { id: View; label: string; icon: IconName }[] = [
     { id: "teams", label: "Tim", icon: "team" },
     { id: "workers", label: "Pekerja", icon: "workers" },
+    { id: "usage", label: "Pemakaian", icon: "usage" },
     { id: "settings", label: "Pengaturan", icon: "settings" },
   ];
 </script>

@@ -1,7 +1,7 @@
 //! Turning a finished run (decoded events, exit status, stop reason) into a status.
 
 use crate::error::{ErrorKind, MandorError};
-use crate::event::{AgentEvent, Usage};
+use crate::event::{AgentEvent, ModelUsage, Usage};
 use crate::prompt::{
     BlockStatus, SUMMARY_FALLBACK_WORDS, parse_result_block, strip_result_block, truncate_words,
 };
@@ -16,6 +16,7 @@ pub struct Decoded {
     pub final_is_error: bool,
     pub errors: Vec<String>,
     pub usage: Usage,
+    pub usage_by_model: Vec<ModelUsage>,
     pub files: Vec<String>,
     pub events: u64,
 }
@@ -40,10 +41,14 @@ impl Decoded {
             AgentEvent::Usage { usage, cumulative } => {
                 if *cumulative {
                     self.usage = usage.clone();
+                    // A new total replaces the split of the old one; the decoder sends
+                    // `ModelUsage` after `Usage`.
+                    self.usage_by_model.clear();
                 } else {
                     self.usage.add(usage);
                 }
             }
+            AgentEvent::ModelUsage { models } => self.usage_by_model.clone_from(models),
             AgentEvent::Final { text, is_error } => {
                 // A later result (for example after background work) replaces an earlier one.
                 self.final_text = Some(text.clone());
@@ -286,5 +291,58 @@ mod tests {
             cumulative: true,
         });
         assert_eq!(d.usage.input_tokens, Some(3));
+    }
+
+    #[test]
+    fn model_usage_event_replaces_earlier_ones() {
+        let entry = |model: &str| ModelUsage {
+            model: model.into(),
+            usage: Usage::default(),
+        };
+        let mut d = Decoded::default();
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry("a")],
+        });
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry("b"), entry("c")],
+        });
+        assert_eq!(d.usage_by_model, vec![entry("b"), entry("c")]);
+    }
+
+    #[test]
+    fn cumulative_usage_clears_the_model_split() {
+        let entry = ModelUsage {
+            model: "a".into(),
+            usage: Usage::default(),
+        };
+        let total = |n| Usage {
+            input_tokens: Some(n),
+            ..Default::default()
+        };
+        let mut d = Decoded::default();
+        d.apply(&AgentEvent::Usage {
+            usage: total(5),
+            cumulative: true,
+        });
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry.clone()],
+        });
+        d.apply(&AgentEvent::Usage {
+            usage: total(6),
+            cumulative: true,
+        });
+        assert!(d.usage_by_model.is_empty());
+
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry.clone()],
+        });
+        d.apply(&AgentEvent::Usage {
+            usage: total(6),
+            cumulative: true,
+        });
+        d.apply(&AgentEvent::ModelUsage {
+            models: vec![entry.clone()],
+        });
+        assert_eq!(d.usage_by_model, vec![entry]);
     }
 }

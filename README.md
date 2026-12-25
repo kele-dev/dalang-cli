@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). See [Roadmap](#roadmap) |
+| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Pemakaian page). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -208,7 +208,8 @@ The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 | `mandor discard <task_id>` | Throws away changes that wait |
 | `mandor result <task_id> [--json]` | Status and result of a task, from any Mandor process |
 | `mandor cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
-| `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today. Never shows key values |
+| `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today (the computer's local day). Never shows key values |
+| `mandor usage [--by model\|cli\|day\|task] [--since today\|7d\|all\|YYYY-MM-DD] [--json]` | Tokens and each CLI's cost estimate; default per model, last 7 days |
 
 ## Use it from your main CLI (MCP)
 
@@ -340,8 +341,9 @@ on macOS, `~/.local/share/mandor` on Linux):
 | `accept.log`, `accept.stderr.log` | Output of the accept command |
 
 `state.db` (SQLite, in the same data folder) indexes every task (`tasks`), its worker run
-(`runs`) and its tokens (`usage`). It is a helper: if it cannot be opened, `mandor run`
-still works. A task whose owner process died is marked `orphaned` the next time Mandor starts.
+(`runs`) and its tokens (`usage`, one row per model when the CLI reports it, Claude Code,
+otherwise one per run). It is a helper: if it cannot be opened, `mandor run` still works. A task
+whose owner process died is marked `orphaned` the next time Mandor starts.
 
 ### `mandor.json`
 
@@ -425,17 +427,20 @@ Windows setup program on every pull request (see Testing). The design in short:
 - **Three columns.** The left sidebar lists your folders with their tasks, newest first, each
   with its status: *Menunggu kamu* (changes wait for Terapkan or Buang), *Jalan 2m*, *Antre*,
   *Selesai*, *Gagal*. Tasks that wait for you or run stay on top; finished ones fold under
-  *Selesai*. Click a task to jump to it in its conversation. Tim, Pekerja and Pengaturan sit
-  at the bottom of the sidebar. The middle column is the conversation. The right panel has
+  *Selesai*. Click a task to jump to it in its conversation. Tim, Pekerja, Pemakaian and
+  Pengaturan sit at the bottom of the sidebar. The middle column is the conversation. The right panel has
   two tabs, **Diff** (the changes of the picked task) and **Pekerja** (running and queued
   tasks of every folder); drag its edge to resize it. Ctrl+B hides the sidebar, Ctrl+J the
   right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Pekerja.
+- **Pemakaian (v0.5, unreleased).** The page shows tokens for the period you pick (today, 7
+  or 30 days, all): per day by CLI, per model, and the largest tasks. The status line shows
+  "token hari ini". USD is the CLI's estimate, not a bill. The Terminal tab is not counted.
 - **The conversation.** One conversation per folder, in the style of a terminal coding
   agent: write `@reviewer review the auth changes` and the task goes to that helper. Enter
   sends, Shift+Enter adds a line, `@` and `/` complete, Up and Ctrl+R search the history,
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
   step. A message for a busy agent waits in its queue.
-  Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/tim`,
+  Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/usage`, `/tim`,
   `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`, `/izin`. The main agent joins the
   conversation in v0.4.
 - **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
@@ -472,7 +477,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
 | v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications (unreleased) |
-| v0.5 | Router and cost: worker catalog, escalation ladder, budgets, tokens per model, a Usage page |
+| v0.5 | Router and cost: tokens per model and a Usage page (done, unreleased); worker catalog, escalation ladder and budgets (still to come) |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
 ## Release binaries

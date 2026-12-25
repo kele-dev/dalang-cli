@@ -11,6 +11,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use mandor_core::event::{CostSource, Usage};
 use mandor_core::{AuthMode, CliId, RunStatus, TaskKind, WorkerResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
@@ -149,6 +150,19 @@ pub struct TaskRow {
     pub cancel_requested: bool,
     pub finished_at: Option<String>,
     pub duration_ms: Option<u64>,
+}
+
+/// What one run used on one model: one row of `usage`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageRow {
+    pub task_id: String,
+    pub run_id: i64,
+    /// Local day the run ended on, `YYYY-MM-DD`.
+    pub day: String,
+    pub cli: String,
+    pub model: Option<String>,
+    pub auth_mode: String,
+    pub usage: Usage,
 }
 
 /// Token totals of one CLI over some period. `None` means nothing was reported.
@@ -341,7 +355,8 @@ impl Store {
         Ok(())
     }
 
-    /// Writes the final result: the task row, one `runs` row and one `usage` row.
+    /// Writes the final result: the task row, one `runs` row and one `usage` row per model
+    /// (or one for the run when the CLI reports no per-model usage).
     pub fn finish(&mut self, r: &WorkerResult, run: &RunRecord) -> Result<()> {
         self.writable()?;
         let tx = self.conn.transaction()?;
@@ -389,33 +404,42 @@ impl Store {
             )?;
             let run_id = tx.last_insert_rowid();
 
-            let u = &r.usage;
-            let cost_source = serde_json::to_value(u.cost_source)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| "unknown".into());
-            tx.execute(
-                "INSERT INTO usage (task_id, run_id, recorded_at, day, cli, model, auth_mode,
-                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, cost_usd, cost_source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                params![
-                    r.task_id,
-                    run_id,
-                    r.finished_at,
-                    day_of(&r.finished_at),
-                    r.cli.as_str(),
-                    r.model,
-                    r.auth_mode.as_str(),
-                    to_i64(u.input_tokens),
-                    to_i64(u.output_tokens),
-                    to_i64(u.cache_read_tokens),
-                    to_i64(u.cache_write_tokens),
-                    to_i64(u.reasoning_tokens),
-                    u.cost_usd,
-                    cost_source,
-                ],
-            )?;
+            let mut rows: Vec<(Option<&str>, &Usage)> = r
+                .usage_by_model
+                .iter()
+                .map(|m| (Some(m.model.as_str()), &m.usage))
+                .collect();
+            if rows.is_empty() {
+                rows.push((r.model.as_deref(), &r.usage));
+            }
+            for (model, u) in rows {
+                let cost_source = serde_json::to_value(u.cost_source)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "unknown".into());
+                tx.execute(
+                    "INSERT INTO usage (task_id, run_id, recorded_at, day, cli, model, auth_mode,
+                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                        reasoning_tokens, cost_usd, cost_source)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        r.task_id,
+                        run_id,
+                        r.finished_at,
+                        day_of(&r.finished_at),
+                        r.cli.as_str(),
+                        model,
+                        r.auth_mode.as_str(),
+                        to_i64(u.input_tokens),
+                        to_i64(u.output_tokens),
+                        to_i64(u.cache_read_tokens),
+                        to_i64(u.cache_write_tokens),
+                        to_i64(u.reasoning_tokens),
+                        u.cost_usd,
+                        cost_source,
+                    ],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -529,11 +553,66 @@ impl Store {
         Ok(marked)
     }
 
-    /// Token totals per CLI for one UTC day (`YYYY-MM-DD`).
+    /// Usage rows of runs that ended on or after a local day (all of them when `None`),
+    /// oldest first.
+    pub fn usage_rows(&self, since_day: Option<&str>) -> Result<Vec<UsageRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id, COALESCE(run_id, -id),
+                COALESCE(date(recorded_at, 'localtime'), day), cli, model, auth_mode, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                reasoning_tokens, cost_usd, cost_source
+             FROM usage
+             WHERE ?1 IS NULL OR (day >= date(?1, '-1 day')
+                AND date(recorded_at, 'localtime') >= ?1)
+             ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![since_day], |r| {
+                let cost_source = match r.get::<_, String>(12)?.as_str() {
+                    "reported" => CostSource::Reported,
+                    "catalog" => CostSource::Catalog,
+                    _ => CostSource::Unknown,
+                };
+                Ok(UsageRow {
+                    task_id: r.get(0)?,
+                    run_id: r.get(1)?,
+                    day: r.get(2)?,
+                    cli: r.get(3)?,
+                    model: r.get(4)?,
+                    auth_mode: r.get(5)?,
+                    usage: Usage {
+                        input_tokens: opt_u64(r.get(6)?),
+                        output_tokens: opt_u64(r.get(7)?),
+                        cache_read_tokens: opt_u64(r.get(8)?),
+                        cache_write_tokens: opt_u64(r.get(9)?),
+                        reasoning_tokens: opt_u64(r.get(10)?),
+                        cost_usd: r.get(11)?,
+                        cost_source,
+                    },
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// The local day (`YYYY-MM-DD`) of a time in seconds since the Unix epoch.
+    pub fn local_day(&self, unix_secs: i64) -> Result<String> {
+        Ok(self.conn.query_row(
+            "SELECT date(?1, 'unixepoch', 'localtime')",
+            params![unix_secs],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Token totals per CLI for one local day (`YYYY-MM-DD`). A run counts once, even
+    /// when it has one usage row per model.
     pub fn tokens_for_day(&self, day: &str) -> Result<Vec<TokenTotals>> {
         let mut stmt = self.conn.prepare(
-            "SELECT cli, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cost_usd)
-             FROM usage WHERE day = ?1 GROUP BY cli ORDER BY cli",
+            "SELECT cli, COUNT(DISTINCT run_id), SUM(input_tokens), SUM(output_tokens),
+                SUM(cost_usd)
+             FROM usage
+             WHERE date(recorded_at, 'localtime') = ?1
+                AND day BETWEEN date(?1, '-1 day') AND date(?1, '+1 day')
+             GROUP BY cli ORDER BY cli",
         )?;
         let rows = stmt
             .query_map(params![day], |r| {
@@ -572,6 +651,10 @@ impl Store {
 
 fn to_i64(v: Option<u64>) -> Option<i64> {
     v.and_then(|n| i64::try_from(n).ok())
+}
+
+fn opt_u64(v: Option<i64>) -> Option<u64> {
+    v.and_then(|n| u64::try_from(n).ok())
 }
 
 /// `2026-12-21T16:41:15Z` -> `2026-12-21`.
@@ -635,6 +718,7 @@ mod tests {
             started_at: "2026-12-21T10:00:01Z".into(),
             finished_at: "2026-12-21T10:01:00Z".into(),
             duration_ms: 59_000,
+            usage_by_model: vec![],
             write: None,
         }
     }
@@ -757,6 +841,93 @@ mod tests {
         let s = Store::open(&path).expect("reopen");
         assert!(s.get_task("T5").expect("get").is_some());
         assert!(!s.is_read_only());
+    }
+
+    #[test]
+    fn each_model_gets_a_row_and_the_run_counts_once() {
+        let mut s = Store::open_in_memory().expect("open");
+        s.insert_task(&new_task("T6", 42)).expect("insert");
+        let mut r = result("T6");
+        r.finished_at = "2026-12-21T12:00:00Z".into();
+        r.usage_by_model = vec![
+            mandor_core::ModelUsage {
+                model: "claude-sonnet-4-5".into(),
+                usage: Usage {
+                    input_tokens: Some(1200),
+                    output_tokens: Some(210),
+                    cache_read_tokens: Some(9000),
+                    cache_write_tokens: Some(300),
+                    reasoning_tokens: None,
+                    cost_usd: Some(0.0123),
+                    cost_source: CostSource::Reported,
+                },
+            },
+            mandor_core::ModelUsage {
+                model: "claude-haiku-4-5".into(),
+                usage: Usage {
+                    input_tokens: Some(2500),
+                    output_tokens: Some(100),
+                    cache_read_tokens: Some(0),
+                    cache_write_tokens: Some(0),
+                    reasoning_tokens: None,
+                    cost_usd: Some(0.0030),
+                    cost_source: CostSource::Reported,
+                },
+            },
+        ];
+        s.finish(
+            &r,
+            &RunRecord {
+                stop: Some("exited"),
+                ..RunRecord::default()
+            },
+        )
+        .expect("finish");
+
+        let rows = s.usage_rows(None).expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].run_id, rows[1].run_id);
+        assert_eq!(rows[0].model.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(rows[1].model.as_deref(), Some("claude-haiku-4-5"));
+        assert_eq!(rows[0].day, "2026-12-21");
+        assert_eq!(rows[0].usage.cost_source, CostSource::Reported);
+
+        let totals = s.tokens_for_day("2026-12-21").expect("totals");
+        assert_eq!(totals.len(), 1);
+        assert_eq!(totals[0].runs, 1);
+        assert_eq!(totals[0].input_tokens, Some(3700));
+        assert_eq!(totals[0].output_tokens, Some(310));
+    }
+
+    #[test]
+    fn usage_rows_leave_out_earlier_days() {
+        let mut s = Store::open_in_memory().expect("open");
+        for (id, finished) in [
+            ("T7", "2026-12-19T12:00:00Z"),
+            ("T8", "2026-12-21T12:00:00Z"),
+        ] {
+            s.insert_task(&new_task(id, 42)).expect("insert");
+            let mut r = result(id);
+            r.finished_at = finished.into();
+            s.finish(
+                &r,
+                &RunRecord {
+                    stop: Some("exited"),
+                    ..RunRecord::default()
+                },
+            )
+            .expect("finish");
+        }
+        let since = s.usage_rows(Some("2026-12-21")).expect("rows");
+        assert_eq!(since.len(), 1);
+        assert_eq!(since[0].task_id, "T8");
+        assert_eq!(s.usage_rows(None).expect("rows").len(), 2);
+    }
+
+    #[test]
+    fn local_day_of_a_unix_time() {
+        let s = Store::open_in_memory().expect("open");
+        assert_eq!(s.local_day(1_797_854_400).expect("day"), "2026-12-21");
     }
 
     #[test]

@@ -4,6 +4,7 @@
   import { errorText, folderName } from "./lib/api";
   import { store, type View } from "./lib/store.svelte";
   import Workers from "./lib/Workers.svelte";
+  import Usage from "./lib/Usage.svelte";
   import Settings from "./lib/Settings.svelte";
   import Conversation from "./lib/Conversation.svelte";
   import Teams from "./lib/Teams.svelte";
@@ -34,7 +35,7 @@
     }
   }
 
-  const PAGES: Partial<Record<View, string>> = { teams: "Tim", workers: "Pekerja", settings: "Pengaturan" };
+  const PAGES: Partial<Record<View, string>> = { teams: "Tim", workers: "Pekerja", usage: "Pemakaian", settings: "Pengaturan" };
 
   const inConversation = $derived(store.view === "conversation");
   const showPanel = $derived(inConversation && store.panelOpen && !!store.current);
@@ -134,6 +135,8 @@
         <Teams />
       {:else if store.view === "workers"}
         <Workers />
+      {:else if store.view === "usage"}
+        <Usage />
       {:else}
         <Settings />
       {/if}

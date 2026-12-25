@@ -51,7 +51,7 @@
     { name: "cek", args: "<perintah>", help: "Perintah cek untuk tugas yang menulis, misalnya /cek npm test (/cek hapus menghapusnya)" },
     { name: "setup", args: "<perintah>", help: "Persiapan di salinan repo sebelum agen menulis, misalnya /setup npm ci (/setup hapus menghapusnya)" },
     { name: "izin", help: "Ganti mode tulis (juga Shift+Tab)" },
-    { name: "usage", help: "Pemakaian token per model (mulai v0.5)" },
+    { name: "usage", help: "Buka halaman Pemakaian: token per model, hari dan tugas" },
   ];
 
   // Suggestions for "@" at the start, or "/" commands.
@@ -226,7 +226,7 @@
         cycleMode();
         break;
       case "usage":
-        note(["Halaman Pemakaian datang di v0.5. Token hari ini per CLI ada di halaman Pekerja."]);
+        store.view = "usage";
         break;
       default:
         note([`Perintah /${cmd} tidak dikenal. Ketik /help`], true);

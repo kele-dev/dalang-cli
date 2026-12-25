@@ -994,6 +994,7 @@ fn internal_failure(task_id: &str, cli: CliId, auth: AuthMode, p: Prepared) -> F
         files_changed: vec![],
         warnings: vec![],
         usage: Usage::default(),
+        usage_by_model: vec![],
         exit: None,
         started_at: rfc3339_utc(secs(p.at)),
         finished_at: rfc3339_utc(secs(SystemTime::now())),

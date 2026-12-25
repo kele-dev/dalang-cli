@@ -46,8 +46,9 @@
   {/if}
   <div class="foot muted small">
     {#if store.counts.paused}<span class="warn">Antrean dijeda dari tray.</span>{/if}
-    CLI yang terpasang, mode login dan token hari ini ada di
-    <button class="link" onclick={() => (store.view = "workers")}>halaman Pekerja</button>.
+    CLI yang terpasang dan mode login ada di
+    <button class="link" onclick={() => (store.view = "workers")}>halaman Pekerja</button>, token di
+    <button class="link" onclick={() => (store.view = "usage")}>halaman Pemakaian</button>.
   </div>
 </div>
 

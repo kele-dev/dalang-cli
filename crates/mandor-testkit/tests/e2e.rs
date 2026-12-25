@@ -827,3 +827,25 @@ fn omp_prompt_error_is_a_worker_error() {
     assert_eq!(r.code, 1, "{r:?}");
     assert_eq!(r.json()["error"]["kind"], "worker_error");
 }
+
+#[test]
+fn usage_reads_the_model_usage_of_a_run() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/model_usage_ok.jsonl"), 0, false);
+    let r = env.run(&["--cli", "claude", "--json", "Jelaskan modul auth"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+
+    let json = env.cmd(&["usage", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    assert_eq!(json.json()["total"]["runs"], 1);
+    assert_eq!(json.json()["models"].as_array().map(Vec::len), Some(2));
+
+    let text = env.cmd(&["usage"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(text.stdout.contains("claude-sonnet-4-5"), "{text:?}");
+    assert!(text.stdout.contains("claude-haiku-4-5"), "{text:?}");
+
+    let bad = env.cmd(&["usage", "--since", "x"]);
+    assert_eq!(bad.code, 2, "{bad:?}");
+}

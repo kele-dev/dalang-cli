@@ -210,6 +210,48 @@ export interface Usage {
   cost_source: string;
 }
 
+export interface ModelUsage {
+  model: string;
+  usage: Usage;
+}
+
+/** What one row of the usage report adds up to. Unknown stays null. */
+export interface UsageSum {
+  runs: number;
+  runs_without_tokens: number;
+  total_tokens: number | null;
+  input_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  output_tokens: number | null;
+  reasoning_tokens: number | null;
+  cost_usd: number | null;
+  runs_without_cost: number;
+}
+
+export interface UsageReport {
+  schema: string;
+  /** The first local day covered, null for all of it. */
+  since: string | null;
+  until: string;
+  total: UsageSum;
+  models: (UsageSum & { cli: CliId; name: string; model: string | null; auth_mode: string })[];
+  clis: (UsageSum & { cli: CliId; name: string; auth_mode: string })[];
+  days: (UsageSum & { day: string; clis: { cli: CliId; total_tokens: number | null }[] })[];
+  tasks: (UsageSum & {
+    task_id: string;
+    cli: CliId;
+    name: string;
+    models: string[];
+    auth_mode: string;
+    day: string;
+    kind: string;
+    goal: string;
+    cwd: string;
+    state: string;
+  })[];
+}
+
 export type RunStatus = "ok" | "failed" | "timeout" | "cancelled" | "denied" | "unavailable";
 
 export interface WorkerResult {
@@ -224,6 +266,8 @@ export interface WorkerResult {
   files_changed: string[];
   warnings: string[];
   usage: Usage;
+  /** Left out when the CLI does not report usage per model. */
+  usage_by_model?: ModelUsage[];
   duration_ms: number;
   write?: WriteOutcome | null;
 }
@@ -236,6 +280,7 @@ export type AgentEvent =
   | { type: "tool_result"; ok: boolean }
   | { type: "file_change"; path: string; change: string }
   | { type: "usage"; usage: Usage; cumulative: boolean }
+  | { type: "model_usage"; models: ModelUsage[] }
   | { type: "final"; text: string; is_error: boolean }
   | { type: "error"; message: string }
   | {
@@ -298,6 +343,8 @@ export interface Snapshot {
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   workersReport: () => invoke<WorkersReport>("workers_report"),
+  /** The last `days` local days, today included; null is all time. */
+  usageReport: (days: number | null) => invoke<UsageReport>("usage_report", { days }),
   detect: () => invoke<Detection>("detect"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   listTeams: () => invoke<TeamsView>("list_teams"),
