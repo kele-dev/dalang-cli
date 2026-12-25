@@ -611,6 +611,13 @@ impl Runner {
             let passed = outcome.passed;
             let detail = setup_failure(&outcome);
             write.setup = Some(outcome);
+            if cancel.fired() {
+                write.worktree = Some(wt);
+                return Err(MandorError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled while the setup command ran",
+                ));
+            }
             // Whatever setup made, even when it failed, is not the worker's work.
             let marked = worktree::mark_setup(&mut wt).await;
             write.worktree = Some(wt);
@@ -687,6 +694,12 @@ impl Runner {
             if let Some(wt) = &write.worktree {
                 worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
             }
+        }
+        if cancel.fired() {
+            return Err(MandorError::new(
+                ErrorKind::Cancelled,
+                "cancelled before the worker started",
+            ));
         }
         // Read now and not when the task was sent: it may have waited behind the very
         // tasks it is about, and the copy made above has to agree with what is said.

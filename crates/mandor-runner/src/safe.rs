@@ -232,6 +232,13 @@ pub(crate) async fn check<F: Future<Output = ()>>(
     {
         w.accept = Some(run_accept(host, cmd, &wt.worker_cwd(), run_dir, cancel).await);
     }
+    if worker_ok && cancel.fired() {
+        result.error = Some(ErrorInfo {
+            kind: ErrorKind::Cancelled,
+            message: "cancelled while the changes were being checked".to_string(),
+        });
+        result.status = ErrorKind::Cancelled.status();
+    }
 
     let out_of_scope: Vec<String> = w.out_of_scope().into_iter().map(String::from).collect();
     let accept_failed = w.accept.as_ref().is_some_and(|a| !a.passed);
