@@ -172,7 +172,7 @@ if [ -n "$sum_url" ]; then
         fail "checksum does not match, the download may be damaged. Nothing was installed"
     step "checksum verified"
 else
-    warn "no checksum file in the release, not verified"
+    fail "no checksum file for $archive in release $tag; not installing unverified"
 fi
 
 mkdir -p "$tmp/x"

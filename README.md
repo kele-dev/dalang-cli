@@ -51,7 +51,8 @@ settings stay. **Settings > Update** checks on demand. Update notices start with
 ### The `mandor` command
 
 One line, no Rust or build tools needed. The installer picks the build for your system,
-checks its SHA-256, puts `mandor` on your `PATH` and needs no admin rights.
+checks its SHA-256 (and refuses a release without a checksum file), puts `mandor` on your
+`PATH` and needs no admin rights.
 
 ```sh
 # macOS, Linux
