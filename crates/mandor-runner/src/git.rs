@@ -37,7 +37,7 @@ pub(crate) async fn status(host: &HostEnv, cwd: &Path) -> Option<Vec<u8>> {
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .kill_on_drop(true);
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+    let out = tokio::time::timeout(GIT_TIMEOUT, mandor_proc::output(cmd))
         .await
         .ok()?
         .ok()?;
