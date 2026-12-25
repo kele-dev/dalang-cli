@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import {
+    api,
     authLabel,
     CLI_NAMES,
     errorText,
@@ -16,13 +17,30 @@
   import TaskBlock from "./TaskBlock.svelte";
   import { fromTerminal, termRunning } from "./termstate.svelte";
   import UndoList from "./UndoList.svelte";
+  import {
+    applyPick,
+    contextRefs,
+    parseBudget,
+    parseLine,
+    parseMinutes,
+    receiver,
+    scopeOf,
+    wordAt,
+  } from "./recipient";
 
   let { onPickFolder }: { onPickFolder: () => void } = $props();
 
   let text = $state("");
   let notes: { id: number; lines: string[]; error?: boolean }[] = $state([]);
   let noteId = 0;
-  let defaultAgent: string | null = $state(null);
+  /** The agent picked with /pakai, and the time of the last /baru, for the open folder. */
+  let pick: string | null = $state(null);
+  let mark = $state(0);
+  let caret = $state(0);
+  /** The list that Esc closed: shown again only when the word (or the "/" text) changes. */
+  let dismissed: string | null = $state(null);
+  let files: string[] = $state([]);
+  let fileSeq = 0;
   let expandAll = $state(false);
   let suggestIndex = $state(0);
   let historyPos = $state(-1);
@@ -35,10 +53,22 @@
 
   const mentions = $derived(store.team ? store.mentionsOf(store.team.id) : []);
   const live = $derived(store.liveForProject());
+  const word = $derived(wordAt(text, caret));
+  const receiverName = $derived(receiver({ pick, entries: store.entries, mark, team: mentions }));
+  // Who gets the text as it stands: the agent it starts with, else decision 11. A "/" text is a command.
+  const parsed = $derived(parseLine(text.trim(), mentions));
+  const target = $derived(text.trim().startsWith("/") ? receiverName : (parsed.agent ?? receiverName));
+  const targetHelper = $derived(store.team?.helpers[mentions.indexOf(target ?? "")]);
+  const targetWrites = $derived(!!targetHelper && roleWrites(targetHelper.role));
+  // Earlier tasks that go along; the line under the box counts at most 5.
+  const context = $derived(contextRefs(store.entries, mark));
 
   const COMMANDS: { name: string; args?: string; help: string }[] = [
     { name: "help", help: "Daftar perintah dan tombol" },
     { name: "pakai", args: "<peran>", help: "Pilih agen untuk pesan tanpa @ (misalnya /pakai reviewer)" },
+    { name: "baru", help: "Topik baru: tugas berikutnya tidak membawa tugas sebelumnya" },
+    { name: "batas", args: "<menit>", help: "Batas waktu tiap tugas di folder ini, misalnya /batas 90 (/batas hapus menghapusnya)" },
+    { name: "anggaran", args: "<usd>", help: "Batas biaya tiap tugas dalam USD, misalnya /anggaran 2 (/anggaran hapus menghapusnya)" },
     { name: "mode", help: "Mode login tiap agen Tim dan status ToS-nya" },
     { name: "tasks", help: "Tugas yang berjalan dan antre di folder ini" },
     { name: "cancel", help: "Batalkan semua tugas folder ini" },
@@ -54,20 +84,15 @@
     { name: "usage", help: "Buka halaman Pemakaian: token per model, hari dan tugas" },
   ];
 
-  // Suggestions for "@" at the start, or "/" commands.
+  // Suggestions: "/" commands, history while searching, then "@" words. At the start of the
+  // text the agents come first, then paths; elsewhere only paths. A word is "word: true".
   const suggestions = $derived.by(() => {
     const t = text;
-    const at = /^@(\w*)$/.exec(t);
-    if (at) {
-      const q = (at[1] ?? "").toLowerCase();
-      return mentions
-        .filter((m) => m.startsWith(q))
-        .map((m) => ({ insert: `@${m} `, label: `@${m}`, help: helperHelp(m) }));
-    }
     const slash = /^\/(\w*)$/.exec(t);
     if (slash) {
       const q = (slash[1] ?? "").toLowerCase();
       return COMMANDS.filter((c) => c.name.startsWith(q)).map((c) => ({
+        word: false,
         insert: `/${c.name}${c.args ? " " : ""}`,
         label: `/${c.name}${c.args ? ` ${c.args}` : ""}`,
         help: c.help,
@@ -80,9 +105,44 @@
         .filter((h) => h.toLowerCase().includes(q))
         .reverse()
         .slice(0, 8)
-        .map((h) => ({ insert: h, label: h, help: "" }));
+        .map((h) => ({ word: false, insert: h, label: h, help: "" }));
+    }
+    if (word) {
+      const q = word.text.slice(1).toLowerCase();
+      const agents = word.start === 0
+        ? mentions.filter((m) => m.startsWith(q)).map((m) => ({ word: true, insert: m, label: `@${m}`, help: helperHelp(m) }))
+        : [];
+      return [...agents, ...files.map((f) => ({ word: true, insert: f, label: `@${f}`, help: "" }))];
     }
     return [];
+  });
+
+  const listKey = $derived(word ? `@${word.start}${word.text}` : text.startsWith("/") ? text : null);
+  // The history search has no word of its own (null), so Esc never dismisses its list this way.
+  const listOpen = $derived(suggestions.length > 0 && (listKey === null || listKey !== dismissed));
+  // A dismissed list may open again as soon as the word has changed.
+  $effect(() => {
+    if (dismissed !== null && listKey !== dismissed) dismissed = null;
+  });
+
+  // Paths for the "@" word under the caret, asked 120 ms after the last key. An agent's full name asks nothing.
+  $effect(() => {
+    const cur = store.current;
+    const q = word ? word.text.slice(1) : null;
+    const seq = ++fileSeq;
+    if (q === null || !cur || q.toLowerCase() === "utama" || mentions.includes(q.toLowerCase())) {
+      files = [];
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .projectFiles(cur, q)
+        .catch(() => [] as string[])
+        .then((list) => {
+          if (seq === fileSeq && store.current === cur) files = list;
+        });
+    }, 120);
+    return () => clearTimeout(timer);
   });
 
   function helperHelp(mention: string): string {
@@ -113,7 +173,7 @@
           "Penulis kode dan penguji bekerja di salinan repo (worktree). Tambah @folder atau @file untuk membatasi scope, misalnya @penulis @src/auth perbaiki login",
           ...COMMANDS.map((c) => `/${c.name}${c.args ? ` ${c.args}` : ""}: ${c.help}`),
           "Ctrl+Enter menyisipkan pesan ke tugas agen yang sedang berjalan (Codex lewat app-server); Enter biasa memasukkannya ke antrean",
-          "Enter mengirim, Shift+Enter baris baru, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
+          "Enter mengirim, Shift+Enter baris baru, Esc menutup daftar saran dulu, Esc membatalkan tugas terakhir yang berjalan, Esc dua kali membuka undo, Shift+Tab mengganti mode tulis",
           "Panah atas: riwayat, Ctrl+R: cari riwayat, Ctrl+O: transkrip lengkap",
           "Ctrl+B: sidebar, Ctrl+J: panel kanan, Ctrl+Shift+D: Diff, Ctrl+T: Pekerja",
         ]);
@@ -121,13 +181,66 @@
       case "pakai": {
         const m = arg.replace(/^@/, "").toLowerCase();
         if (!m) {
-          defaultAgent = null;
-          note(["Pesan tanpa @ tidak lagi dikirim ke agen bawaan"]);
+          setPick(null);
+          note(["Pilihan /pakai dihapus. Pesan tanpa @ ikut aturan biasa"]);
         } else if (mentions.includes(m)) {
-          defaultAgent = m;
+          setPick(m);
           note([`Pesan tanpa @ dikirim ke @${m}`]);
         } else {
           note([`Tidak ada @${m} di Tim ini. Pilihannya: ${mentions.map((x) => `@${x}`).join(", ")}`], true);
+        }
+        break;
+      }
+      case "baru":
+        if (store.current) {
+          mark = Date.now();
+          store.setMark(store.current, mark);
+        }
+        note(["Topik baru. Tugas berikutnya tidak membawa tugas sebelumnya"]);
+        break;
+      case "batas": {
+        const p = store.project;
+        const budget = p?.budget_usd ?? null;
+        if (!arg) {
+          note([
+            p?.limit_minutes
+              ? `Batas waktu folder ini: ${p.limit_minutes} menit untuk tiap tugas. /batas hapus menghapusnya`
+              : "Folder ini belum punya batas waktu. Contoh: /batas 90",
+          ]);
+        } else if (arg.toLowerCase() === "hapus") {
+          void store.setLimits(null, budget).then(() => note(["Batas waktu dihapus"]))
+            .catch((e) => note([errorText(e)], true));
+        } else {
+          const n = parseMinutes(arg);
+          if (n === null) {
+            note(["Batas waktu harus bilangan bulat 1 sampai 600 menit"], true);
+          } else {
+            void store.setLimits(n, budget).then(() => note([`Batas waktu: ${n} menit untuk tiap tugas di folder ini`]))
+              .catch((e) => note([errorText(e)], true));
+          }
+        }
+        break;
+      }
+      case "anggaran": {
+        const p = store.project;
+        const minutes = p?.limit_minutes ?? null;
+        if (!arg) {
+          note([
+            p?.budget_usd
+              ? `Anggaran folder ini: ${p.budget_usd} USD per tugas. /anggaran hapus menghapusnya`
+              : "Folder ini belum punya anggaran. Contoh: /anggaran 2",
+          ]);
+        } else if (arg.toLowerCase() === "hapus") {
+          void store.setLimits(minutes, null).then(() => note(["Anggaran dihapus"]))
+            .catch((e) => note([errorText(e)], true));
+        } else {
+          const usd = parseBudget(arg);
+          if (usd === null) {
+            note(["Anggaran harus angka di atas 0 dalam USD, misalnya 2 atau 0,5"], true);
+          } else {
+            void store.setLimits(minutes, usd).then(() => note([`Anggaran: ${usd} USD per tugas di folder ini`]))
+              .catch((e) => note([errorText(e)], true));
+          }
         }
         break;
       }
@@ -138,7 +251,7 @@
           break;
         }
         note([
-          `Utama: ${CLI_NAMES[team.main.cli]} · ${authLabel(team.main.auth)} (layar kerja mulai v0.4)`,
+          `Utama: ${CLI_NAMES[team.main.cli]} · ${authLabel(team.main.auth)}`,
           ...team.helpers.map(
             (h, i) => `@${mentions[i]}: ${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
           ),
@@ -233,33 +346,47 @@
     }
   }
 
+  function setText(t: string) {
+    text = t;
+    caret = t.length;
+  }
+
+  function setPick(agent: string | null) {
+    pick = agent;
+    if (store.current) store.setPick(store.current, agent);
+  }
+
+  function syncCaret() {
+    caret = box?.selectionStart ?? 0;
+  }
+
   /**
    * Enter sends a new task (it waits in the agent's queue while the agent is busy).
    * Ctrl+Enter adds the message to the agent's running task instead, where the worker
    * can take one (Codex through the app server).
    */
+
   async function submit(steer = false) {
     const line = text.trim();
     if (!line) return;
     searching = false;
     if (line.startsWith("/")) {
-      text = "";
+      setText("");
       runCommand(line);
       return;
     }
-    let mention = defaultAgent;
-    let goal = line;
-    const m = /^@(\S+)\s*([\s\S]*)$/.exec(line);
-    if (m) {
-      mention = m[1] ?? null;
-      goal = m[2] ?? "";
-    }
-    if (!mention) {
-      note([`Sebut agennya dulu, misalnya @${mentions[0] ?? "reviewer"} ${line}, atau pilih agen bawaan dengan /pakai`], true);
+    const p = parseLine(line, mentions);
+    const name = target;
+    if (!name) {
+      note([`Sebut agennya dulu, misalnya @${mentions[0] ?? "reviewer"} ${line}, atau pilih agen dengan /pakai`], true);
       return;
     }
+    if (name === "utama") {
+      note(["Agen utama ada di tab Terminal. Tulis pesanmu di sana."], true);
+      return;
+    }
+    const goal = p.goal;
     if (steer) {
-      const name = mention.toLowerCase();
       // An MCP task's agent is the main CLI's id, not a Tim agent: never a steer target.
       const running = live.find((t) => t.origin !== "mcp" && t.agent === name && t.phase === "running");
       if (!running) {
@@ -268,7 +395,7 @@
       }
       try {
         if (await store.steer(running.task_id, goal)) {
-          text = "";
+          setText("");
           historyPos = -1;
           void scrollDown();
         } else {
@@ -282,17 +409,10 @@
       return;
     }
     // For roles that write, @folder and @file in the message become the scope.
-    const helper = store.team?.helpers[mentions.indexOf(mention.toLowerCase())];
-    const scope: string[] = [];
-    if (helper && roleWrites(helper.role)) {
-      for (const s of goal.matchAll(/(?:^|\s)@([^\s@]+)/g)) {
-        const p = s[1] ?? "";
-        if (p && !mentions.includes(p.toLowerCase())) scope.push(p);
-      }
-    }
+    const scope = targetWrites ? scopeOf(goal, mentions) : [];
     try {
-      await store.send(mention, goal, scope);
-      text = "";
+      await store.send(name, goal, scope, context);
+      setText("");
       historyPos = -1;
       void scrollDown();
     } catch (e) {
@@ -303,7 +423,14 @@
   function accept(i: number) {
     const s = suggestions[i];
     if (!s) return;
-    text = s.insert;
+    if (s.word && word) {
+      const r = applyPick(text, word, s.insert);
+      text = r.text;
+      caret = r.caret;
+      void tick().then(() => box?.setSelectionRange(r.caret, r.caret));
+    } else {
+      setText(s.insert);
+    }
     searching = false;
     suggestIndex = 0;
     box?.focus();
@@ -311,7 +438,7 @@
 
   function onKey(e: KeyboardEvent) {
     const caretAtStart = box ? box.selectionStart === 0 && box.selectionEnd === 0 : false;
-    if (suggestions.length) {
+    if (listOpen) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         suggestIndex = (suggestIndex + 1) % suggestions.length;
@@ -323,8 +450,11 @@
         return;
       }
       const chosen = suggestions[suggestIndex];
-      const already = chosen !== undefined && chosen.insert.trim() === text.trim();
-      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !already && (searching || !text.includes(" ")))) {
+      // A word that already is the pick: Enter sends.
+      const already = chosen !== undefined && (chosen.word
+        ? word?.text === `@${chosen.insert}`
+        : chosen.insert.trim() === text.trim());
+      if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey && !already && (searching || word !== null || !text.includes(" ")))) {
         e.preventDefault();
         accept(suggestIndex);
         return;
@@ -344,6 +474,11 @@
       e.preventDefault();
       if (searching) {
         searching = false;
+        return;
+      }
+      // An open list is closed first and Esc does nothing else.
+      if (listOpen) {
+        dismissed = listKey;
         return;
       }
       if (store.showUndo) {
@@ -372,14 +507,14 @@
       if (!h.length) return;
       e.preventDefault();
       historyPos = Math.min(historyPos + 1, h.length - 1);
-      text = h[h.length - 1 - historyPos] ?? "";
+      setText(h[h.length - 1 - historyPos] ?? "");
       return;
     }
     if (e.key === "ArrowDown" && historyPos >= 0) {
       e.preventDefault();
       historyPos -= 1;
       const h = store.history();
-      text = historyPos >= 0 ? (h[h.length - 1 - historyPos] ?? "") : "";
+      setText(historyPos >= 0 ? (h[h.length - 1 - historyPos] ?? "") : "");
     }
   }
 
@@ -402,10 +537,11 @@
 
   $effect(() => {
     // Reset per folder.
-    void store.current;
+    const cur = store.current;
     untrack(() => {
       notes = [];
-      defaultAgent = null;
+      pick = cur ? store.pickOf(cur) : null;
+      mark = cur ? store.markOf(cur) : 0;
       historyPos = -1;
       store.showUndo = false;
       if (!store.scrollTo) void scrollDown();
@@ -456,7 +592,7 @@
       {#if store.team}
         <span class="muted">
           {#each mentions as m, i (m)}<code>@{m}</code>{i < mentions.length - 1 ? " " : ""}{/each}
-          {#if defaultAgent}· bawaan <code>@{defaultAgent}</code>{/if}
+          {#if pick}· pilihan <code>@{pick}</code>{/if}
         </span>
       {:else}
         <button class="small" onclick={() => { store.view = "teams"; store.editTeam = "new:claude-codex"; }}>Susun Tim</button>
@@ -523,10 +659,10 @@
 
     <div class="inputwrap">
       <div class="column composer">
-      {#if suggestions.length}
+      {#if listOpen}
         <div class="suggest">
           {#if searching}<div class="muted small">Cari riwayat (Esc menutup)</div>{/if}
-          {#each suggestions as s, i (s.label)}
+          {#each suggestions as s, i (i + s.label)}
             <button class={["sug", { on: i === suggestIndex }]} onmousedown={(e) => { e.preventDefault(); accept(i); }}>
               <span class="mono">{s.label}</span>
               {#if s.help}<span class="muted">{s.help}</span>{/if}
@@ -540,11 +676,27 @@
           bind:this={box}
           bind:value={text}
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
-          placeholder={store.team ? `@${defaultAgent ?? mentions[0] ?? "peran"} tugasnya…  (/ untuk perintah)` : "Pilih Tim dulu"}
+          placeholder={store.team ? `@${receiverName ?? mentions[0] ?? "peran"} tugasnya…  (/ untuk perintah)` : "Pilih Tim dulu"}
           disabled={!store.team}
           onkeydown={onKey}
+          oninput={syncCaret}
+          onclick={syncCaret}
+          onkeyup={syncCaret}
         ></textarea>
       </div>
+      {#if store.team}
+        <div class="recv muted small">
+          {#if target === "utama"}
+            Agen utama ada di tab Terminal
+          {:else if target}
+            Ke <code>@{target}</code> ({targetWrites ? "menulis file" : "hanya membaca"}){#if context.length}
+              · membawa {Math.min(5, context.length)} tugas sebelumnya, /baru untuk topik baru{/if}{#if !targetWrites && live.some((t) => t.phase === "running")}
+              · yang masih berjalan tidak ikut{/if}
+          {:else}
+            Tulis <code>@{mentions[0] ?? "peran"}</code> di depan, atau pilih agen dengan /pakai
+          {/if}
+        </div>
+      {/if}
       </div>
     </div>
     {/if}
@@ -611,5 +763,6 @@
   }
   .sug { display: flex; gap: 12px; width: 100%; text-align: left; background: transparent; border-color: transparent; }
   .sug.on { background: var(--panel); border-color: var(--line); }
+  .recv { padding: 4px 4px 0; }
   .small { font-size: 12px; padding: 2px 6px; }
 </style>

@@ -11,6 +11,7 @@ import {
   type ChangeAction,
   type Project,
   type ProjectFileSuggestion,
+  type TaskContextRef,
   type TaskInfo,
   type Team,
   type TeamsView,
@@ -83,6 +84,12 @@ function convKey(project: string) {
 }
 function historyKey(project: string) {
   return `mandor.history.${project}`;
+}
+function pickKey(project: string) {
+  return `mandor.pick.${project}`;
+}
+function markKey(project: string) {
+  return `mandor.mark.${project}`;
 }
 
 const UI = loadUi();
@@ -327,6 +334,8 @@ class AppStore {
     await api.forgetProject(path);
     localStorage.removeItem(convKey(path));
     localStorage.removeItem(historyKey(path));
+    localStorage.removeItem(pickKey(path));
+    localStorage.removeItem(markKey(path));
     delete this.allEntries[path];
     if (this.current === path) {
       this.current = null;
@@ -342,9 +351,9 @@ class AppStore {
     await this.loadProjects();
   }
 
-  async send(mention: string, goal: string, scope: string[] = []) {
+  async send(mention: string, goal: string, scope: string[] = [], context: TaskContextRef[] = []) {
     if (!this.current) throw new Error("Buka folder proyek dulu");
-    const info = await api.startTask(this.current, mention, goal, scope);
+    const info = await api.startTask(this.current, mention, goal, scope, context);
     this.onTask(info);
     this.saveEntries(
       this.current,
@@ -435,6 +444,31 @@ class AppStore {
     return Object.values(this.tasks)
       .map((t) => t.info)
       .filter((i): i is TaskInfo => !!i && i.phase !== "done" && i.project === this.current);
+  }
+
+  /** The agent picked with /pakai in a folder; null when none. */
+  pickOf(project: string): string | null {
+    return localStorage.getItem(pickKey(project));
+  }
+
+  setPick(project: string, agent: string | null) {
+    if (agent) localStorage.setItem(pickKey(project), agent);
+    else localStorage.removeItem(pickKey(project));
+  }
+
+  /** The time of the last /baru in a folder; 0 when none. Tasks before it are not context. */
+  markOf(project: string): number {
+    return Number(localStorage.getItem(markKey(project))) || 0;
+  }
+
+  setMark(project: string, at: number) {
+    localStorage.setItem(markKey(project), String(at));
+  }
+
+  async setLimits(limitMinutes: number | null, budgetUsd: number | null) {
+    if (!this.current) return;
+    await api.setProjectLimits(this.current, limitMinutes, budgetUsd);
+    await this.loadProjects();
   }
 
   clearConversation() {

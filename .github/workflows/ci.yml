@@ -85,6 +85,8 @@ jobs:
       - run: npm ci
       - name: Check the window code
         run: npm run check
+      - name: Test the window code
+        run: npm test
       - name: Build the window files
         run: npm run build
       - name: Clippy

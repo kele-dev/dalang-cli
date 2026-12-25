@@ -1,0 +1,134 @@
+<script lang="ts">
+  import { parse, type Inline } from "./markdown";
+
+  let { text }: { text: string } = $props();
+  const blocks = $derived(parse(text));
+
+  // The copy button says "Tersalin" (or "Gagal menyalin") for two seconds, then "Salin" again.
+  let shown = $state<{ key: string; label: string } | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Timer cleared when the answer leaves the screen, so it does not fire on a gone component.
+  $effect(() => () => clearTimeout(timer));
+
+  async function copy(key: string, value: string) {
+    let label = "Tersalin";
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      label = "Gagal menyalin";
+    }
+    clearTimeout(timer);
+    shown = { key, label };
+    timer = setTimeout(() => (shown = null), 2000);
+  }
+
+  function buttonLabel(key: string): string {
+    return shown?.key === key ? shown.label : "Salin";
+  }
+
+  // Answer headings sit below the window's own headings: level 1 is aria 4, level 3 and up is aria 6.
+  function ariaLevel(level: number): number {
+    return Math.min(level, 3) + 3;
+  }
+</script>
+
+<div class="md">
+  {#each blocks as b, i (i)}
+    {#if b.type === "heading"}
+      <div class="h h{ariaLevel(b.level)}" role="heading" aria-level={ariaLevel(b.level)}>{@render spans(b.content)}</div>
+    {:else if b.type === "paragraph"}
+      <p>
+        {#each b.lines as line, n (n)}{#if n > 0}<br />{/if}{@render spans(line)}{/each}
+      </p>
+    {:else if b.type === "code"}
+      <div class="code">
+        <div class="code-head">
+          <span>{b.lang}</span>
+          <button type="button" class="small" onclick={() => copy(`code-${i}`, b.text)}>{buttonLabel(`code-${i}`)}</button>
+        </div>
+        <pre><code>{b.text}</code></pre>
+      </div>
+    {:else if b.type === "list"}
+      <svelte:element this={b.ordered ? "ol" : "ul"} start={b.ordered ? b.start : undefined}>
+        {#each b.items as item, n (n)}
+          <li>
+            {@render spans(item.content)}
+            {#if item.sub.length}
+              <ul>
+                {#each item.sub as sub, m (m)}<li>{@render spans(sub)}</li>{/each}
+              </ul>
+            {/if}
+          </li>
+        {/each}
+      </svelte:element>
+    {:else if b.type === "quote"}
+      <blockquote>
+        {#each b.lines as line, n (n)}<p>{@render spans(line)}</p>{/each}
+      </blockquote>
+    {:else if b.type === "table"}
+      <div class="table">
+        <table>
+          <thead>
+            <tr>{#each b.header as cell, n (n)}<th scope="col">{@render spans(cell)}</th>{/each}</tr>
+          </thead>
+          <tbody>
+            {#each b.rows as row, r (r)}
+              <tr>{#each row as cell, n (n)}<td>{@render spans(cell)}</td>{/each}</tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {:else}
+      <hr />
+    {/if}
+  {/each}
+  {#if text.trim()}
+    <div class="foot">
+      <button type="button" class="small" onclick={() => copy("all", text)}>{buttonLabel("all")}</button>
+    </div>
+  {/if}
+</div>
+
+{#snippet spans(nodes: Inline[])}
+  {#each nodes as node, k (k)}
+    {#if node.type === "text"}{node.text}
+    {:else if node.type === "code"}<code>{node.text}</code>
+    {:else if node.type === "bold"}<strong>{@render spans(node.children)}</strong>
+    {:else if node.type === "italic"}<em>{@render spans(node.children)}</em>
+    {:else}{@render spans(node.children)} <span class="addr">({node.href})</span>
+    {/if}
+  {/each}
+{/snippet}
+
+<style>
+  .md { line-height: 1.55; overflow-wrap: anywhere; }
+  .md p, .md ul, .md ol, .md blockquote, .md .code, .md .table, .md hr { margin: 6px 0; }
+  .md ul, .md ol { padding-left: 22px; }
+  .md li + li { margin-top: 2px; }
+  .md code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); border-radius: 4px; padding: 0 4px; }
+  .h { font-weight: 600; margin: 10px 0 4px; }
+  .h4 { font-size: 15px; }
+  .h5 { font-size: 14px; }
+  .h6 { font-size: 13px; }
+  .code { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); }
+  .code-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 6px 0 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .code pre { margin: 0; padding: 6px 10px 8px; overflow-x: auto; }
+  .code pre code { font-family: var(--mono); font-size: 12px; background: none; padding: 0; }
+  blockquote { padding-left: 10px; border-left: 2px solid var(--line); color: var(--muted); }
+  blockquote p { margin: 2px 0; }
+  .table { overflow-x: auto; }
+  table { border-collapse: collapse; font-size: var(--text-sm); }
+  th, td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+  th { background: var(--panel-2); font-weight: 600; }
+  hr { border: none; border-top: 1px solid var(--line); }
+  .addr { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .foot { display: flex; justify-content: flex-end; margin-top: 4px; }
+</style>

@@ -2,6 +2,7 @@
   import { authLabel, CLI_NAMES, taskAgentLabel, type AgentEvent, type CliId } from "./api";
   import ApprovalCard from "./ApprovalCard.svelte";
   import Changes from "./Changes.svelte";
+  import Markdown from "./Markdown.svelte";
   import { clockDuration } from "./tasks";
   import { store, type Entry } from "./store.svelte";
 
@@ -185,7 +186,7 @@
       <div class={result.status === "cancelled" ? "warn" : "bad"}>{errorLine(result.error)}</div>
     {/if}
     {#if answer()}
-      <div class="final">{answer()}</div>
+      <div class="final"><Markdown text={answer()} /></div>
     {/if}
     {#each result.warnings as w (w)}<div class="warn">⚠ {w}</div>{/each}
     {#if write}<Changes taskId={entry.task_id} {write} />{/if}
@@ -239,6 +240,6 @@
   .step { display: flex; gap: 6px; white-space: pre-wrap; word-break: break-word; }
   .step.full { color: var(--muted); }
   .icon { color: var(--muted); width: 12px; flex: none; }
-  .final { white-space: pre-wrap; margin: 6px 0; line-height: 1.55; }
+  .final { margin: 6px 0; line-height: 1.55; }
   .meta { font-size: 12px; }
 </style>

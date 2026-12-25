@@ -145,6 +145,15 @@ export interface Project {
   accept: string | null;
   setup?: string | null;
   mandor_json_seen?: string | null;
+  limit_minutes?: number | null;
+  budget_usd?: number | null;
+}
+
+/** An earlier task of the conversation that goes along with a new one. */
+export interface TaskContextRef {
+  task_id: string;
+  agent: string;
+  goal: string;
 }
 
 /** What a folder's mandor.json suggests; nothing in it is used until the user agrees. */
@@ -381,8 +390,11 @@ export const api = {
   setProjectTeam: (path: string, teamId: string | null) =>
     invoke<void>("set_project_team", { path, teamId }),
   forgetProject: (path: string) => invoke<void>("forget_project", { path }),
-  startTask: (project: string, mention: string, goal: string, scope: string[]) =>
-    invoke<TaskInfo>("start_task", { project, mention, goal, scope }),
+  startTask: (project: string, mention: string, goal: string, scope: string[], context: TaskContextRef[]) =>
+    invoke<TaskInfo>("start_task", { project, mention, goal, scope, context }),
+  setProjectLimits: (path: string, limitMinutes: number | null, budgetUsd: number | null) =>
+    invoke<Project>("set_project_limits", { path, limitMinutes, budgetUsd }),
+  projectFiles: (project: string, query: string) => invoke<string[]>("project_files", { project, query }),
   setProjectWrite: (path: string, mode: WriteMode, accept: string | null) =>
     invoke<Project>("set_project_write", { path, mode, accept }),
   setProjectSetup: (path: string, setup: string | null) =>
