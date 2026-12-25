@@ -96,6 +96,8 @@ jobs:
       - run: npm ci
       - name: Audit the window's packages
         run: npm audit --audit-level=high
+      - name: Check the third-party notices
+        run: npm run notices:check
       - name: Check the window code
         run: npm run check
       - name: Test the window code

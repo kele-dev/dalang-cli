@@ -895,7 +895,7 @@ at your option.
 The desktop window ships third-party npm packages under their own licenses (MIT, Apache-2.0,
 ISC, BSD-3-Clause); their texts are in
 [app/public/THIRD_PARTY_NOTICES.txt](app/public/THIRD_PARTY_NOTICES.txt), which `npm run
-notices` in `app/` writes. The layout of the window takes ideas from T3 Code
+notices` in `app/` writes; CI runs `npm run notices:check` to catch drift. The layout of the window takes ideas from T3 Code
 (github.com/pingdotgg/t3code, MIT); no code, name or artwork of it is used.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for

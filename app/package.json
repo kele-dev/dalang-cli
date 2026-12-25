@@ -14,7 +14,8 @@
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "node --experimental-strip-types --test \"tests/*.test.mjs\"",
     "tauri": "tauri",
-    "notices": "node scripts/notices.mjs"
+    "notices": "node scripts/notices.mjs",
+    "notices:check": "node scripts/notices.mjs --check"
   },
   "dependencies": {
     "@pierre/diffs": "1.7.3",
