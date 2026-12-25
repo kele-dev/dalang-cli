@@ -11,12 +11,14 @@
 
 use mandor_core::event::CostSource;
 use mandor_core::{
-    AgentEvent, AuthMode, CliId, ErrorKind, MandorError, ModelUsage, TaskSpec, Usage,
+    AgentEvent, AuthMode, CliId, ErrorKind, MandorError, ModelUsage, TaskSpec, ToolOutput, Usage,
 };
 use serde_json::Value;
 
 use crate::env::build_env;
-use crate::{Adapter, BuildCtx, Decoder, SpawnSpec, parse_line, short, str_field, u64_field};
+use crate::{
+    Adapter, BuildCtx, Decoder, DiffLines, SpawnSpec, parse_line, short, str_field, u64_field,
+};
 
 pub const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
@@ -143,10 +145,16 @@ impl Decoder for ClaudeDecoder {
                     Some("thinking") => {
                         str_field(b, "thinking").map(|text| AgentEvent::Reasoning { text })
                     }
-                    Some("tool_use") => Some(AgentEvent::ToolCall {
-                        name: str_field(b, "name").unwrap_or_else(|| "unknown".into()),
-                        detail: tool_detail(b.get("input")),
-                    }),
+                    Some("tool_use") => {
+                        let name = str_field(b, "name").unwrap_or_else(|| "unknown".into());
+                        let diff = tool_diff(&name, b.get("input"));
+                        Some(AgentEvent::ToolCall {
+                            detail: tool_detail(b.get("input")),
+                            call_id: str_field(b, "id"),
+                            diff,
+                            name,
+                        })
+                    }
                     _ => None,
                 })
                 .collect(),
@@ -154,6 +162,8 @@ impl Decoder for ClaudeDecoder {
                 .filter(|b| str_field(b, "type").as_deref() == Some("tool_result"))
                 .map(|b| AgentEvent::ToolResult {
                     ok: !b.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                    call_id: str_field(b, "tool_use_id"),
+                    output: tool_output(b.get("content")),
                 })
                 .collect(),
             "result" => decode_result(&v),
@@ -182,6 +192,48 @@ fn tool_detail(input: Option<&Value>) -> Option<String> {
         .iter()
         .find_map(|k| input.get(*k).and_then(Value::as_str))
         .map(short)
+}
+
+/// The changed lines of a call of one of the editing tools, from its input.
+fn tool_diff(name: &str, input: Option<&Value>) -> Option<String> {
+    fn replace(diff: &mut DiffLines, edit: &Value) {
+        for (mark, key) in [('-', "old_string"), ('+', "new_string")] {
+            if let Some(text) = edit.get(key).and_then(Value::as_str) {
+                diff.add(Some(mark), text);
+            }
+        }
+    }
+    let input = input?;
+    let mut diff = DiffLines::default();
+    match name {
+        "Edit" => replace(&mut diff, input),
+        "MultiEdit" => {
+            for edit in input.get("edits").and_then(Value::as_array)? {
+                replace(&mut diff, edit);
+            }
+        }
+        "Write" => diff.add(Some('+'), input.get("content")?.as_str()?),
+        _ => return None,
+    }
+    diff.finish()
+}
+
+/// A tool result's output: `content` is a text or a list of blocks, of which only the
+/// `text` ones count.
+fn tool_output(content: Option<&Value>) -> Option<ToolOutput> {
+    match content? {
+        Value::String(text) => ToolOutput::from_raw(text),
+        Value::Array(blocks) => {
+            let text = blocks
+                .iter()
+                .filter(|b| str_field(b, "type").as_deref() == Some("text"))
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ToolOutput::from_raw(&text)
+        }
+        _ => None,
+    }
 }
 
 /// The run's usage per model, from `modelUsage`, sorted by model name. Empty when the field

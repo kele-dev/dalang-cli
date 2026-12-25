@@ -199,6 +199,33 @@ async fn claude_and_codex_review_each_other() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_main_cli_gets_no_tool_output_or_diff() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    for worker in ["claude", "codex"] {
+        let done = call(
+            &client,
+            "mandor_delegate",
+            json!({ "goal": "Review", "kind": "review", "worker": worker }),
+        )
+        .await;
+        let id = structured(&done)["task_id"].clone();
+        let read = call(&client, "mandor_result", json!({ "task_id": id })).await;
+        for result in [done, read] {
+            let sent = serde_json::to_string(&result).expect("serialize");
+            // Both fixtures hold this line only in what their tool printed.
+            assert!(!sent.contains("pub fn login()"), "{sent}");
+            let v = structured(&result);
+            assert_eq!(v["status"], "ok", "{v}");
+            assert!(v["result"].get("output").is_none(), "{v}");
+            assert!(v["result"].get("diff").is_none(), "{v}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_output_is_a_failure() {
     let env = Env::new();
     env.install("codex", None, 0, false);

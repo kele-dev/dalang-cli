@@ -14,7 +14,9 @@
 //! passed, so other permission requests are refused.
 
 use mandor_core::event::CostSource;
-use mandor_core::{AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, Usage};
+use mandor_core::{
+    AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, ToolOutput, Usage,
+};
 use serde_json::Value;
 
 use crate::env::build_env;
@@ -166,9 +168,16 @@ impl Decoder for OpencodeDecoder {
                     AgentEvent::ToolCall {
                         name: str_field(part, "tool").unwrap_or_else(|| "tool".into()),
                         detail,
+                        call_id: str_field(part, "id"),
+                        diff: None,
                     },
                     AgentEvent::ToolResult {
                         ok: str_field(state, "status").as_deref() != Some("error"),
+                        call_id: str_field(part, "id"),
+                        output: state
+                            .get("output")
+                            .and_then(Value::as_str)
+                            .and_then(ToolOutput::from_raw),
                     },
                 ]
             }

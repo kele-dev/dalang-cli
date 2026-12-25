@@ -9,7 +9,8 @@
 //! (see [`crate::codex_app`]).
 
 use mandor_core::{
-    AgentEvent, AuthMode, CliId, ErrorKind, FileChangeKind, MandorError, TaskSpec, Usage,
+    AgentEvent, AuthMode, CliId, ErrorKind, FileChangeKind, MandorError, TaskSpec, ToolOutput,
+    Usage,
 };
 use serde_json::Value;
 
@@ -187,6 +188,8 @@ impl Decoder for CodexDecoder {
                     vec![AgentEvent::ToolCall {
                         name: "shell".into(),
                         detail: str_field(item, "command").map(|c| short(&c)),
+                        call_id: str_field(item, "id"),
+                        diff: None,
                     }]
                 }
                 _ => vec![other(&ty)],
@@ -248,7 +251,15 @@ impl CodexDecoder {
                     Some(code) => code == 0,
                     None => str_field(item, "status").as_deref() == Some("completed"),
                 };
-                vec![AgentEvent::ToolResult { ok }]
+                let output = item
+                    .get("aggregated_output")
+                    .and_then(Value::as_str)
+                    .and_then(ToolOutput::from_raw);
+                vec![AgentEvent::ToolResult {
+                    ok,
+                    call_id: str_field(item, "id"),
+                    output,
+                }]
             }
             "file_change" => item
                 .get("changes")
@@ -262,7 +273,12 @@ impl CodexDecoder {
                         Some("delete") => FileChangeKind::Delete,
                         _ => FileChangeKind::Update,
                     };
-                    Some(AgentEvent::FileChange { path, change })
+                    // `exec` reports only the path of a changed file.
+                    Some(AgentEvent::FileChange {
+                        path,
+                        change,
+                        diff: None,
+                    })
                 })
                 .collect(),
             "mcp_tool_call" => vec![AgentEvent::ToolCall {
@@ -272,10 +288,14 @@ impl CodexDecoder {
                     str_field(item, "tool").unwrap_or_default()
                 ),
                 detail: None,
+                call_id: str_field(item, "id"),
+                diff: None,
             }],
             "web_search" => vec![AgentEvent::ToolCall {
                 name: "web_search".into(),
                 detail: str_field(item, "query").map(|q| short(&q)),
+                call_id: str_field(item, "id"),
+                diff: None,
             }],
             "error" => vec![AgentEvent::Error {
                 message: str_field(item, "message").unwrap_or_else(|| "error".into()),

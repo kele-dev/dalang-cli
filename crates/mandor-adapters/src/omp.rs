@@ -154,9 +154,13 @@ impl Decoder for OmpDecoder {
             "tool_execution_start" => vec![AgentEvent::ToolCall {
                 name: str_field(&v, "toolName").unwrap_or_else(|| "tool".into()),
                 detail: None,
+                call_id: str_field(&v, "toolCallId"),
+                diff: None,
             }],
             "tool_execution_end" => vec![AgentEvent::ToolResult {
                 ok: !v.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                call_id: str_field(&v, "toolCallId"),
+                output: None,
             }],
             "prompt_result" if str_field(&v, "id").as_deref() == Some(PROMPT_ID) => {
                 self.done = true;

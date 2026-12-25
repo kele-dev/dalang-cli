@@ -80,7 +80,7 @@ blank text. `call_id` pairs a result with its call, because Claude Code runs too
   `Write` from `content`: each line with `-` or `+` before it, at most 20 lines and 2,000 characters.
 - Codex: item `id`, `aggregated_output`. Through the app server: the output of a command and the `diff`
   of a file change, when the item has them.
-- omp and opencode: what their fixtures show; else `None`. agy: `None`.
+- omp, opencode and agy: what their fixtures show; else `None`.
 
 Tests: `from_raw` (colors, a progress bar with `\r`, limits, blank); one per CLI against its fixture;
 two tools side by side; an edit and a write; an MCP client gets no output.

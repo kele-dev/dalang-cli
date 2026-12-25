@@ -28,7 +28,7 @@ pub use date::Ymd;
 pub use error::{ErrorKind, MandorError};
 pub use event::{
     AgentEvent, ApprovalAnswer, ApprovalDecision, ApprovalKind, CostSource, FileChangeKind,
-    ModelUsage, Usage,
+    ModelUsage, ToolOutput, Usage, plain_chars,
 };
 pub use policy::{PolicyCtx, PolicyDecision};
 pub use result::{ErrorInfo, ExitInfo, RunStatus, SummarySource, WorkerResult};

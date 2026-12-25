@@ -13,7 +13,7 @@ mod provider;
 
 use std::path::Path;
 
-use mandor_core::{AgentEvent, ApprovalAnswer, CliId, MandorError, TaskSpec};
+use mandor_core::{AgentEvent, ApprovalAnswer, CliId, MandorError, TaskSpec, plain_chars};
 
 pub use env::HostEnv;
 
@@ -184,6 +184,57 @@ pub(crate) fn str_field(v: &serde_json::Value, key: &str) -> Option<String> {
 
 pub(crate) fn u64_field(v: &serde_json::Value, key: &str) -> Option<u64> {
     v.get(key).and_then(serde_json::Value::as_u64)
+}
+
+/// The changed lines of one edit, for an event: at most 20 lines and 2,000 characters,
+/// without escape sequences and control characters.
+#[derive(Debug, Default)]
+pub(crate) struct DiffLines {
+    text: String,
+    lines: usize,
+    chars: usize,
+}
+
+impl DiffLines {
+    const MAX_LINES: usize = 20;
+    const MAX_CHARS: usize = 2_000;
+
+    fn full(&self) -> bool {
+        self.lines >= Self::MAX_LINES || self.chars >= Self::MAX_CHARS
+    }
+
+    fn put(&mut self, c: char) {
+        if self.chars < Self::MAX_CHARS {
+            self.text.push(c);
+            self.chars += 1;
+        }
+    }
+
+    /// Adds every line of `text` with `mark` before it, until the diff is full. Without a
+    /// mark the lines are kept as they are, which suits a unified diff.
+    pub(crate) fn add(&mut self, mark: Option<char>, text: &str) {
+        for line in text.split_terminator('\n') {
+            if self.full() {
+                return;
+            }
+            if self.lines > 0 {
+                self.put('\n');
+            }
+            self.lines += 1;
+            if let Some(mark) = mark {
+                self.put(mark);
+            }
+            plain_chars(line, |c| {
+                if c != '\r' {
+                    self.put(c);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn finish(self) -> Option<String> {
+        (!self.text.is_empty()).then_some(self.text)
+    }
 }
 
 /// Shortens a detail string (a shell command, a query) for an event.
