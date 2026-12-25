@@ -108,7 +108,7 @@
     {#each groups as { p, rows, isOpen } (p.path)}
       <div class="project">
         <div class={["phead", { on: store.current === p.path && store.view === "conversation" }]}>
-          <button class="fold" title={isOpen ? t("Fold", "Lipat") : t("Unfold", "Buka")} onclick={() => toggleFold(p.path)}>
+          <button class="fold" aria-expanded={isOpen} title={isOpen ? t("Fold", "Lipat") : t("Unfold", "Buka")} onclick={() => toggleFold(p.path)}>
             <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} />
           </button>
           <button class="pname" title={p.path} onclick={() => store.selectProject(p.path)}>
@@ -125,7 +125,7 @@
             {@render taskRow(r, p.path)}
           {/each}
           {#if rows.done.length > DONE_VISIBLE && !query.trim()}
-            <button class="more" onclick={() => (openDone[p.path] = !openDone[p.path])}>
+            <button class="more" aria-expanded={!!openDone[p.path]} onclick={() => (openDone[p.path] = !openDone[p.path])}>
               <Icon name={openDone[p.path] ? "chevronDown" : "chevronRight"} size={12} />
               {openDone[p.path]
                 ? t("Show fewer", "Ringkas")
