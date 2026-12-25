@@ -57,10 +57,12 @@ pub enum ErrorKind {
     OutOfScope,
     /// A task that writes: the setup command failed in the worktree, so no worker started.
     SetupFailed,
+    /// No worker of the catalog can take the task.
+    NoWorker,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 22] = [
+    pub const ALL: [ErrorKind; 23] = [
         ErrorKind::WorkerError,
         ErrorKind::WorkerExit,
         ErrorKind::EmptyOutput,
@@ -83,6 +85,7 @@ impl ErrorKind {
         ErrorKind::AcceptFailed,
         ErrorKind::OutOfScope,
         ErrorKind::SetupFailed,
+        ErrorKind::NoWorker,
     ];
 
     /// The one place where error kinds become exit codes.
@@ -100,7 +103,8 @@ impl ErrorKind {
             ErrorKind::CliNotFound
             | ErrorKind::AuthMissing
             | ErrorKind::SpawnFailed
-            | ErrorKind::AdapterDisabled => 4,
+            | ErrorKind::AdapterDisabled
+            | ErrorKind::NoWorker => 4,
             ErrorKind::Io | ErrorKind::Internal | ErrorKind::Orphaned => 5,
             ErrorKind::TimeoutTotal | ErrorKind::TimeoutIdle => 124,
             ErrorKind::Cancelled => 130,
@@ -116,7 +120,8 @@ impl ErrorKind {
             ErrorKind::CliNotFound
             | ErrorKind::AuthMissing
             | ErrorKind::SpawnFailed
-            | ErrorKind::AdapterDisabled => RunStatus::Unavailable,
+            | ErrorKind::AdapterDisabled
+            | ErrorKind::NoWorker => RunStatus::Unavailable,
             ErrorKind::TimeoutTotal | ErrorKind::TimeoutIdle => RunStatus::Timeout,
             ErrorKind::Cancelled => RunStatus::Cancelled,
             ErrorKind::WorkerError
@@ -131,6 +136,36 @@ impl ErrorKind {
             | ErrorKind::Io
             | ErrorKind::Internal
             | ErrorKind::Orphaned => RunStatus::Failed,
+        }
+    }
+
+    /// Whether a task that ended this way says something about the worker's work. Problems of the
+    /// setup, the user's input or Mandor itself do not.
+    pub const fn counts_against_worker(self) -> bool {
+        match self {
+            ErrorKind::WorkerError
+            | ErrorKind::WorkerExit
+            | ErrorKind::EmptyOutput
+            | ErrorKind::WorkerBlocked
+            | ErrorKind::AcceptFailed
+            | ErrorKind::OutOfScope
+            | ErrorKind::TimeoutTotal
+            | ErrorKind::TimeoutIdle => true,
+            ErrorKind::Usage
+            | ErrorKind::Config
+            | ErrorKind::TosDenied
+            | ErrorKind::SubscriptionBusy
+            | ErrorKind::Recursion
+            | ErrorKind::CliNotFound
+            | ErrorKind::AuthMissing
+            | ErrorKind::SpawnFailed
+            | ErrorKind::Io
+            | ErrorKind::Internal
+            | ErrorKind::Cancelled
+            | ErrorKind::AdapterDisabled
+            | ErrorKind::Orphaned
+            | ErrorKind::SetupFailed
+            | ErrorKind::NoWorker => false,
         }
     }
 
@@ -159,6 +194,7 @@ impl ErrorKind {
             ErrorKind::AcceptFailed => "accept_failed",
             ErrorKind::OutOfScope => "out_of_scope",
             ErrorKind::SetupFailed => "setup_failed",
+            ErrorKind::NoWorker => "no_worker",
         }
     }
 }
@@ -226,6 +262,7 @@ mod tests {
             (AcceptFailed, 1),
             (OutOfScope, 1),
             (SetupFailed, 1),
+            (NoWorker, 4),
         ];
         assert_eq!(expected.len(), ErrorKind::ALL.len());
         for (kind, code) in expected {

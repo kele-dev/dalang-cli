@@ -297,6 +297,7 @@ mod tests {
             finished_at: String::new(),
             duration_ms: 0,
             write: state.map(outcome),
+            route: None,
         }
     }
 

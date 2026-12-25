@@ -849,3 +849,285 @@ fn usage_reads_the_model_usage_of_a_run() {
     let bad = env.cmd(&["usage", "--since", "x"]);
     assert_eq!(bad.code, 2, "{bad:?}");
 }
+
+/// Writes `config.toml` into this test's own data folder.
+fn write_config(env: &Env, text: &str) {
+    std::fs::write(
+        env.data.path().join(mandor_core::catalog::CONFIG_FILE),
+        text,
+    )
+    .expect("write config.toml");
+}
+
+/// The example of the PRD: a subscription worker in tier 1 and a priced API worker.
+const PRD_EXAMPLE: &str = r#"
+[router.min_tier]
+review = 1
+
+[[workers]]
+id = "codex-chatgpt"
+cli = "codex"
+tier = 1
+auth = "subscription"
+good_at = ["explore", "edit", "test"]
+
+[[workers]]
+id = "codex-api"
+cli = "codex"
+model = "gpt-5"
+tier = 2
+good_at = ["review", "research"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }
+"#;
+
+const CODEX_PRICED: &str = r#"
+[[workers]]
+id = "codex"
+cli = "codex"
+tier = 2
+good_at = ["explore", "test", "edit", "review", "research"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }
+"#;
+
+/// Two workers that both do explore: a cheap Claude first, then Codex in `second_tier`.
+fn two_workers(second_tier: u8) -> String {
+    format!(
+        r#"
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["explore"]
+
+[[workers]]
+id = "codex-backup"
+cli = "codex"
+tier = {second_tier}
+good_at = ["explore"]
+"#
+    )
+}
+
+#[test]
+fn catalog_auto_explore_picks_the_cheapest_ready_worker() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["Jelaskan modul auth"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("mandor: auto chose claude-haiku (claude, haiku, api_key): "),
+        "{}",
+        r.stderr
+    );
+    let a = args(&env.record("claude"));
+    assert!(a.windows(2).any(|w| w == ["--model", "haiku"]), "{a:?}");
+    let result = read_json(&env.only_run_dir().join("result.json"));
+    assert_eq!(result["route"]["worker"], "claude-haiku");
+}
+
+#[test]
+fn catalog_review_with_only_codex_picks_builtin_codex() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--kind", "review", "--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("mandor: auto chose codex (codex, default model, api_key): "),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.json()["route"]["worker"], "codex");
+}
+
+#[test]
+fn catalog_subscription_worker_in_tier_one_needs_no_key() {
+    let env = Env::new();
+    write_config(&env, PRD_EXAMPLE);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let r = env.run(&["--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(v["route"]["worker"], "codex-chatgpt");
+    assert_eq!(v["auth_mode"], "subscription");
+    let rec = env.record("codex");
+    assert!(
+        !names(&rec).iter().any(|n| n.ends_with("_API_KEY")),
+        "{rec}"
+    );
+}
+
+#[test]
+fn catalog_broken_config_stops_auto_but_not_an_explicit_worker() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    write_config(&env, "[[workers]]\nid = \"codex\"\ncli = \n");
+    let auto = env.run(&["--json", "Review src"], "");
+    assert_eq!(auto.code, 2, "{auto:?}");
+    let path = env.data.path().join(mandor_core::catalog::CONFIG_FILE);
+    assert!(
+        auto.stderr.contains(&path.display().to_string()),
+        "{}",
+        auto.stderr
+    );
+    let explicit = env.run(&["--cli", "codex", "--json", "Review src"], "");
+    assert_eq!(explicit.code, 0, "{explicit:?}");
+}
+
+#[test]
+fn catalog_nothing_installed_is_no_worker_and_makes_no_run() {
+    let env = Env::new();
+    let r = env.run(&["Review src"], "");
+    assert_eq!(r.code, 4, "{r:?}");
+    assert!(r.stderr.contains("no_worker"), "{}", r.stderr);
+    for id in ["claude-haiku", "claude-sonnet", "codex", "claude-opus"] {
+        assert!(r.stderr.contains(id), "{id} missing: {}", r.stderr);
+    }
+    assert!(!env.data.path().join(mandor_cli::RUNS_DIR).exists());
+}
+
+#[test]
+fn catalog_auto_with_model_or_auth_is_a_usage_error() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let model = env.run(&["--cli", "auto", "--model", "x", "Review"], "");
+    assert_eq!(model.code, 2, "{model:?}");
+    assert!(model.stdout.is_empty());
+    assert!(
+        model.stderr.contains("--model and --auth need --cli"),
+        "{}",
+        model.stderr
+    );
+    let auth = env.run(&["--cli", "auto", "--auth", "subscription", "Review"], "");
+    assert_eq!(auth.code, 2, "{auth:?}");
+    assert!(auth.stderr.contains("need --cli"), "{}", auth.stderr);
+    assert!(!env.data.path().join(mandor_cli::RUNS_DIR).exists());
+}
+
+/// The first worker fails five times, so it is left out and the sixth task goes to the second.
+fn failover_after_five_failures(second_tier: u8) {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test")
+        .set("CODEX_API_KEY", "sk-test");
+    write_config(&env, &two_workers(second_tier));
+    env.install("claude", None, 1, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    for run in 1..=5 {
+        let r = env.run(&["--json", "Review src"], "");
+        assert_eq!(r.code, 1, "run {run}: {r:?}");
+        assert_eq!(r.json()["route"]["worker"], "claude-cheap", "run {run}");
+    }
+    let sixth = env.run(&["--json", "Review src"], "");
+    assert_eq!(sixth.code, 0, "{sixth:?}");
+    assert_eq!(sixth.json()["route"]["worker"], "codex-backup");
+}
+
+#[test]
+fn catalog_failing_tier_one_worker_hands_over_after_five_tasks() {
+    failover_after_five_failures(1);
+}
+
+#[test]
+fn catalog_failing_tier_one_worker_hands_over_to_tier_two() {
+    failover_after_five_failures(2);
+}
+
+#[test]
+fn catalog_price_reaches_result_state_and_usage() {
+    let mut env = Env::new();
+    env.set("CODEX_API_KEY", "sk-test");
+    write_config(&env, CODEX_PRICED);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    // 6,200 uncached input at 1.25, 12,000 cached at 0.125, 640 output at 10 (per 1M tokens).
+    let expected = 0.01565;
+    let r = env.run(&["--cli", "codex", "--json", "Review src"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    let cost = v["usage"]["cost_usd"].as_f64().expect("cost");
+    assert!((cost - expected).abs() < 1e-9, "{cost}");
+    assert_eq!(v["usage"]["cost_source"], "catalog");
+
+    let result = read_json(&env.only_run_dir().join("result.json"));
+    let stored = result["usage"]["cost_usd"].as_f64().expect("stored cost");
+    assert!((stored - expected).abs() < 1e-9, "{stored}");
+    assert_eq!(result["usage"]["cost_source"], "catalog");
+
+    assert!(env.data.path().join("state.db").is_file());
+    let usage = env.cmd(&["usage", "--json", "--since", "all"]);
+    assert_eq!(usage.code, 0, "{usage:?}");
+    assert_eq!(usage.json()["total"]["runs"], 1);
+    let total = usage.json()["total"]["cost_usd"].as_f64().expect("total");
+    assert!((total - expected).abs() < 1e-9, "{total}");
+}
+
+#[test]
+fn catalog_config_check_without_a_file_shows_the_built_in_list() {
+    let env = Env::new();
+    let text = env.cmd(&["config", "check"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(
+        text.stdout
+            .contains("not found, so the built-in values are used"),
+        "{}",
+        text.stdout
+    );
+    assert!(
+        text.stdout.contains("Workers (built in):"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("claude-haiku"), "{}", text.stdout);
+
+    let json = env.cmd(&["config", "check", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    let v = json.json();
+    assert_eq!(v["schema"], "mandor.config/v0");
+    assert_eq!(v["found"], false);
+    assert_eq!(v["workers_source"], "built_in");
+    assert_eq!(v["workers"].as_array().map(Vec::len), Some(4));
+}
+
+#[test]
+fn catalog_config_check_and_workers_read_the_file() {
+    let env = Env::new();
+    write_config(&env, PRD_EXAMPLE);
+    let text = env.cmd(&["config", "check"]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(
+        text.stdout.contains("Workers (config.toml):"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("codex-chatgpt"), "{}", text.stdout);
+    assert!(
+        text.stdout.contains("review 1 (config.toml)"),
+        "{}",
+        text.stdout
+    );
+
+    let json = env.cmd(&["config", "check", "--json"]);
+    assert_eq!(json.code, 0, "{json:?}");
+    let v = json.json();
+    assert_eq!(v["found"], true);
+    assert_eq!(v["workers_source"], "config_file");
+    assert_eq!(v["workers"].as_array().map(Vec::len), Some(2));
+
+    let workers = env.cmd(&["workers"]);
+    assert_eq!(workers.code, 0, "{workers:?}");
+    assert!(
+        workers.stdout.contains("Catalog for auto ("),
+        "{}",
+        workers.stdout
+    );
+    assert!(
+        workers.stdout.contains("codex-api: tier 2"),
+        "{}",
+        workers.stdout
+    );
+}

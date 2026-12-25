@@ -4,7 +4,8 @@ use std::io::Write;
 
 use mandor_adapters::HostEnv;
 use mandor_core::ErrorKind;
-use mandor_runner::{Runner, valid_task_id};
+use mandor_core::catalog::ValueSource;
+use mandor_runner::{CatalogInfo, Runner, valid_task_id};
 use mandor_store::TaskState;
 
 use crate::{CancelArgs, ResultArgs, WorkersArgs};
@@ -173,7 +174,32 @@ pub(crate) fn cmd_workers(args: &WorkersArgs, host: HostEnv, stdout: &mut dyn Wr
             let _ = writeln!(stdout, "  active tasks: {}", w.active);
         }
     }
+    write_catalog(&report.catalog, stdout);
     0
+}
+
+/// The workers `auto` chooses from, and whether each can run now.
+fn write_catalog(catalog: &CatalogInfo, stdout: &mut dyn Write) {
+    let source = match (&catalog.error, &catalog.path, catalog.source) {
+        (Some(e), _, _) => format!("Catalog for auto: {e}"),
+        (None, Some(path), ValueSource::ConfigFile) => format!("Catalog for auto ({path}):"),
+        (None, _, _) => "Catalog for auto (built in):".to_string(),
+    };
+    let _ = writeln!(stdout, "\n{source}");
+    for entry in &catalog.workers {
+        let w = &entry.worker;
+        let state = match &entry.reason {
+            Some(reason) if !entry.ready => format!("not ready ({reason})"),
+            _ => "ready".to_string(),
+        };
+        let _ = writeln!(
+            stdout,
+            "  {}: tier {}, {}: {state}",
+            w.id,
+            w.tier,
+            crate::config::kinds(&w.good_at)
+        );
+    }
 }
 
 pub(crate) async fn cmd_mcp(host: HostEnv, stderr: &mut dyn Write) -> i32 {

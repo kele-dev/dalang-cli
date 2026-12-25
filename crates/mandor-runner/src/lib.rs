@@ -4,17 +4,21 @@
 
 mod gate;
 mod git;
+mod route;
 mod safe;
 mod usage;
 mod workers;
 mod worktree;
 
+pub use route::Routed;
 pub use safe::{ACCEPT_TIMEOUT, Action, PATCH_FILE, WRITE_FILE};
 pub use usage::{
     CliRow, CliTokens, DayRow, ModelRow, TaskUsage, USAGE_SCHEMA, USAGE_TASKS, UsagePeriod,
     UsageReport, UsageSum,
 };
-pub use workers::{ModeInfo, TokensToday, WORKERS_SCHEMA, WorkerInfo, WorkersReport};
+pub use workers::{
+    CatalogEntry, CatalogInfo, ModeInfo, TokensToday, WORKERS_SCHEMA, WorkerInfo, WorkersReport,
+};
 pub use worktree::WORKTREES_DIR;
 
 use std::fs;
@@ -33,8 +37,8 @@ use mandor_core::prompt::{self, PROMPT_VERSION};
 use mandor_core::result::RESULT_SCHEMA;
 use mandor_core::{
     ApplyMode, ApprovalAnswer, AuthMode, CliId, Decoded, ErrorInfo, ErrorKind, ExitInfo,
-    MandorError, RunStatus, SPEC_SCHEMA, StopReason, SummarySource, TaskKind, TaskSpec, Timeouts,
-    Usage, WorkerResult, WriteOutcome, Ymd, classify,
+    MandorError, Route, RunStatus, SPEC_SCHEMA, StopReason, SummarySource, TaskKind, TaskSpec,
+    Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
 };
 use mandor_proc::{Limits, ProcSpec, Stop};
 use mandor_store::{NewTask, Origin, RunRecord, Store, TaskRow, TokenTotals};
@@ -75,6 +79,8 @@ pub struct TaskRequest {
     /// Tasks that write: a shell command run in the fresh worktree before the worker
     /// starts, for example `npm ci` (a worktree has no installed dependencies).
     pub setup: Option<String>,
+    /// Why `auto` took `cli`, `model` and `auth`; `None` when the caller named the worker.
+    pub route: Option<Route>,
 }
 
 /// What the user sends to a running task.
@@ -101,6 +107,8 @@ pub struct Task {
     allow_experimental: bool,
     /// Tasks that write: see [`TaskRequest::setup`].
     setup: Option<String>,
+    /// See [`TaskRequest::route`].
+    route: Option<Route>,
     /// Input from the user while the task runs, when someone is there to give it.
     live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
@@ -256,6 +264,14 @@ impl Runner {
         self.host.flag("CI") || self.host.flag("GITHUB_ACTIONS")
     }
 
+    /// What the policy table needs to know, for the day of `unix_time`.
+    fn policy_ctx(&self, unix_time: i64) -> PolicyCtx {
+        PolicyCtx {
+            today: Ymd::from_days_since_epoch(unix_time.div_euclid(86_400)),
+            in_ci: self.in_ci(),
+        }
+    }
+
     /// Gives the task an id, resolves the working directory, writes `spec.json` and the
     /// `state.db` row. Never fails: a problem is kept in the task and reported when it runs.
     pub fn prepare(&self, req: TaskRequest) -> Task {
@@ -290,6 +306,7 @@ impl Runner {
                 .setup
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            route: req.route,
             live_input: Mutex::new(None),
         };
         let checked = self
@@ -422,6 +439,8 @@ impl Runner {
             }
         };
         let mut result = build_result(&task, outcome, task.clock.elapsed());
+        // Before anything is written, so result.json, state.db and the usage report agree.
+        self.price_result(&task.spec, &mut result);
         if let Some(wt) = write.worktree.take() {
             let data_dir = self.data_dir.clone().unwrap_or_default();
             let run_dir = task.run_dir.clone().unwrap_or_default();
@@ -490,10 +509,7 @@ impl Runner {
         let spec = &task.spec;
         let host = &self.host;
         if self.inside_worker() {
-            return Err(MandorError::new(
-                ErrorKind::Recursion,
-                "Mandor was started from inside a worker; workers may not start other workers",
-            ));
+            return Err(recursion_error());
         }
 
         let adapter = adapter_for(spec.cli)?;
@@ -501,26 +517,10 @@ impl Runner {
             && !task.allow_experimental
             && !experimental_enabled(host, spec.cli)
         {
-            return Err(MandorError::new(
-                ErrorKind::AdapterDisabled,
-                format!(
-                    "the {} adapter is experimental and off; turn it on with {}={} (or --experimental)",
-                    spec.cli.display_name(),
-                    mandor_adapters::EXPERIMENTAL_VAR,
-                    spec.cli
-                ),
-            ));
+            return Err(experimental_error(spec.cli));
         }
 
-        let today = Ymd::from_days_since_epoch(unix(task.started).div_euclid(86_400));
-        let decision = policy::check(
-            spec.cli,
-            spec.auth,
-            PolicyCtx {
-                today,
-                in_ci: self.in_ci(),
-            },
-        )?;
+        let decision = policy::check(spec.cli, spec.auth, self.policy_ctx(unix(task.started)))?;
 
         let data_dir = self.data_dir.clone().unwrap_or_default();
         let run_dir = task.run_dir.clone().unwrap_or_default();
@@ -585,16 +585,7 @@ impl Runner {
 
         let cwd = PathBuf::from(&spec.cwd);
         let program = mandor_proc::resolve_program(spawn.program, host.get("PATH"), &cwd)
-            .ok_or_else(|| {
-                MandorError::new(
-                    ErrorKind::CliNotFound,
-                    format!(
-                        "{} ({}) is not on PATH; install it first",
-                        spec.cli.display_name(),
-                        spawn.program
-                    ),
-                )
-            })?;
+            .ok_or_else(|| not_on_path_error(spec.cli, spawn.program))?;
 
         // At most `max_concurrent` (1) subscription task per CLI, across Mandor processes.
         let locks = data_dir.join("locks");
@@ -867,6 +858,38 @@ impl Runner {
     }
 }
 
+// The refusals below are also what the router says about a worker it cannot use, so a run
+// and `auto` explain a problem in the same words.
+
+fn recursion_error() -> MandorError {
+    MandorError::new(
+        ErrorKind::Recursion,
+        "Mandor was started from inside a worker; workers may not start other workers",
+    )
+}
+
+fn experimental_error(cli: CliId) -> MandorError {
+    MandorError::new(
+        ErrorKind::AdapterDisabled,
+        format!(
+            "the {} adapter is experimental and off; turn it on with {}={} (or --experimental)",
+            cli.display_name(),
+            mandor_adapters::EXPERIMENTAL_VAR,
+            cli
+        ),
+    )
+}
+
+fn not_on_path_error(cli: CliId, program: &str) -> MandorError {
+    MandorError::new(
+        ErrorKind::CliNotFound,
+        format!(
+            "{} ({program}) is not on PATH; install it first",
+            cli.display_name()
+        ),
+    )
+}
+
 /// Task ids are 26 Crockford base32 characters; anything else is refused before it is
 /// used in a path.
 pub fn valid_task_id(id: &str) -> bool {
@@ -936,6 +959,7 @@ fn build_result(
         finished_at: rfc3339_utc(unix(task.started + elapsed)),
         duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         write: None,
+        route: task.route.clone(),
     };
     match outcome {
         Err(e) => {
@@ -1106,6 +1130,7 @@ mod tests {
             accept: None,
             apply: ApplyMode::Auto,
             setup: None,
+            route: None,
         }
     }
 

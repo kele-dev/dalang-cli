@@ -111,6 +111,17 @@ impl TaskKind {
     }
 }
 
+impl TaskKind {
+    /// Every kind, in the order the catalog lists them.
+    pub const ALL: [TaskKind; 5] = [
+        TaskKind::Explore,
+        TaskKind::Test,
+        TaskKind::Edit,
+        TaskKind::Review,
+        TaskKind::Research,
+    ];
+}
+
 impl fmt::Display for TaskKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

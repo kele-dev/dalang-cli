@@ -191,7 +191,7 @@
               {#if report.total.cost_usd === null}
                 biaya tidak dilaporkan
               {:else}
-                {formatCostTotal(report.total.cost_usd)} menurut perkiraan CLI ({formatTokens(report.total.runs - report.total.runs_without_cost)} dari
+                {formatCostTotal(report.total.cost_usd)} perkiraan ({formatTokens(report.total.runs - report.total.runs_without_cost)} dari
                 {formatTokens(report.total.runs)} run)
               {/if}
             </p>
@@ -336,7 +336,7 @@
                 </li>
               {/if}
               {#if report.total.cost_usd !== null}
-                <li>Biaya adalah perkiraan dari CLI, bukan tagihan. Di mode Langganan, itu bukan uang yang kamu bayar.</li>
+                <li>Biaya adalah perkiraan CLI, atau token dikali harga di config.toml. Ini bukan tagihan. Di mode Langganan, itu bukan uang yang kamu bayar.</li>
               {/if}
               <li>Percakapan di tab Terminal tidak tercatat di sini.</li>
             </ul>

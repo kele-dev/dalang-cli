@@ -416,6 +416,7 @@ impl Engine {
             accept: accept.clone(),
             apply: apply.unwrap_or_default(),
             setup,
+            route: None,
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),

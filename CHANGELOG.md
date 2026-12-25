@@ -23,9 +23,17 @@
   CLI, day and task. The status line shows today's tokens.
 - `mandor usage [--by model|cli|day|task] [--since today|7d|all|YYYY-MM-DD] [--json]`.
 - `usage_by_model` in `result.json`.
+- A worker catalog in `config.toml`, with a built-in list when the file is missing. `--cli auto`
+  picks the cheapest worker that is ready and fits the kind of task. `mandor config check`
+  shows the catalog in use.
+- `price` per worker in `config.toml`. It turns the tokens of a run without a reported cost
+  (Codex) into USD.
+- `route` in `result.json`: which worker `auto` chose, and why.
 
 ### Changed
 
+- `--cli` is no longer required: `auto` is the default. `worker` is optional in MCP
+  (`mandor_delegate`, `mandor_fanout`), with `auto` as the default.
 - A task that writes is refused when its git repository keeps its files in another folder
   (`core.worktree`), from the app, the CLI or MCP.
 - "Today" is the computer's own day, not UTC, in `mandor workers`, `mandor_workers` and the

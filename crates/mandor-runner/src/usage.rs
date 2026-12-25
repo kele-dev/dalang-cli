@@ -446,6 +446,7 @@ mod tests {
             finished_at: at,
             duration_ms: 0,
             write: None,
+            route: None,
         }
     }
 

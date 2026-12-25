@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use mandor_adapters::HostEnv;
-use mandor_core::{ErrorKind, MandorError, Timeouts, WorkerResult};
+use mandor_core::{AuthMode, ErrorKind, MandorError, TaskKind, Timeouts, WorkerResult};
 use mandor_runner::{Runner, TaskRequest};
 use mandor_store::Origin;
 
@@ -17,6 +17,15 @@ pub(crate) async fn cmd_run(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    let auto = args.cli.cli().is_none();
+    if auto && (args.model.is_some() || args.auth.is_some()) {
+        let e = MandorError::new(
+            ErrorKind::Usage,
+            "--model and --auth need --cli; with auto they come from the catalog",
+        );
+        let _ = writeln!(stderr, "mandor: error [{}]: {}", e.kind.as_str(), e.message);
+        return e.exit_code();
+    }
     let goal = match read_goal(args.goal.as_deref(), stdin) {
         Ok(g) => g,
         Err(e) => {
@@ -29,12 +38,38 @@ pub(crate) async fn cmd_run(
         let _ = writeln!(stderr, "mandor: warning: {w}");
     }
 
+    let kind: TaskKind = args.kind.into();
+    let (cli, model, auth, route) = match args.cli.cli() {
+        Some(cli) => {
+            let auth: AuthMode = args.auth.unwrap_or(crate::AuthArg::ApiKey).into();
+            (cli, args.model.clone(), auth, None)
+        }
+        None => match runner.route(kind, args.experimental) {
+            Ok(routed) => {
+                let model = routed.model.clone();
+                let _ = writeln!(
+                    stderr,
+                    "mandor: auto chose {} ({}, {}, {}): {}",
+                    routed.route.worker,
+                    routed.cli,
+                    model.as_deref().unwrap_or("default model"),
+                    routed.auth,
+                    routed.route.reason
+                );
+                (routed.cli, model, routed.auth, Some(routed.route))
+            }
+            Err(e) => {
+                let _ = writeln!(stderr, "mandor: error [{}]: {}", e.kind.as_str(), e.message);
+                return e.exit_code();
+            }
+        },
+    };
     let task = runner.prepare(TaskRequest {
         goal,
-        kind: args.kind.into(),
-        cli: args.cli.into(),
-        model: args.model.clone(),
-        auth: args.auth.into(),
+        kind,
+        cli,
+        model,
+        auth,
         cwd: args.cwd.clone(),
         timeouts: Timeouts {
             total_ms: secs_to_ms(args.timeout),
@@ -47,6 +82,7 @@ pub(crate) async fn cmd_run(
         accept: args.accept.clone(),
         apply: args.apply.into(),
         setup: args.setup.clone(),
+        route,
     });
 
     let cancel = async {

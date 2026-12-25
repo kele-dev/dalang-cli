@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use mandor_core::event::{CostSource, Usage};
-use mandor_core::{AuthMode, CliId, RunStatus, TaskKind, WorkerResult};
+use mandor_core::{AuthMode, CliId, ErrorKind, RunStatus, TaskKind, WorkerResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 /// Schema version stored in `PRAGMA user_version`.
@@ -173,6 +173,20 @@ pub struct TokenTotals {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cost_usd: Option<f64>,
+}
+
+/// How the finished tasks of one kind went for one CLI, model and login.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryRow {
+    pub cli: String,
+    /// The model asked for, `None` for the CLI's default.
+    pub model: Option<String>,
+    pub auth_mode: String,
+    pub passed: u64,
+    pub failed: u64,
+    /// Sum over the tasks whose cost is known, and how many those are.
+    pub cost_usd: Option<f64>,
+    pub cost_tasks: u64,
 }
 
 #[derive(Debug)]
@@ -364,11 +378,12 @@ impl Store {
         let summary_source = serde_json::to_value(r.summary_source)
             .ok()
             .and_then(|v| v.as_str().map(str::to_string));
+        // `tasks.model` stays as requested; the model the CLI reported goes to `usage` only.
         tx.execute(
             "UPDATE tasks SET status = ?2, error_kind = ?3, error_message = ?4, summary = ?5,
                 summary_source = ?6, warnings = ?7, finished_at = ?8, updated_at = ?8,
-                duration_ms = ?9, session_id = ?10, model = COALESCE(model, ?11),
-                started_at = COALESCE(started_at, ?12)
+                duration_ms = ?9, session_id = ?10,
+                started_at = COALESCE(started_at, ?11)
              WHERE task_id = ?1",
             params![
                 r.task_id,
@@ -381,7 +396,6 @@ impl Store {
                 r.finished_at,
                 i64::try_from(r.duration_ms).unwrap_or(i64::MAX),
                 r.session_id,
-                r.model,
                 r.started_at,
             ],
         )?;
@@ -647,6 +661,50 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
+
+    /// The finished tasks of one kind that were created at or after `since_unix`, per CLI,
+    /// model and login. `ok` counts as passed; `failed` and `timeout` count as failed when
+    /// the error says something about the worker. Other tasks are left out.
+    pub fn worker_history(&self, kind: TaskKind, since_unix: i64) -> Result<Vec<HistoryRow>> {
+        let against: Vec<String> = ErrorKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.counts_against_worker())
+            .map(|k| format!("'{}'", k.as_str()))
+            .collect();
+        let sql = format!(
+            "SELECT t.cli, t.model, t.auth_mode,
+                SUM(CASE WHEN t.status = 'ok' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN t.status = 'ok' THEN 0 ELSE 1 END),
+                SUM(c.cost_usd), COUNT(c.cost_usd)
+             FROM tasks t
+             LEFT JOIN (
+                SELECT task_id,
+                    CASE WHEN COUNT(*) = COUNT(cost_usd) THEN SUM(cost_usd) END AS cost_usd
+                FROM usage GROUP BY task_id
+             ) c ON c.task_id = t.task_id
+             WHERE t.kind = ?1 AND t.created_unix >= ?2
+                AND (t.status = 'ok'
+                    OR (t.status IN ('failed', 'timeout') AND t.error_kind IN ({})))
+             GROUP BY t.cli, t.model, t.auth_mode",
+            against.join(", ")
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![kind.as_str(), since_unix], |r| {
+                Ok(HistoryRow {
+                    cli: r.get(0)?,
+                    model: r.get(1)?,
+                    auth_mode: r.get(2)?,
+                    passed: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                    failed: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                    cost_usd: r.get(5)?,
+                    cost_tasks: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                })
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
 }
 
 fn to_i64(v: Option<u64>) -> Option<i64> {
@@ -720,6 +778,7 @@ mod tests {
             duration_ms: 59_000,
             usage_by_model: vec![],
             write: None,
+            route: None,
         }
     }
 
@@ -751,7 +810,8 @@ mod tests {
         let row = s.get_task("T1").expect("get").expect("row");
         assert_eq!(row.state, TaskState::Done(RunStatus::Ok));
         assert_eq!(row.summary.as_deref(), Some("Looks fine"));
-        assert_eq!(row.model.as_deref(), Some("gpt-x"));
+        // The task was asked without a model, so it stays NULL; the reported "gpt-x" is in usage.
+        assert_eq!(row.model, None);
         assert_eq!(row.duration_ms, Some(59_000));
 
         let totals = s.tokens_for_day("2026-12-21").expect("totals");
@@ -959,5 +1019,192 @@ mod tests {
             s.active_counts().expect("counts"),
             vec![("codex".to_string(), 2)]
         );
+    }
+
+    fn store_task(s: &Store, id: &str, kind: TaskKind, created_unix: i64, model: Option<&str>) {
+        s.insert_task(&NewTask {
+            task_id: id,
+            origin: Origin::Mcp,
+            created_at: "2026-12-21T10:00:00Z",
+            created_unix,
+            kind,
+            cli: CliId::Codex,
+            model,
+            auth_mode: AuthMode::ApiKey,
+            cwd: "/repo",
+            goal: "Review the auth module",
+            run_dir: "/data/runs/x",
+            owner_pid: 42,
+            timeout_ms: 900_000,
+        })
+        .expect("insert");
+    }
+
+    fn finish_task(
+        s: &mut Store,
+        id: &str,
+        status: RunStatus,
+        error: Option<ErrorKind>,
+        usage_by_model: Vec<mandor_core::ModelUsage>,
+    ) {
+        let mut r = result(id);
+        r.status = status;
+        r.error = error.map(|kind| ErrorInfo {
+            kind,
+            message: "failed".into(),
+        });
+        r.usage_by_model = usage_by_model;
+        s.finish(
+            &r,
+            &RunRecord {
+                stop: Some("exited"),
+                ..RunRecord::default()
+            },
+        )
+        .expect("finish");
+    }
+
+    fn model_usage(model: &str, cost_usd: Option<f64>) -> mandor_core::ModelUsage {
+        mandor_core::ModelUsage {
+            model: model.into(),
+            usage: Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(5),
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+                cost_usd,
+                cost_source: if cost_usd.is_some() {
+                    CostSource::Reported
+                } else {
+                    CostSource::Unknown
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn worker_history_counts_only_finished_tasks_of_one_kind() {
+        let mut s = Store::open_in_memory().expect("open");
+        let now = 1_000_500;
+        store_task(&s, "ok1", TaskKind::Review, now, None);
+        finish_task(&mut s, "ok1", RunStatus::Ok, None, vec![]);
+        store_task(&s, "ok2", TaskKind::Review, now, None);
+        finish_task(&mut s, "ok2", RunStatus::Ok, None, vec![]);
+        store_task(&s, "f1", TaskKind::Review, now, None);
+        finish_task(
+            &mut s,
+            "f1",
+            RunStatus::Failed,
+            Some(ErrorKind::WorkerError),
+            vec![],
+        );
+        store_task(&s, "t1", TaskKind::Review, now, None);
+        finish_task(
+            &mut s,
+            "t1",
+            RunStatus::Timeout,
+            Some(ErrorKind::TimeoutTotal),
+            vec![],
+        );
+        // Left out: failed for another reason, cancelled, orphaned, still active.
+        store_task(&s, "f2", TaskKind::Review, now, None);
+        finish_task(
+            &mut s,
+            "f2",
+            RunStatus::Failed,
+            Some(ErrorKind::SetupFailed),
+            vec![],
+        );
+        store_task(&s, "c1", TaskKind::Review, now, None);
+        finish_task(&mut s, "c1", RunStatus::Cancelled, None, vec![]);
+        store_task(&s, "o1", TaskKind::Review, now, None);
+        finish_task(
+            &mut s,
+            "o1",
+            RunStatus::Failed,
+            Some(ErrorKind::Orphaned),
+            vec![],
+        );
+        store_task(&s, "r1", TaskKind::Review, now, None);
+        s.set_running("r1", "2026-12-21T10:00:01Z")
+            .expect("running");
+        store_task(&s, "q1", TaskKind::Review, now, None);
+        // Left out: another kind, and a task before the window.
+        store_task(&s, "x1", TaskKind::Explore, now, None);
+        finish_task(&mut s, "x1", RunStatus::Ok, None, vec![]);
+        store_task(&s, "old", TaskKind::Review, 999_000, None);
+        finish_task(&mut s, "old", RunStatus::Ok, None, vec![]);
+
+        let rows = s
+            .worker_history(TaskKind::Review, 1_000_000)
+            .expect("history");
+        assert_eq!(
+            rows,
+            vec![HistoryRow {
+                cli: "codex".into(),
+                model: None,
+                auth_mode: AuthMode::ApiKey.as_str().into(),
+                passed: 2,
+                failed: 2,
+                cost_usd: None,
+                cost_tasks: 0,
+            }]
+        );
+    }
+
+    #[test]
+    fn worker_history_sums_known_costs_and_keeps_requested_models_apart() {
+        let mut s = Store::open_in_memory().expect("open");
+        let now = 1_000_500;
+        // Two usage rows with known costs: 0.01 + 0.02.
+        store_task(&s, "a1", TaskKind::Review, now, Some("gpt-x"));
+        finish_task(
+            &mut s,
+            "a1",
+            RunStatus::Ok,
+            None,
+            vec![
+                model_usage("m-a", Some(0.01)),
+                model_usage("m-b", Some(0.02)),
+            ],
+        );
+        // One usage row without a cost: the task has no known cost.
+        store_task(&s, "a2", TaskKind::Review, now, Some("gpt-x"));
+        finish_task(
+            &mut s,
+            "a2",
+            RunStatus::Ok,
+            None,
+            vec![model_usage("m-a", Some(0.01)), model_usage("m-b", None)],
+        );
+        // Same reported model, but the default model was asked for.
+        store_task(&s, "b1", TaskKind::Review, now, None);
+        finish_task(
+            &mut s,
+            "b1",
+            RunStatus::Ok,
+            None,
+            vec![model_usage("gpt-x", Some(0.5))],
+        );
+
+        let rows = s
+            .worker_history(TaskKind::Review, 1_000_000)
+            .expect("history");
+        assert_eq!(rows.len(), 2);
+        let requested = rows
+            .iter()
+            .find(|r| r.model.as_deref() == Some("gpt-x"))
+            .expect("requested model row");
+        assert_eq!(requested.passed, 2);
+        assert_eq!(requested.cost_tasks, 1);
+        assert!((requested.cost_usd.expect("known cost") - 0.03).abs() < 1e-9);
+        let default = rows
+            .iter()
+            .find(|r| r.model.is_none())
+            .expect("default model row");
+        assert_eq!(default.passed, 1);
+        assert_eq!(default.cost_tasks, 1);
+        assert!((default.cost_usd.expect("known cost") - 0.5).abs() < 1e-9);
     }
 }

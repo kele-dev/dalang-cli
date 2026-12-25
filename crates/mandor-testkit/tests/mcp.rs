@@ -282,7 +282,8 @@ async fn bad_input_is_a_tool_error() {
     )
     .await;
     assert_eq!(r.is_error, Some(true), "{}", text(&r));
-    // "auto" is not a worker in v0.1: the input schema rejects it.
+    // "auto" is a worker now: with no CLI installed the catalog has nobody to pick, so the
+    // call is a tool error (no_worker).
     let auto = client
         .call_tool(
             CallToolRequestParams::new("mandor_delegate").with_arguments(
@@ -430,4 +431,123 @@ async fn experimental_workers_stay_off_without_the_variable() {
     );
     assert_eq!(v["status"], "unavailable", "{v}");
     assert_eq!(v["result"]["error"]["kind"], "adapter_disabled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegate_without_worker_runs_the_catalog_worker() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Explain the auth module", "kind": "explore" }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v = structured(&r);
+    assert_eq!(v["status"], "ok", "{v}");
+    assert_eq!(v["result"]["worker"], "claude", "{v}");
+    assert_eq!(v["result"]["route"]["worker"], "claude-haiku", "{v}");
+    assert!(
+        text(&r).contains("(auto: claude-haiku, tier 1, "),
+        "{}",
+        text(&r)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_with_model_or_auth_is_a_tool_error() {
+    let env = Env::new();
+    let (_server, client) = env.connect(&[]).await;
+    for args in [
+        json!({ "goal": "x", "kind": "review", "model": "sonnet" }),
+        json!({ "goal": "x", "kind": "review", "worker": "auto", "auth": "subscription" }),
+    ] {
+        let r = call(&client, "mandor_delegate", args.clone()).await;
+        assert_eq!(r.is_error, Some(true), "{args}: {}", text(&r));
+        let v = structured(&r);
+        assert_eq!(v["error"]["kind"], "usage", "{args}: {v}");
+        assert!(
+            text(&r).contains(
+                "model and auth need a named worker; with auto they come from the catalog"
+            ),
+            "{args}: {}",
+            text(&r)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_without_an_installed_cli_is_no_worker() {
+    let env = Env::new();
+    let (_server, client) = env.connect(&[]).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "x", "kind": "review" }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert_eq!(structured(&r)["error"]["kind"], "no_worker");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_inside_a_worker_is_a_recursion_error() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[("MANDOR_DEPTH", "1")]).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "x", "kind": "review" }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert_eq!(structured(&r)["error"]["kind"], "recursion");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fanout_of_two_auto_tasks_runs_both() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let r = call(
+        &client,
+        "mandor_fanout",
+        json!({ "tasks": [
+            { "goal": "Review the auth module", "kind": "review" },
+            { "goal": "Review the parser", "kind": "review", "worker": "auto" }
+        ] }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v = structured(&r);
+    let tasks = v["tasks"].as_array().cloned().unwrap_or_default();
+    assert_eq!(tasks.len(), 2, "{v}");
+    for t in &tasks {
+        assert_eq!(t["status"], "ok", "{t}");
+        assert_eq!(t["result"]["worker"], "claude", "{t}");
+        assert!(t["result"]["route"]["worker"].is_string(), "{t}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_tool_reports_the_catalog_for_auto() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let r = call(&client, "mandor_workers", json!({})).await;
+    assert!(
+        text(&r).contains("Catalog for auto: claude-haiku ready"),
+        "{}",
+        text(&r)
+    );
+    assert!(
+        structured(&r)["catalog"]["workers"]
+            .as_array()
+            .is_some_and(|w| !w.is_empty()),
+        "{}",
+        structured(&r)
+    );
 }

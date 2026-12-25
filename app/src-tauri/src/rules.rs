@@ -332,6 +332,7 @@ mod tests {
             accept: Some("client accept".into()),
             apply: ApplyMode::Auto,
             setup: Some("client setup".into()),
+            route: None,
         }
     }
 

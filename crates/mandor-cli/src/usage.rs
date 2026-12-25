@@ -103,12 +103,14 @@ pub(crate) fn render(report: &UsageReport, by: By) -> String {
     }
     let without_cost = report.total.runs_without_cost;
     if without_cost == 0 {
-        notes.push("Cost is each CLI's own estimate, not a bill.".to_string());
+        notes.push(
+            "Cost is each CLI's own estimate, or the price in config.toml, not a bill.".to_string(),
+        );
     } else if without_cost >= runs {
         notes.push("No run reported a cost.".to_string());
     } else {
         notes.push(format!(
-            "Cost covers {} of {runs} runs. It is each CLI's own estimate, not a bill.",
+            "Cost covers {} of {runs} runs. It is each CLI's own estimate, or the price in config.toml, not a bill.",
             runs.saturating_sub(without_cost)
         ));
     }
@@ -286,7 +288,7 @@ pub(crate) fn group(n: u64) -> String {
 }
 
 /// Pads every column to its widest cell; text left, numbers right, no trailing spaces.
-fn aligned(cols: &[(&str, bool)], rows: &[Vec<String>]) -> String {
+pub(crate) fn aligned(cols: &[(&str, bool)], rows: &[Vec<String>]) -> String {
     let titles: Vec<String> = cols.iter().map(|(t, _)| t.to_string()).collect();
     let mut all = vec![titles];
     all.extend(rows.iter().cloned());
@@ -425,7 +427,7 @@ claude-sonnet-4  claude  api_key         12  1,234,567      20,000        3,000 
 (not reported)   codex   subscription     3          -           -            -     900        900        -
 Total                                    15  1,234,567      20,000        3,000  45,900  1,303,467  $0.0153
 
-Cost is each CLI's own estimate, not a bill.
+Cost is each CLI's own estimate, or the price in config.toml, not a bill.
 "#;
         assert_eq!(render(&report, By::Model), expected);
     }
@@ -450,5 +452,23 @@ Cost is each CLI's own estimate, not a bill.
         };
         report.total.runs_without_cost = 3;
         assert!(render(&report, By::Model).ends_with("\n\nNo run reported a cost.\n"));
+    }
+
+    #[test]
+    fn partial_cost_note_names_the_config_price() {
+        let mut report = UsageReport {
+            schema: USAGE_SCHEMA,
+            since: None,
+            until: "2026-12-25".to_string(),
+            total: sum(4, [None, None, None, Some(900), Some(900)], Some(0.5)),
+            models: Vec::new(),
+            clis: Vec::new(),
+            days: Vec::new(),
+            tasks: Vec::new(),
+        };
+        report.total.runs_without_cost = 1;
+        assert!(render(&report, By::Model).ends_with(
+            "\n\nCost covers 3 of 4 runs. It is each CLI's own estimate, or the price in config.toml, not a bill.\n"
+        ));
     }
 }

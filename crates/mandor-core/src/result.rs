@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ErrorKind, MandorError};
 use crate::event::{ModelUsage, Usage};
+use crate::router::Route;
 use crate::spec::{AuthMode, CliId};
 use crate::write::WriteOutcome;
 
@@ -82,6 +83,9 @@ pub struct WorkerResult {
     /// For tasks that write: their changes and where those stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write: Option<WriteOutcome>,
+    /// Why `auto` took this worker; `None` when the caller named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
 }
 
 impl WorkerResult {

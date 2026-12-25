@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Pemakaian page). See [Roadmap](#roadmap) |
+| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Pemakaian page). The second part is finished too: the worker catalog and the automatic choice of a worker (`--cli auto`, see [Worker catalog](#worker-catalog)). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -164,6 +164,9 @@ as MCP tools, so a main CLI (Claude Code, Codex or any MCP client) can hand a re
 another CLI. Every task is recorded in `state.db`.
 
 ```sh
+# No --cli: Mandor picks the cheapest ready worker (see Worker catalog)
+mandor run "Explain how auth works in this repo"
+
 export ANTHROPIC_API_KEY=...          # Anthropic Console key, for Claude Code workers
 mandor run --cli claude --kind review "Explain how auth works in this repo"
 
@@ -181,13 +184,13 @@ mandor undo <task_id>      # take it back out
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--cli` | (required) | `claude` or `codex` (`agy`, `opencode`, `omp` are experimental) |
+| `--cli` | `auto` | `auto` picks the cheapest ready worker of the [catalog](#worker-catalog); `claude` or `codex` (`agy`, `opencode`, `omp` are experimental) |
 | `--kind` | `explore` | `explore`, `review` or `research` (read-only), or `edit` and `test` (write, Claude Code and Codex only) |
 | `--scope` | whole folder | Paths an `edit` or `test` task may change, relative to `-C` (`src/auth`, `src/**/*.rs`); repeat for more |
 | `--accept` | none | Your shell command that checks an `edit` or `test` task, run in its worktree (`"cargo test"`) |
 | `--apply` | `auto` | `auto`: an edit's changes reach your folder when the scope is clean and the check passes; `manual`: they wait for `mandor apply` |
 | `--model` | CLI default | Model name passed to the CLI |
-| `--auth` | `api_key` | `api_key` or `subscription` |
+| `--auth` | `api_key` | `api_key` or `subscription`. Not allowed with `--cli auto`: the catalog sets the login |
 | `-C, --cwd` | current folder | Working directory of the worker |
 | `--json` | off | Print `result.json` instead of the summary |
 | `--experimental` | off | Allow an experimental adapter for this run |
@@ -210,6 +213,88 @@ The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 | `mandor cancel <task_id>` | Asks the process that owns a task to stop it (checked every second) |
 | `mandor workers [--json]` | Installed worker CLIs, allowed login modes, tokens today (the computer's local day). Never shows key values |
 | `mandor usage [--by model\|cli\|day\|task] [--since today\|7d\|all\|YYYY-MM-DD] [--json]` | Tokens and each CLI's cost estimate; default per model, last 7 days |
+| `mandor config check [--json]` | The worker catalog in use, from `config.toml` or the built-in list, and where each value comes from |
+
+### Worker catalog
+
+`auto` is the default choice of worker. Leave out `--cli`, or pass `--cli auto`, and Mandor
+picks the cheapest worker of the catalog that is ready and fits the kind of task. A named
+worker (`--cli codex`, `worker: "codex"` in MCP) always wins and is used as it is; the catalog
+is only read afterwards, for the price of the run. With `auto`, the model and the login come
+from the catalog.
+
+The catalog is in `config.toml`. The file is optional. Mandor reads it from:
+
+- Windows: `%APPDATA%\kele\mandor\config\config.toml`
+- macOS: `~/Library/Application Support/dev.kele.mandor/config.toml`
+- Linux: `~/.config/mandor/config.toml`
+- When `MANDOR_DATA_DIR` is set: `config.toml` in that folder.
+
+```toml
+# Optional: the lowest tier per kind of task.
+[router.min_tier]
+review = 1
+
+[[workers]]
+id = "codex-chatgpt"
+cli = "codex"
+tier = 1                     # 1 cheap, 2 middle, 3 expensive
+auth = "subscription"        # default: api_key
+good_at = ["explore", "edit", "test"]
+
+[[workers]]
+id = "codex-api"
+cli = "codex"
+model = "gpt-5"
+tier = 2
+good_at = ["review", "research"]
+price = { input = 1.25, output = 10.0, cached_input = 0.125 }   # USD per 1M tokens
+```
+
+Without the file, this built-in list is used, in this order:
+
+| id | cli | model | tier | auth | good_at |
+| --- | --- | --- | --- | --- | --- |
+| `claude-haiku` | claude | `haiku` | 1 | api_key | explore, test, edit |
+| `claude-sonnet` | claude | `sonnet` | 2 | api_key | all five kinds |
+| `codex` | codex | CLI default | 2 | api_key | all five kinds |
+| `claude-opus` | claude | `opus` | 3 | api_key | all five kinds |
+
+A `[[workers]]` list in the file replaces this whole list. `[router.min_tier]` changes only the
+kinds it names.
+
+`auto` chooses in this order:
+
+1. Keep the workers that are good at the kind of task, whose tier is at least the lowest tier
+   for that kind (explore, test and edit: 1; review and research: 2), and that are ready. A
+   worker is ready when its login is allowed, its program is installed, its key is set and,
+   for agy, opencode and omp, the experimental switch is on.
+2. Leave out workers that keep failing: five or more finished tasks of this kind in the last
+   14 days, and less than about 45% of them passed. If that leaves nobody, this step is skipped.
+3. Keep only the lowest tier that is left.
+4. Prefer the best pass rate for this kind, in steps of 10 points. A worker with fewer than
+   five finished tasks of this kind counts as 100%.
+5. Prefer a subscription login. Then, only when every worker left has a known cost, prefer the
+   lowest average cost per task.
+6. Take the first one in the list.
+
+The terms of service still decide. A subscription login is allowed only where the table in
+[ToS policy](#tos-policy) allows it. An `auth = "subscription"` line in the file is the opt-in
+for that, as `--auth subscription` is. A worker the table never allows is a config error.
+
+A broken `config.toml` stops `auto` with the file, line and reason (exit code 2). Mandor does
+not fall back to the built-in list then. A run with a named worker still works. When nobody
+is ready, `auto` stops with `no_worker` (exit code 4) and names every worker and why it was
+left out.
+
+Mandor ships no prices. A `price` line in a worker turns the tokens of a run into USD, for a
+CLI that reports no cost (Codex). Prices are USD per 1M tokens: `input`, `output` and
+`cached_input` (optional). A cost the CLI reports always wins. Tokens read from the cache cost
+`cached_input`, or the `input` price when it is missing. Tokens written to the cache cost the
+`input` price, which can be too low.
+
+`mandor config check` shows the catalog in use and where each value comes from. `--json`
+prints the same for scripts.
 
 ## Use it from your main CLI (MCP)
 
@@ -230,7 +315,7 @@ never sent through MCP and never shown by `mandor_workers`. A task forwarded to 
 | Tool | Input | Notes |
 | --- | --- | --- |
 | `mandor_workers` | none | Call once per session |
-| `mandor_delegate` | `goal`, `kind`, `worker`, optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
 | `mandor_fanout` | `tasks` (2 to 4 `mandor_delegate` inputs), optional `wait_secs` | Starts them together; tasks that write in one folder must have scopes that do not overlap |
 | `mandor_apply` | `task_id`, optional `force` | Applies changes that wait |
 | `mandor_discard` | `task_id` | Throws away changes that wait |
@@ -371,12 +456,14 @@ example), the patch may not fit your folder and waits as a `conflict`.
 | 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope`, `setup_failed` |
 | 2 | Bad flags, input or config | `usage`, `config` |
 | 3 | Refused by a Mandor rule | `tos_denied`, `subscription_busy`, `recursion` |
-| 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` |
+| 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled`, `no_worker` |
 | 5 | Mandor internal error | `io`, `internal`, `orphaned` |
 | 124 | Time limit | `timeout_total`, `timeout_idle` |
 | 130 | Ctrl+C | `cancelled` |
 
 With `--json`, `result.json` is printed even on failure (except flag errors from the parser).
+When `auto` cannot choose a worker (`no_worker`, `config`, `recursion`, or `--model` or `--auth`
+with `auto`), no `result.json` is printed, because no task was made.
 
 ## Desktop app
 
@@ -434,7 +521,8 @@ Windows setup program on every pull request (see Testing). The design in short:
   right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Pekerja.
 - **Pemakaian (v0.5, unreleased).** The page shows tokens for the period you pick (today, 7
   or 30 days, all): per day by CLI, per model, and the largest tasks. The status line shows
-  "token hari ini". USD is the CLI's estimate, not a bill. The Terminal tab is not counted.
+  "token hari ini". USD is the CLI's estimate, or the price in `config.toml` (see
+  [Worker catalog](#worker-catalog)), not a bill. The Terminal tab is not counted.
 - **The conversation.** One conversation per folder, in the style of a terminal coding
   agent: write `@reviewer review the auth changes` and the task goes to that helper. Enter
   sends, Shift+Enter adds a line, `@` and `/` complete, Up and Ctrl+R search the history,
@@ -477,7 +565,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
 | v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications (unreleased) |
-| v0.5 | Router and cost: tokens per model and a Usage page (done, unreleased); worker catalog, escalation ladder and budgets (still to come) |
+| v0.5 | Router and cost: tokens per model and a Usage page (done, unreleased); worker catalog and automatic choice (done, unreleased); escalation ladder and budgets (still to come) |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
 ## Release binaries
@@ -527,8 +615,8 @@ provider's public terms, not legal advice.
 | omp | Yes, the key of the model's provider | No |
 
 - The login mode is decided by Mandor, never guessed: `api_key` unless you pass
-  `--auth subscription`. A missing key is an error (`auth_missing`); Mandor never falls
-  back to a subscription login.
+  `--auth subscription` or a catalog worker sets `auth = "subscription"`. A missing key is an
+  error (`auth_missing`); Mandor never falls back to a subscription login.
 - In subscription mode Mandor passes no key and the CLI uses its own saved login. Mandor
   cannot see which login that is, so the run is always treated as a subscription run.
 - Subscription mode is refused when the table is more than 90 days old, and when `CI` or
