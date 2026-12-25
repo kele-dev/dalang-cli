@@ -136,6 +136,8 @@
   {#if error}<div class="bad failed">{error}</div>{/if}
 
   <div class="body">
+    <!-- A scrollable log is focusable so keyboard users can read back; the check does not know it. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
       class="log mono"
       bind:this={log}
