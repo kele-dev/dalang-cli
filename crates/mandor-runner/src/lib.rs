@@ -521,6 +521,10 @@ impl Runner {
             run.result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         }
         ladder.report(task.route.as_ref(), &task.spec, &mut run);
+        // Once per task, not per run: the copy is made once.
+        if let Some(warning) = write.left_out.take() {
+            run.result.warnings.insert(0, warning);
+        }
         let ladder::Run { result, record, .. } = run;
         drop(write.gate.take());
         if let Some(dir) = &task.run_dir {
@@ -584,7 +588,9 @@ impl Runner {
             }
         };
         write.gate = Some(gate);
-        let wt = worktree::create(located, &data_dir, &spec.task_id).await?;
+        let mut wt = worktree::create(located, &data_dir, &spec.task_id).await?;
+        // Kept at once, so it is reported also when the setup command fails.
+        write.left_out = wt.left_out.take();
         if let Some(cmd) = &task.setup {
             let run_dir = task.run_dir.clone().unwrap_or_default();
             let outcome = safe::run_setup(host, cmd, &wt.worker_cwd(), &run_dir, cancel).await;
@@ -592,7 +598,6 @@ impl Runner {
             let detail = setup_failure(&outcome);
             write.setup = Some(outcome);
             // Whatever setup made, even when it failed, is not the worker's work.
-            let mut wt = wt;
             let marked = worktree::mark_setup(&mut wt).await;
             write.worktree = Some(wt);
             if !passed {
@@ -1017,6 +1022,8 @@ struct WriteSlot {
     worktree: Option<worktree::Worktree>,
     gate: Option<gate::GateGuard>,
     setup: Option<mandor_core::write::AcceptOutcome>,
+    /// The warning about new files that are not in the worktree.
+    left_out: Option<String>,
     /// The worktree could not be made ready, so no other worker is tried either.
     unprepared: bool,
 }

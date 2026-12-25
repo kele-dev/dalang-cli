@@ -2099,3 +2099,208 @@ fn cli_budget_used_up_by_run_one_starts_no_second_run() {
     );
     assert_eq!((starts(&env, "claude"), starts(&env, "codex")), (1, 0));
 }
+
+/// Writes a file of the user's work folder, making its parent folders.
+fn put(env: &Env, name: &str, text: &str) {
+    let path = env.work.path().join(name);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+    std::fs::write(path, text).expect("write");
+}
+
+fn git_status(env: &Env) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(env.work.path())
+        .args([
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+        .output()
+        .expect("git on PATH for the tests");
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The check of these tasks: it prints every file of the worker's copy into accept.log.
+const LIST_COPY: &str = "git ls-files --cached --others --full-name :/";
+
+/// Runs an `edit` task in `folder` of the repository whose worker writes `files`. Returns
+/// the result and the files its copy held.
+fn edit_in(env: &Env, folder: &str, files: Value) -> (Value, Vec<String>) {
+    install_runs(
+        env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([{ "write_files": files }]),
+    );
+    let cwd = env.work.path().join(folder);
+    let cwd = cwd.to_string_lossy();
+    let r = env.cmd(&[
+        "run",
+        "-C",
+        &cwd,
+        "--cli",
+        "claude",
+        "--kind",
+        "edit",
+        "--accept",
+        LIST_COPY,
+        "--json",
+        "Change the files",
+    ]);
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    let run_dir = env
+        .data
+        .path()
+        .join(mandor_cli::RUNS_DIR)
+        .join(v["task_id"].as_str().expect("id"));
+    let mut copy: Vec<String> = read(run_dir.join("accept.log"))
+        .lines()
+        .map(str::to_string)
+        .collect();
+    copy.sort();
+    (v, copy)
+}
+
+fn warnings(result: &Value) -> Vec<String> {
+    result["warnings"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|w| w.as_str().map(String::from))
+        .collect()
+}
+
+fn left_out_warnings(result: &Value) -> Vec<String> {
+    warnings(result)
+        .into_iter()
+        .filter(|w| w.contains("left out of the worker's copy"))
+        .collect()
+}
+
+fn no_temporary_files(env: &Env) -> bool {
+    std::fs::read_dir(env.data.path().join("wt")).map_or(true, |d| {
+        d.filter_map(Result::ok).all(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            !name.contains(".paths") && !name.contains(".index")
+        })
+    })
+}
+
+#[test]
+fn new_files_are_in_the_copy_and_changes_to_them_are_applied_and_undone() {
+    let env = edit_env();
+    let work = env.work.path().to_path_buf();
+    put(&env, ".gitignore", "*.log\n");
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "ignore logs"]);
+    // An uncommitted change of a tracked file goes along with the new files.
+    put(&env, "a.txt", "two\n");
+    put(&env, "new file.txt", "new\n");
+    put(&env, ".env", "KEY=secret\n");
+    put(&env, "debug.log", "ignored\n");
+    let before = git_status(&env);
+
+    let (v, copy) = edit_in(&env, "", serde_json::json!({ "new file.txt": "changed\n" }));
+    assert_eq!(copy, [".gitignore", "a.txt", "new file.txt"]);
+    assert_eq!(v["write"]["state"], "applied", "{v}");
+    assert_eq!(read(work.join("new file.txt")), "changed\n");
+    assert_eq!(read(work.join("a.txt")), "two\n");
+    assert_eq!(read(work.join(".env")), "KEY=secret\n");
+    let left = left_out_warnings(&v);
+    assert_eq!(left.len(), 1, "{v}");
+    assert!(
+        left[0].starts_with("left out of the worker's copy: .env (files git"),
+        "{left:?}"
+    );
+    assert_eq!(warnings(&v)[0], left[0]);
+    assert_eq!(git_status(&env), before);
+    assert!(no_temporary_files(&env));
+
+    let task = v["task_id"].as_str().expect("id");
+    let u = env.cmd(&["undo", task]);
+    assert_eq!(u.code, 0, "{u:?}");
+    assert_eq!(read(work.join("new file.txt")), "new\n");
+    assert_eq!(git_status(&env), before);
+}
+
+#[test]
+fn a_second_task_changes_the_file_the_first_one_made() {
+    let env = edit_env();
+    let made = env.work.path().join("src/new.rs");
+
+    let (first, _) = edit_in(&env, "", serde_json::json!({ "src/new.rs": "one\n" }));
+    assert_eq!(first["write"]["state"], "applied", "{first}");
+    assert_eq!(read(made.clone()), "one\n");
+
+    let (second, copy) = edit_in(&env, "", serde_json::json!({ "src/new.rs": "two\n" }));
+    assert_eq!(copy, ["a.txt", "src/new.rs"]);
+    assert_eq!(second["write"]["state"], "applied", "{second}");
+    assert_eq!(read(made), "two\n");
+    assert!(left_out_warnings(&second).is_empty(), "{second}");
+}
+
+#[test]
+fn a_task_below_the_repository_root_gets_the_new_files_of_all_of_it() {
+    let env = edit_env();
+    put(&env, "sub/in.txt", "in\n");
+    put(&env, "top.txt", "top\n");
+    put(&env, "sub/.env", "KEY=secret\n");
+    let before = git_status(&env);
+
+    let (v, copy) = edit_in(&env, "sub", serde_json::json!({ "in.txt": "changed\n" }));
+    assert_eq!(copy, ["a.txt", "sub/in.txt", "top.txt"]);
+    assert_eq!(v["write"]["state"], "applied", "{v}");
+    assert_eq!(read(env.work.path().join("sub/in.txt")), "changed\n");
+    assert!(left_out_warnings(&v)[0].contains(": sub/.env ("), "{v}");
+    assert_eq!(git_status(&env), before);
+    assert!(no_temporary_files(&env));
+}
+
+#[test]
+fn the_left_out_warning_appears_once_in_a_task_with_two_runs() {
+    let env = ladder_env(LADDER);
+    put(&env, ".env", "KEY=secret\n");
+    put(&env, "new.txt", "new\n");
+    install_runs(
+        &env,
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        serde_json::json!([claude_writes("cheap 1\n"), claude_writes("cheap 2\n")]),
+    );
+    install_runs(
+        &env,
+        "mcheck",
+        None,
+        serde_json::json!([{ "exit_code": 1 }, { "exit_code": 0 }]),
+    );
+    let r = edit_with_check(&env, "mcheck");
+    assert_eq!(r.code, 0, "{r:?}");
+    let v = r.json();
+    assert_eq!(starts(&env, "claude"), 2);
+    let left = left_out_warnings(&v);
+    assert_eq!(left.len(), 1, "{v}");
+    assert!(left[0].starts_with("left out"), "{left:?}");
+    assert_eq!(warnings(&v)[0], left[0]);
+    assert!(no_temporary_files(&env));
+    assert!(no_worktree_left(&env));
+}
+
+#[test]
+fn the_left_out_warning_stays_when_the_setup_command_fails() {
+    let env = edit_env();
+    put(&env, ".env", "KEY=secret\n");
+    let r = env.run(
+        &[
+            "--cli", "claude", "--kind", "edit", "--setup", "exit 3", "--json", "Change",
+        ],
+        "",
+    );
+    let v = r.json();
+    assert_eq!(v["error"]["kind"], "setup_failed", "{r:?}");
+    assert_eq!(left_out_warnings(&v).len(), 1, "{v}");
+}

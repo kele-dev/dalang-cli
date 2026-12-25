@@ -24,8 +24,9 @@ pub const SCHEMA_VERSION: i32 = 1;
 pub const GOAL_PREVIEW_CHARS: usize = 200;
 
 /// A running task whose owner is alive but which has passed its own time limit by this
-/// much is treated as orphaned (the owner's pid may have been reused).
-pub const ORPHAN_GRACE_SECS: i64 = 3600;
+/// much is treated as orphaned (the owner's pid may have been reused). It is long because
+/// the limit counts from the creation of a task, and an hour behind one other task is ordinary.
+pub const ORPHAN_GRACE_SECS: i64 = 12 * 3600;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

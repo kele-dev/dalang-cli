@@ -2,7 +2,8 @@
 //!
 //! A task that writes never touches the user's folder directly. Mandor makes a detached
 //! git worktree under `<data>/wt/<id>` from a snapshot of the user's work (`HEAD`, or
-//! `git stash create` when tracked files have uncommitted changes), the worker runs
+//! `git stash create` when tracked files have uncommitted changes, plus the new files
+//! that git neither tracks nor ignores, added through a temporary index), the worker runs
 //! there, and Mandor collects the changes as a binary patch. The worktree is removed as
 //! soon as the patch is saved; applying and undoing work from the patch.
 //!
@@ -11,6 +12,7 @@
 //! and with `core.longpaths` on for deep paths on Windows. No branch is created, so the
 //! user's repository keeps no trace of the task once the worktree is gone.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -26,6 +28,24 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Folder under the data directory that holds the worktrees.
 pub const WORKTREES_DIR: &str = "wt";
 
+/// How much of the files git does not track goes into a worker's copy.
+struct Limits {
+    file_bytes: u64,
+    files: usize,
+    total_bytes: u64,
+}
+
+/// Every blob stays in the repository's object store, and adding thousands of small
+/// files takes tens of seconds.
+const NEW_FILE_LIMITS: Limits = Limits {
+    file_bytes: 10 * 1024 * 1024,
+    files: 2_000,
+    total_bytes: 200 * 1024 * 1024,
+};
+
+/// Most names the warning about left-out files spells out.
+const NAMES_IN_WARNING: usize = 5;
+
 /// A git binary and the safe settings Mandor uses with it.
 #[derive(Debug, Clone)]
 pub(crate) struct Git {
@@ -36,6 +56,8 @@ pub(crate) struct Git {
 /// The output of one git command.
 pub(crate) struct GitOut {
     pub ok: bool,
+    /// The exit code, `None` when a signal ended git.
+    pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: String,
 }
@@ -65,6 +87,16 @@ impl Git {
         cwd: &Path,
         args: Vec<OsString>,
     ) -> Result<GitOut, MandorError> {
+        self.run_env(cwd, args, &[]).await
+    }
+
+    /// Like [`Git::run_os`], with extra environment variables.
+    async fn run_env(
+        &self,
+        cwd: &Path,
+        args: Vec<OsString>,
+        env: &[(&str, OsString)],
+    ) -> Result<GitOut, MandorError> {
         let mut hooks = OsString::from("core.hooksPath=");
         hooks.push(self.no_hooks.as_os_str());
         let mut cmd = tokio::process::Command::new(&self.program);
@@ -81,6 +113,7 @@ impl Git {
             .args(args)
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -91,6 +124,7 @@ impl Git {
             .map_err(|e| MandorError::new(ErrorKind::Io, format!("cannot run git: {e}")))?;
         Ok(GitOut {
             ok: out.status.success(),
+            code: out.status.code(),
             stdout: out.stdout,
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
         })
@@ -130,6 +164,8 @@ pub(crate) struct Worktree {
     pub diff_base: String,
     /// The worktree folder.
     pub path: PathBuf,
+    /// The warning for the task when some new files are not in the copy.
+    pub left_out: Option<String>,
 }
 
 impl Worktree {
@@ -255,6 +291,7 @@ pub(crate) async fn create(
             format!("worktree folder {} already exists", path.display()),
         ));
     }
+    let (base, left_out) = add_new_files(&git, &repo_root, &prefix, &dir, task_id, base).await;
     let mut args: Vec<OsString> = ["worktree", "add", "--detach", "--quiet"]
         .iter()
         .map(OsString::from)
@@ -275,7 +312,278 @@ pub(crate) async fn create(
         diff_base: base.clone(),
         base,
         path,
+        left_out,
     })
+}
+
+/// The temporary files of [`snapshot_with_new_files`]. Dropping removes them, so they go
+/// on every way out, also when the task is cancelled halfway.
+struct TempFiles {
+    paths: PathBuf,
+    index: PathBuf,
+    lock: PathBuf,
+}
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for file in [&self.paths, &self.index, &self.lock] {
+            // Best effort: most of the time some of them were never made.
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+struct Snapshot {
+    base: String,
+    left_out: Vec<String>,
+}
+
+struct CopyError {
+    reason: String,
+    /// `git add` gave up, as it does when a file disappears after it was listed.
+    again: bool,
+}
+
+impl From<String> for CopyError {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            again: false,
+        }
+    }
+}
+
+/// The base with the new files added, and the warning for the task. It never fails: a
+/// task is better off with the old base than not running.
+async fn add_new_files(
+    git: &Git,
+    repo_root: &Path,
+    prefix: &str,
+    dir: &Path,
+    task_id: &str,
+    base: String,
+) -> (String, Option<String>) {
+    let mut second = false;
+    loop {
+        match snapshot_with_new_files(git, repo_root, prefix, dir, task_id, &base).await {
+            Ok(s) => return (s.base, left_out_warning(&s.left_out)),
+            Err(e) if e.again && !second => second = true,
+            Err(e) => {
+                let warning = format!("new files could not be copied: {}", e.reason);
+                return (base, Some(warning));
+            }
+        }
+    }
+}
+
+/// Commits `base` plus the new files through an index of its own, so the user's folder,
+/// index and stash list stay as they are.
+async fn snapshot_with_new_files(
+    git: &Git,
+    repo_root: &Path,
+    prefix: &str,
+    dir: &Path,
+    task_id: &str,
+    base: &str,
+) -> Result<Snapshot, CopyError> {
+    let listed = git_step(
+        git,
+        repo_root,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        &[],
+    )
+    .await?;
+    let (chosen, mut left_out) = choose_new_files(repo_root, prefix, &listed, &NEW_FILE_LIMITS);
+    if chosen.is_empty() {
+        return Ok(Snapshot {
+            base: base.to_string(),
+            left_out,
+        });
+    }
+
+    // Absolute, because git runs in the repository and would resolve them from there.
+    let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+    let id = short_id(task_id);
+    let temp = TempFiles {
+        paths: dir.join(format!("{id}.paths")),
+        index: dir.join(format!("{id}.index")),
+        lock: dir.join(format!("{id}.index.lock")),
+    };
+    std::fs::write(&temp.paths, chosen.join("\0"))
+        .map_err(|e| format!("cannot write {}: {e}", temp.paths.display()))?;
+    let index = [("GIT_INDEX_FILE", temp.index.clone().into_os_string())];
+
+    git_step(git, repo_root, &["read-tree", base], &index).await?;
+    let mut from_file = OsString::from("--pathspec-from-file=");
+    from_file.push(&temp.paths);
+    let mut add: Vec<OsString> = [
+        "-c",
+        "core.safecrlf=false",
+        "--literal-pathspecs",
+        "add",
+        "--sparse",
+        "--ignore-errors",
+        "--pathspec-file-nul",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    add.push(from_file);
+    let out = git
+        .run_env(repo_root, add, &index)
+        .await
+        .map_err(|e| e.message)?;
+    // 1 means some files could not be read; the others are in the index.
+    if !out.ok && out.code != Some(1) {
+        return Err(CopyError {
+            reason: reason_line(&out.stderr).to_string(),
+            again: true,
+        });
+    }
+    if !out.ok {
+        let staged = git_step(git, repo_root, &["ls-files", "-z"], &index).await?;
+        let staged: HashSet<&[u8]> = staged.split(|b| *b == 0).collect();
+        left_out.extend(
+            chosen
+                .iter()
+                .filter(|p| !staged.contains(p.as_bytes()))
+                .cloned(),
+        );
+    }
+    let tree = git_step(git, repo_root, &["write-tree"], &index).await?;
+    let tree = text(&tree).trim().to_string();
+
+    // Set here, so the commit needs no git identity of the user.
+    let identity = [
+        ("GIT_AUTHOR_NAME", OsString::from("Mandor")),
+        ("GIT_AUTHOR_EMAIL", OsString::from("mandor@localhost")),
+        ("GIT_COMMITTER_NAME", OsString::from("Mandor")),
+        ("GIT_COMMITTER_EMAIL", OsString::from("mandor@localhost")),
+    ];
+    let commit = git_step(
+        git,
+        repo_root,
+        &["commit-tree", &tree, "-p", base, "-m", "mandor snapshot"],
+        &identity,
+    )
+    .await?;
+    Ok(Snapshot {
+        base: text(&commit).trim().to_string(),
+        left_out,
+    })
+}
+
+/// One git command of the snapshot; a failure is the reason for the warning.
+async fn git_step(
+    git: &Git,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, OsString)],
+) -> Result<Vec<u8>, String> {
+    let out = git
+        .run_env(cwd, args.iter().map(OsString::from).collect(), env)
+        .await
+        .map_err(|e| e.message)?;
+    if out.ok {
+        Ok(out.stdout)
+    } else {
+        Err(reason_line(&out.stderr).to_string())
+    }
+}
+
+/// The line that says what went wrong. The first line is often only a remark on line
+/// endings.
+fn reason_line(stderr: &str) -> &str {
+    stderr
+        .lines()
+        .find(|l| l.starts_with("error:") || l.starts_with("fatal:"))
+        .unwrap_or_else(|| first_line(stderr))
+}
+
+/// Splits what `ls-files --others -z` listed into the files to copy and the names that
+/// are left out. Files under the task's folder come first, so the limits cut elsewhere.
+fn choose_new_files(
+    repo_root: &Path,
+    prefix: &str,
+    listed: &[u8],
+    limits: &Limits,
+) -> (Vec<String>, Vec<String>) {
+    let mut entries: Vec<&[u8]> = listed
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .collect();
+    // Stable, so each half keeps git's order.
+    entries.sort_by_key(|e| !e.starts_with(prefix.as_bytes()));
+    let mut chosen = Vec::new();
+    let mut left_out = Vec::new();
+    let mut total = 0;
+    for entry in entries {
+        let Ok(path) = std::str::from_utf8(entry) else {
+            left_out.push(text(entry));
+            continue;
+        };
+        // A folder that is a repository itself is listed with a trailing `/`.
+        if path.ends_with('/') || looks_secret(path) || goes_through_link(repo_root, path) {
+            left_out.push(path.to_string());
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(repo_root.join(path)) {
+            Ok(meta) => meta,
+            // Gone since git listed it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                left_out.push(path.to_string());
+                continue;
+            }
+        };
+        let size = meta.len();
+        if !meta.is_file()
+            || size > limits.file_bytes
+            || chosen.len() >= limits.files
+            || size > limits.total_bytes - total
+        {
+            left_out.push(path.to_string());
+            continue;
+        }
+        total += size;
+        chosen.push(path.to_string());
+    }
+    (chosen, left_out)
+}
+
+/// Whether a folder on the way to `path` is a link. Git on Windows lists the files behind
+/// a junction as if they were inside the repository.
+fn goes_through_link(repo_root: &Path, path: &str) -> bool {
+    Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter(|p| !p.as_os_str().is_empty())
+        .any(|p| std::fs::symlink_metadata(repo_root.join(p)).is_ok_and(|m| m.is_symlink()))
+}
+
+/// Whether the file name says it may hold a secret. The worker sends what it reads to its
+/// provider.
+fn looks_secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let ends = |suffixes: &[&str]| suffixes.iter().any(|s| name.ends_with(s));
+    let env = name == ".env"
+        || (name.starts_with(".env.") && !ends(&[".example", ".sample", ".template", ".dist"]));
+    env || ends(&[".pem", ".key", ".pfx", ".p12"])
+        || name.starts_with("id_rsa")
+        || name.starts_with("id_ed25519")
+}
+
+fn left_out_warning(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let mut list = names[..names.len().min(NAMES_IN_WARNING)].join(", ");
+    if names.len() > NAMES_IN_WARNING {
+        list.push_str(&format!(", and {} more", names.len() - NAMES_IN_WARNING));
+    }
+    Some(format!(
+        "left out of the worker's copy: {list} (files git does not track that look like secrets, are links, are too large or could not be read)"
+    ))
 }
 
 /// Takes the worktree as the setup command left it (installed packages, a changed
@@ -528,6 +836,135 @@ mod tests {
     fn short_ids_are_the_random_tail() {
         assert_eq!(short_id("01JG7Q2M8Z3V5W9K4T6R1B0CDE"), "6r1b0cde");
         assert_eq!(short_id("AB"), "ab");
+    }
+
+    #[test]
+    fn secret_names_are_known_in_any_case_by_the_last_part() {
+        for path in [
+            ".env",
+            "a/.ENV",
+            ".env.local",
+            ".Env.Production",
+            "certs/server.PEM",
+            "a.key",
+            "a.pfx",
+            "a.p12",
+            "id_rsa",
+            "x/ID_RSA.pub",
+            "id_ed25519_work",
+        ] {
+            assert!(looks_secret(path), "{path}");
+        }
+        for path in [
+            ".env.example",
+            ".env.SAMPLE",
+            ".env.template",
+            ".env.local.dist",
+            ".environment",
+            "env",
+            "keys.txt",
+            ".env/readme.md",
+            "id_rsa/notes.txt",
+        ] {
+            assert!(!looks_secret(path), "{path}");
+        }
+    }
+
+    fn files_in(dir: &Path, files: &[(&str, usize)]) -> Vec<u8> {
+        let mut listed = Vec::new();
+        for (name, size) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, vec![b'x'; *size]).unwrap();
+            listed.extend_from_slice(name.as_bytes());
+            listed.push(0);
+        }
+        listed
+    }
+
+    const SMALL: Limits = Limits {
+        file_bytes: 10,
+        files: 3,
+        total_bytes: 15,
+    };
+
+    #[test]
+    fn a_file_too_large_or_past_the_total_is_left_out_and_smaller_ones_still_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = files_in(
+            dir.path(),
+            &[("big", 11), ("a", 10), ("b", 6), ("c", 5), ("d", 1)],
+        );
+        let (chosen, left_out) = choose_new_files(dir.path(), "", &listed, &SMALL);
+        assert_eq!(chosen, ["a", "c"]);
+        assert_eq!(left_out, ["big", "b", "d"]);
+    }
+
+    #[test]
+    fn the_count_limit_keeps_the_task_folder_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = files_in(
+            dir.path(),
+            &[("a", 1), ("b", 1), ("sub/c", 1), ("sub/d", 1), ("z", 1)],
+        );
+        let (chosen, left_out) = choose_new_files(dir.path(), "sub/", &listed, &SMALL);
+        assert_eq!(chosen, ["sub/c", "sub/d", "a"]);
+        assert_eq!(left_out, ["b", "z"]);
+    }
+
+    #[test]
+    fn nested_repositories_and_odd_names_are_named_and_gone_files_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut listed = files_in(dir.path(), &[("ok", 1)]);
+        listed.extend_from_slice(b"nested/\0gone\0bad\xff\0");
+        let (chosen, left_out) = choose_new_files(dir.path(), "", &listed, &SMALL);
+        assert_eq!(chosen, ["ok"]);
+        assert_eq!(left_out, ["nested/", "bad\u{fffd}"]);
+    }
+
+    #[test]
+    fn files_behind_a_link_are_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("o.txt"), "o").unwrap();
+        let link = repo.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // A junction needs no special rights, unlike a symlink.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (chosen, left_out) = choose_new_files(&repo, "", b"link/o.txt\0", &SMALL);
+        assert!(chosen.is_empty());
+        assert_eq!(left_out, ["link/o.txt"]);
+    }
+
+    #[test]
+    fn the_warning_names_at_most_five() {
+        let names: Vec<String> = (1..=7).map(|n| format!("f{n}")).collect();
+        let warning = left_out_warning(&names).unwrap();
+        assert!(
+            warning.contains("f1, f2, f3, f4, f5, and 2 more ("),
+            "{warning}"
+        );
+        assert!(left_out_warning(&[]).is_none());
+    }
+
+    #[test]
+    fn the_reason_is_the_error_line_not_a_remark() {
+        let stderr = "warning: LF will be replaced by CRLF\nfatal: pathspec did not match";
+        assert_eq!(reason_line(stderr), "fatal: pathspec did not match");
+        assert_eq!(reason_line("something else"), "something else");
     }
 
     /// Runs a real git command in `dir` and panics when it fails.
