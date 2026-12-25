@@ -52,6 +52,17 @@ jobs:
       - name: Test
         run: cargo test --workspace --exclude mandor-dev --locked
 
+  audit:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
   msrv:
     name: MSRV (Rust 1.89)
     runs-on: ubuntu-latest
@@ -83,6 +94,8 @@ jobs:
         with:
           key: app
       - run: npm ci
+      - name: Audit the window's packages
+        run: npm audit --audit-level=high
       - name: Check the window code
         run: npm run check
       - name: Test the window code
