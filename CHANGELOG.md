@@ -42,6 +42,13 @@
 - `price` per worker in `config.toml`. It turns the tokens of a run without a reported cost
   (Codex) into USD.
 - `route` in `result.json`: which worker `auto` chose, and why.
+- Earlier tasks of the conversation go along with a task from the window, `/baru` starts a new
+  topic.
+- A message without `@` goes to the agent picked with `/pakai`, or to the one the
+  conversation is with; the line under the box names the receiver. `@` completes paths of the
+  folder.
+- Markdown answers with **Salin** for each code block and the whole answer.
+- `/batas` and `/anggaran` set the time and USD limits per folder.
 
 ### Changed
 
@@ -51,6 +58,13 @@
   (`core.worktree`), from the app, the CLI or MCP.
 - "Today" is the computer's own day, not UTC, in `mandor workers`, `mandor_workers` and the
   status line.
+- Time limits follow the kind of task: reading 15 minutes in all and 5 without output, writing
+  60 and 10. Before, 15 minutes and 120 seconds for every kind.
+- A task that writes now gets the new files git does not track, except ignored files, likely
+  secrets, links and files over the limits, which a warning names (ignored files are not
+  named).
+- A task counts as orphaned 12 hours past its limit instead of 1 when its owner still seems to
+  run.
 
 ### Fixed
 
@@ -59,6 +73,8 @@
 - A worker's change could be written through a junction or symlink in your folder into
   another folder. Such changes are now held and never applied.
 - An update no longer closes the app while a task that started during the download runs.
+- A second task could not see a file that an earlier task made and Mandor applied.
+- A worker that printed nothing for 120 seconds, for example during a build, was stopped.
 
 ## 0.4.0 - 2026-12-24
 

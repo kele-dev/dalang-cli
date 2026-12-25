@@ -194,8 +194,8 @@ mandor undo <task_id>      # take it back out
 | `-C, --cwd` | current folder | Working directory of the worker |
 | `--json` | off | Print `result.json` instead of the summary |
 | `--experimental` | off | Allow an experimental adapter for this run |
-| `--timeout` | `900` | Total limit in seconds |
-| `--idle-timeout` | `120` | Seconds without output before the worker is stopped |
+| `--timeout` | `900`, or `3600` for `edit` and `test` | Total limit in seconds |
+| `--idle-timeout` | `300`, or `600` for `edit` and `test` | Seconds without output before the worker is stopped |
 | `--grace` | `10` | Seconds between the soft stop and the hard kill |
 | `--budget` | none | USD this task may cost, for `auto` and named workers (see [Budget](#budget)) |
 
@@ -387,7 +387,7 @@ never sent through MCP and never shown by `mandor_workers`. A task forwarded to 
 | Tool | Input | Notes |
 | --- | --- | --- |
 | `mandor_workers` | none | Call once per session |
-| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, `budget_usd`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs` (default 900, or 3600 for `edit` and `test`), `idle_timeout_secs` (default 300, or 600 for `edit` and `test`), `budget_usd`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
 | `mandor_fanout` | `tasks` (2 to 4 `mandor_delegate` inputs), optional `wait_secs` | Starts them together; tasks that write in one folder must have scopes that do not overlap |
 | `mandor_apply` | `task_id`, optional `force` | Applies changes that wait |
 | `mandor_discard` | `task_id` | Throws away changes that wait |
@@ -447,9 +447,14 @@ A task that writes (`edit` for the Penulis kode role, `test` for the Penguji rol
 touches your folder while it runs:
 
 1. Mandor makes a git worktree in its data folder (`wt/<id>`) from your current work:
-   `HEAD`, or a snapshot of your uncommitted changes to tracked files (`git stash create`,
-   which leaves your folder, index and stash list alone). Files git does not track are
-   not in it. Your folder must be in a git repository with at least one commit.
+   `HEAD`, or a snapshot of your uncommitted changes, with the new files git does not track
+   yet. The snapshot leaves your folder, index and stash list alone. Not in the copy: ignored
+   files, names that look like secrets (`.env`, `.env.*` except `.example`, `.sample`,
+   `.template` and `.dist`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `id_rsa*`, `id_ed25519*`),
+   links, repositories inside the repository, files over 10 MB, and whatever passes 2,000 new
+   files or 200 MB in all (files in the task's folder go first). Apart from the ignored files,
+   a warning on the task names what was left out. Your folder must be in a git repository
+   with at least one commit.
    The repository's root must be the folder or one of its parents: a repository that keeps its
    files elsewhere (`core.worktree`) is refused, for every task that writes, from the app, the
    CLI or MCP.
@@ -481,7 +486,9 @@ so it starts from the first one's changes. This holds within one Mandor process 
 or one MCP server).
 
 Git runs with hooks and fsmonitor turned off, so a repository's settings cannot make
-Mandor run a program. Line endings follow your git settings, as with any `git apply`.
+Mandor run a program. Line endings follow your git settings, as with any `git apply`. With
+`core.autocrlf` set to `true`, a new file with LF endings has CRLF endings after an apply
+and an undo, as tracked files do.
 
 For read-only tasks in a git repository, Mandor compares `git status` before and after the
 run and adds a warning to the result when files changed. It only detects; it never undoes.
@@ -601,13 +608,29 @@ Windows setup program on every pull request (see Testing). The design in short:
   "token hari ini". USD is the CLI's estimate, or the price in `config.toml` (see
   [Worker catalog](#worker-catalog)), not a bill. The Terminal tab is not counted.
 - **The conversation.** One conversation per folder, in the style of a terminal coding
-  agent: write `@reviewer review the auth changes` and the task goes to that helper. Enter
-  sends, Shift+Enter adds a line, `@` and `/` complete, Up and Ctrl+R search the history,
+  agent: write `@reviewer review the auth changes` and the task goes to that helper. A
+  message without `@` goes to the agent picked with `/pakai`, else to the agent of the newest
+  task sent from the window since `/baru`, else to the only helper of the Tim; the line under
+  the box always names the receiver and says when it writes files. `@` anywhere in the text
+  completes agents (at the start) and paths of the folder. Answers are drawn from Markdown
+  (headings, lists, tables, code) with a **Salin** button for each code block and for the
+  whole answer; HTML in an answer is shown as text and links are not opened. Enter sends,
+  Shift+Enter adds a line, `/` completes, Up and Ctrl+R search the history,
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
   step. A message for a busy agent waits in its queue.
   Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/usage`, `/tim`,
-  `/config`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`, `/izin`. The main agent joins the
-  conversation in v0.4.
+  `/config`, `/baru`, `/batas`, `/anggaran`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`,
+  `/izin`. The main agent is in the **Terminal** tab.
+- **Earlier tasks go along (unreleased).** A task from the window tells its worker about the
+  last tasks of the conversation (at most 5): the goal, how each ended, the answer, the
+  changed files and whether they are in your folder, about 12,000 characters of answers in
+  all. The worker gets it as data, not as instructions. The line under the box says how many
+  go along; `/baru` starts a new topic and keeps the conversation on the screen, `/clear`
+  empties both. Tasks from `mandor run` and MCP carry no context.
+- **Limits per folder (unreleased).** `/batas 90` sets the most minutes a task from the
+  window may take in this folder (1 to 600), `/anggaran 2` the most USD per task (see
+  [Budget](#budget)); without a value they show what is set, `hapus` clears it. Without
+  `/batas`, the limits per kind of task hold (see the option table above).
 - **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
   edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
   The task's changes show under its answer as a card ("3 file berubah +71 −2") with a
