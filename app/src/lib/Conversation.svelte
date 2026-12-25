@@ -728,6 +728,11 @@
     void text;
     suggestIndex = 0;
   });
+
+  // Returning from the Terminal tab puts the caret back in the composer.
+  $effect(() => {
+    if (store.centerTab === "chat") void tick().then(() => box?.focus());
+  });
 </script>
 
 <svelte:window onkeydown={onGlobalKey} />
