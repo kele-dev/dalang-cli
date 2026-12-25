@@ -1,0 +1,156 @@
+//! Keeps resolved API keys out of worker output before it is stored or decoded.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::Path;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use mandor_adapters::HostEnv;
+use tokio::io::AsyncWrite;
+
+/// Short values would replace ordinary text, so they are left alone.
+const MIN_SECRET: usize = 8;
+
+/// The values that must not appear in a run folder: the worker's key variables from the
+/// host and the environment it was given.
+pub(crate) fn secrets(host: &HostEnv, env: &[(String, String)], vars: &[&str]) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut push = |value: &str| {
+        let bytes = value.as_bytes();
+        if bytes.len() >= MIN_SECRET && !out.iter().any(|s| s.as_slice() == bytes) {
+            out.push(bytes.to_vec());
+        }
+    };
+    for name in vars {
+        if let Some(v) = host.get(name) {
+            push(v);
+        }
+    }
+    for (k, v) in env {
+        let up = k.to_ascii_uppercase();
+        let looks = up.ends_with("_KEY")
+            || up.ends_with("_KEYS")
+            || up.contains("ACCESS_KEY")
+            || up.contains("TOKEN")
+            || up.contains("SECRET")
+            || up.contains("PASSWORD")
+            || up.contains("PASSWD")
+            || up.contains("CREDENTIAL")
+            || up.ends_with("_AUTH")
+            || up.ends_with("_DSN")
+            || up.ends_with("_PAT")
+            || matches!(
+                up.as_str(),
+                "KUBECONFIG" | "SSH_AUTH_SOCK" | "DOCKER_AUTH_CONFIG"
+            );
+        if looks {
+            push(v);
+        }
+    }
+    // Longest first, so a short key cannot split a longer one.
+    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    out
+}
+
+pub(crate) fn redact(text: &[u8], secrets: &[Vec<u8>]) -> Vec<u8> {
+    if secrets.is_empty() {
+        return text.to_vec();
+    }
+    let mut out = Vec::with_capacity(text.len());
+    let mut i = 0;
+    'outer: while i < text.len() {
+        for secret in secrets {
+            if text[i..].starts_with(secret) {
+                out.extend_from_slice(b"[key]");
+                i += secret.len();
+                continue 'outer;
+            }
+        }
+        out.push(text[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Writes worker stderr with keys replaced, holding back a partial line so a key split
+/// across two reads is still caught.
+pub(crate) struct RedactingFile {
+    file: File,
+    secrets: Vec<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl RedactingFile {
+    pub(crate) fn create(path: &Path, secrets: Vec<Vec<u8>>) -> io::Result<Self> {
+        Ok(Self {
+            file: File::create(path)?,
+            secrets,
+            pending: Vec::new(),
+        })
+    }
+
+    fn drain(&mut self, all: bool) -> io::Result<()> {
+        let cut = if all {
+            self.pending.len()
+        } else {
+            self.pending
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1)
+        };
+        if cut == 0 {
+            return Ok(());
+        }
+        let chunk: Vec<u8> = self.pending.drain(..cut).collect();
+        let clean = redact(&chunk, &self.secrets);
+        self.file.write_all(&clean)
+    }
+}
+
+impl AsyncWrite for RedactingFile {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.pending.extend_from_slice(buf);
+        Poll::Ready(self.drain(false).map(|()| buf.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.drain(true).and_then(|()| self.file.flush()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.as_mut().poll_flush(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn redacts_keys_and_keeps_other_text() {
+        let secrets = vec![b"sk-secret-123456".to_vec()];
+        assert_eq!(redact(b"a sk-secret-123456 b", &secrets), b"a [key] b");
+        assert_eq!(redact(b"nothing here", &secrets), b"nothing here");
+    }
+
+    #[tokio::test]
+    async fn stderr_writer_redacts_a_key_split_across_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stderr.log");
+        let secrets = vec![b"sk-secret-123456".to_vec()];
+        let mut file = RedactingFile::create(&path, secrets).unwrap();
+        file.write_all(b"start sk-sec").await.unwrap();
+        file.write_all(b"ret-123456 end\nnext\n").await.unwrap();
+        file.flush().await.unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"start [key] end\nnext\n".to_vec()
+        );
+    }
+}

@@ -6,6 +6,7 @@ mod files;
 mod gate;
 mod git;
 mod ladder;
+mod redact;
 mod route;
 mod safe;
 mod usage;
@@ -709,6 +710,7 @@ impl Runner {
         let live_input = task.live_input.lock().ok().and_then(|mut slot| slot.take());
         let ctx = BuildCtx::new(host, &data_dir).interactive(live_input.is_some());
         let spawn = adapter.build(spec, &prompt, &ctx)?;
+        let secrets = redact::secrets(host, &spawn.env, adapter.api_key_vars());
         let decoder = Arc::new(Mutex::new(adapter.session_decoder(spec, &prompt, &ctx)?));
         for dir in &spawn.create_dirs {
             fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
@@ -752,8 +754,7 @@ impl Runner {
             fs::File::create(&events_path).map_err(|e| io_err("create", &events_path, &e))?,
         );
         let stderr_path = run_dir.join("stderr.log");
-        let stderr_log = tokio::fs::File::create(&stderr_path)
-            .await
+        let stderr_log = redact::RedactingFile::create(&stderr_path, secrets.clone())
             .map_err(|e| io_err("create", &stderr_path, &e))?;
 
         // Read-only tasks: note the working tree before and after (detection only).
@@ -795,8 +796,9 @@ impl Runner {
         let budget_stop = Arc::new(Notify::new());
         let fire_budget = budget_stop.clone();
         let on_line = |line: &[u8], _cut: bool| {
+            let line = redact::redact(line, &secrets);
             if events
-                .write_all(line)
+                .write_all(&line)
                 .and_then(|()| events.write_all(b"\n"))
                 .is_err()
             {
@@ -805,7 +807,7 @@ impl Runner {
             let Ok(mut d) = decoder.lock() else {
                 return true;
             };
-            for event in d.feed(line) {
+            for event in d.feed(&line) {
                 decoded.apply(&event);
                 on_event(&event);
             }

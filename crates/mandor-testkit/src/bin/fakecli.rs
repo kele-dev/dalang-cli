@@ -106,6 +106,17 @@ fn main() {
         let _ = out.write_all(&bytes);
         let _ = out.flush();
     }
+    if let Some(names) = config.get("echo_env").and_then(Value::as_array) {
+        let mut out = std::io::stdout().lock();
+        for name in names.iter().filter_map(Value::as_str) {
+            if let Ok(value) = std::env::var(name) {
+                let _ = writeln!(out, "env {name}={value}");
+                let _ = writeln!(std::io::stderr(), "env {name}={value}");
+            }
+        }
+        let _ = out.flush();
+        let _ = std::io::stderr().flush();
+    }
     if first_line_mode {
         let mut rest = String::new();
         let _ = std::io::stdin().read_to_string(&mut rest);
