@@ -308,6 +308,20 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 1")?;
             tx.commit()?;
         }
+        // Added after schema version 1 on purpose: an index does not change the columns, so
+        // older builds keep working on the file.
+        match self
+            .conn
+            .execute_batch("CREATE INDEX IF NOT EXISTS tasks_created_unix ON tasks(created_unix)")
+        {
+            Ok(()) => {}
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ReadOnly =>
+            {
+                self.read_only = true;
+            }
+            Err(e) => return Err(e.into()),
+        }
         self.add_missing_run_columns()
     }
 
@@ -584,41 +598,52 @@ impl Store {
     /// Usage rows of runs that ended on or after a local day (all of them when `None`),
     /// oldest first.
     pub fn usage_rows(&self, since_day: Option<&str>) -> Result<Vec<UsageRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT task_id, COALESCE(run_id, -id),
+        let base = "SELECT task_id, COALESCE(run_id, -id),
                 COALESCE(date(recorded_at, 'localtime'), day), cli, model, auth_mode, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                 reasoning_tokens, cost_usd, cost_source
-             FROM usage
-             WHERE ?1 IS NULL OR (day >= date(?1, '-1 day')
-                AND date(recorded_at, 'localtime') >= ?1)
-             ORDER BY id",
-        )?;
-        let rows = stmt
-            .query_map(params![since_day], |r| {
-                let cost_source = match r.get::<_, String>(12)?.as_str() {
-                    "reported" => CostSource::Reported,
-                    "catalog" => CostSource::Catalog,
-                    _ => CostSource::Unknown,
-                };
-                Ok(UsageRow {
-                    task_id: r.get(0)?,
-                    run_id: r.get(1)?,
-                    day: r.get(2)?,
-                    cli: r.get(3)?,
-                    model: r.get(4)?,
-                    auth_mode: r.get(5)?,
-                    usage: Usage {
-                        input_tokens: opt_u64(r.get(6)?),
-                        output_tokens: opt_u64(r.get(7)?),
-                        cache_read_tokens: opt_u64(r.get(8)?),
-                        cache_write_tokens: opt_u64(r.get(9)?),
-                        reasoning_tokens: opt_u64(r.get(10)?),
-                        cost_usd: r.get(11)?,
-                        cost_source,
-                    },
-                })
-            })?
-            .collect::<std::result::Result<_, _>>()?;
+             FROM usage";
+        let sql = match since_day {
+            // `day` is the UTC day, so a local day can start one UTC day earlier. The
+            // bound on `day` lets the usage_day_cli index do the first cut.
+            Some(_) => format!(
+                "{base} WHERE day >= date(?1, '-1 day')
+                    AND date(recorded_at, 'localtime') >= ?1 ORDER BY id"
+            ),
+            None => format!("{base} ORDER BY id"),
+        };
+        let mut stmt = self.conn.prepare(&sql)?;
+        let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<UsageRow> {
+            let cost_source = match r.get::<_, String>(12)?.as_str() {
+                "reported" => CostSource::Reported,
+                "catalog" => CostSource::Catalog,
+                _ => CostSource::Unknown,
+            };
+            Ok(UsageRow {
+                task_id: r.get(0)?,
+                run_id: r.get(1)?,
+                day: r.get(2)?,
+                cli: r.get(3)?,
+                model: r.get(4)?,
+                auth_mode: r.get(5)?,
+                usage: Usage {
+                    input_tokens: opt_u64(r.get(6)?),
+                    output_tokens: opt_u64(r.get(7)?),
+                    cache_read_tokens: opt_u64(r.get(8)?),
+                    cache_write_tokens: opt_u64(r.get(9)?),
+                    reasoning_tokens: opt_u64(r.get(10)?),
+                    cost_usd: r.get(11)?,
+                    cost_source,
+                },
+            })
+        };
+        let rows = match since_day {
+            Some(since) => stmt
+                .query_map(params![since], map)?
+                .collect::<std::result::Result<_, _>>()?,
+            None => stmt
+                .query_map([], map)?
+                .collect::<std::result::Result<_, _>>()?,
+        };
         Ok(rows)
     }
 
@@ -942,6 +967,20 @@ mod tests {
             attempts: vec![],
             total_cost_usd: None,
         }
+    }
+
+    #[test]
+    fn history_filter_uses_the_created_unix_index() {
+        let s = Store::open_in_memory().expect("open");
+        let plan: String = s
+            .conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT task_id FROM tasks WHERE created_unix >= 0",
+                [],
+                |r| r.get(3),
+            )
+            .expect("plan");
+        assert!(plan.contains("tasks_created_unix"), "{plan}");
     }
 
     #[test]
