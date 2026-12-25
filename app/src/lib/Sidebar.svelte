@@ -9,7 +9,7 @@
   import Badge from "./ui/Badge.svelte";
   import Icon, { type IconName } from "./ui/Icon.svelte";
 
-  let { onPickFolder }: { onPickFolder: () => void } = $props();
+  let { onPickFolder, inert = false }: { onPickFolder: () => void; inert?: boolean } = $props();
 
   /** Finished tasks shown per folder before the "Done" fold. */
   const DONE_VISIBLE = 3;
@@ -89,7 +89,7 @@
   </button>
 {/snippet}
 
-<aside class="sidebar">
+<aside class="sidebar" {inert}>
   <div class="top">
     <div class="brand">
       <img src="/logo.svg" alt="" width="20" height="20" />
