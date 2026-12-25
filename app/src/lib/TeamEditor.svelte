@@ -11,6 +11,7 @@
     type Team,
     type TeamIssue,
   } from "./api";
+  import { lang, t } from "./i18n";
   import { store } from "./store.svelte";
 
   let { initial, onDone }: { initial: Team; onDone: (saved: Team | null) => void } = $props();
@@ -26,6 +27,8 @@
 
   $effect(() => {
     const snapshot = JSON.parse(JSON.stringify(draft)) as Team;
+    // Checked again in a new language: the issue texts come from Rust.
+    void lang();
     const timer = setTimeout(async () => {
       try {
         issues = await api.checkTeam(snapshot);
@@ -69,49 +72,55 @@
   {#each issuesFor(slot) as i (i.message)}
     <div class={["issue", i.severity]}>
       <span>{i.severity === "error" ? "✕" : "ⓘ"} {i.message}</span>
-      {#if i.suggestion}<span class="muted"> Saran: {i.suggestion}</span>{/if}
+      {#if i.suggestion}<span class="muted">{" "}{t("Suggestion", "Saran")}: {i.suggestion}</span>{/if}
     </div>
   {/each}
 {/snippet}
 
 <div class="editor">
   <label class="field">
-    <span>Nama Tim</span>
-    <input bind:value={draft.name} placeholder="misalnya Proyek toko" />
+    <span>{t("Team name", "Nama Tim")}</span>
+    <input bind:value={draft.name} placeholder={t("for example Shop project", "misalnya Proyek toko")} />
   </label>
   {@render issueList({ kind: "team" })}
 
   <fieldset>
-    <legend>Agen utama</legend>
+    <legend>{t("Main agent", "Agen utama")}</legend>
     <div class="row">
       <select bind:value={draft.main.cli}>
         {#each MAIN_CLIS as c (c)}<option value={c}>{CLI_NAMES[c]}</option>{/each}
       </select>
       <select bind:value={draft.main.auth}>
-        <option value="subscription">Langganan</option>
+        <option value="subscription">{t("Subscription", "Langganan")}</option>
         <option value="api_key">API key</option>
       </select>
       <input
-        placeholder="model (kosong = bawaan CLI)"
+        placeholder={t("model (empty = CLI default)", "model (kosong = bawaan CLI)")}
         value={draft.main.model ?? ""}
         oninput={(e) => setModel(draft.main, e.currentTarget.value)}
       />
     </div>
     <p class="muted small">
-      Agen utama dipakai di layar kerja mulai v0.4. Di versi ini kamu memberi tugas langsung ke agen
-      pembantu lewat <code>@peran</code>.
+      {t(
+        "The main agent runs in the Terminal tab: you type there, and Mandor never types into it. The helpers get tasks from the conversation with",
+        "Agen utama berjalan di tab Terminal: kamu yang mengetik di sana, Mandor tidak pernah mengetik ke dalamnya. Agen pembantu menerima tugas dari percakapan lewat",
+      )} <code>@{t("role", "peran")}</code>{t(", or from the main agent.", ", atau dari agen utama.")}
     </p>
     {@render issueList({ kind: "main" })}
   </fieldset>
 
   {#each draft.helpers as h, i (i)}
     <fieldset>
-      <legend>Agen {i + 2}</legend>
+      <legend>{t("Agent", "Agen")} {i + 2}</legend>
       <div class="row">
         <select bind:value={h.role}>
           {#each ROLES as r (r.id)}
             <option value={r.id} disabled={!r.available}>
-              {r.label}{r.available ? (r.writes ? " (menulis, Claude Code atau Codex)" : "") : ` (mulai ${r.since})`}
+              {r.label}{r.available
+                ? r.writes
+                  ? t(" (writes, Claude Code or Codex)", " (menulis, Claude Code atau Codex)")
+                  : ""
+                : t(` (from ${r.since})`, ` (mulai ${r.since})`)}
             </option>
           {/each}
         </select>
@@ -120,28 +129,30 @@
         </select>
         <select bind:value={h.auth}>
           <option value="api_key">API key</option>
-          <option value="subscription">Langganan</option>
+          <option value="subscription">{t("Subscription", "Langganan")}</option>
         </select>
         <input
-          placeholder={h.cli === "opencode" || h.cli === "omp" ? "provider/model" : "model (kosong = bawaan CLI)"}
+          placeholder={h.cli === "opencode" || h.cli === "omp"
+            ? "provider/model"
+            : t("model (empty = CLI default)", "model (kosong = bawaan CLI)")}
           value={h.model ?? ""}
           oninput={(e) => setModel(h, e.currentTarget.value)}
         />
-        <button class="small danger" onclick={() => draft.helpers.splice(i, 1)}>Hapus</button>
+        <button class="small danger" onclick={() => draft.helpers.splice(i, 1)}>{t("Delete", "Hapus")}</button>
       </div>
       {@render issueList({ kind: "helper", index: i })}
     </fieldset>
   {/each}
 
   <button onclick={addHelper} disabled={draft.helpers.length >= MAX_HELPERS}>
-    + Tambah agen pembantu ({draft.helpers.length}/{MAX_HELPERS})
+    + {t("Add a helper", "Tambah agen pembantu")} ({draft.helpers.length}/{MAX_HELPERS})
   </button>
 
   {#if error}<p class="bad">{error}</p>{/if}
   <div class="actions">
-    <button onclick={() => onDone(null)}>Batal</button>
+    <button onclick={() => onDone(null)}>{t("Cancel", "Batalkan")}</button>
     <button class="primary" onclick={save} disabled={saving || hasErrors}>
-      {saving ? "Menyimpan…" : "Simpan Tim"}
+      {saving ? t("Saving…", "Menyimpan…") : t("Save team", "Simpan Tim")}
     </button>
   </div>
 </div>
@@ -152,7 +163,7 @@
   fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
   legend { color: var(--muted); padding: 0 4px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .row input { flex: 1; min-width: 180px; }
+  .row input { flex: 1; min-width: 240px; }
   .issue { margin-top: 6px; font-size: 13px; }
   .issue.error > span:first-child { color: var(--bad); }
   .issue.note > span:first-child { color: var(--muted); }

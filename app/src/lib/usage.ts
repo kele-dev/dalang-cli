@@ -1,36 +1,30 @@
-// The pure parts of the Pemakaian page: periods, day ranges, columns and number formats.
+// The pure parts of the Usage page: periods, day ranges, columns and number formats.
 import type { CliId, UsageReport } from "./api";
+import { date, number, t } from "./i18n.ts";
 
 export type Period = "today" | "7" | "30" | "all";
-export const PERIODS: { id: Period; label: string; days: number | null }[] = [
-  { id: "today", label: "Hari ini", days: 1 },
-  { id: "7", label: "7 hari", days: 7 },
-  { id: "30", label: "30 hari", days: 30 },
-  { id: "all", label: "Semua", days: null },
+/** The labels are getters: they follow the language. */
+export const PERIODS: { id: Period; readonly label: string; days: number | null }[] = [
+  { id: "today", get label() { return t("Today", "Hari ini"); }, days: 1 },
+  { id: "7", get label() { return t("7 days", "7 hari"); }, days: 7 },
+  { id: "30", get label() { return t("30 days", "30 hari"); }, days: 30 },
+  { id: "all", get label() { return t("All", "Semua"); }, days: null },
 ];
 
-const NUMBER = new Intl.NumberFormat("id-ID");
-const COMPACT = new Intl.NumberFormat("id-ID", { notation: "compact", maximumFractionDigits: 1 });
-const COST = new Intl.NumberFormat("id-ID", {
+const money = (digits: number): Intl.NumberFormatOptions => ({
   style: "currency",
   currency: "USD",
-  minimumFractionDigits: 4,
-  maximumFractionDigits: 4,
-});
-const COST_TOTAL = new Intl.NumberFormat("id-ID", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
+  minimumFractionDigits: digits,
+  maximumFractionDigits: digits,
 });
 
 /** Unknown is "-", never 0. */
-export const formatTokens = (n: number | null) => (n === null ? "-" : NUMBER.format(n));
-export const compactTokens = (n: number) => COMPACT.format(n);
-export const formatCost = (n: number | null) => (n === null ? "-" : COST.format(n));
+export const formatTokens = (n: number | null) => (n === null ? "-" : number(n));
+export const compactTokens = (n: number) => number(n, { notation: "compact", maximumFractionDigits: 1 });
+export const formatCost = (n: number | null) => (n === null ? "-" : number(n, money(4)));
 /** 2 decimals from US$1 up, 4 below. */
 export const formatCostTotal = (n: number | null) =>
-  n === null ? "-" : (Math.abs(n) >= 1 ? COST_TOTAL : COST).format(n);
+  n === null ? "-" : number(n, money(Math.abs(n) >= 1 ? 2 : 4));
 
 /** Unknown plus unknown stays unknown. */
 export function addTokens(a: number | null, b: number | null): number | null {
@@ -42,10 +36,13 @@ const DAY_MS = 86_400_000;
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 const dayText = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10);
 
-const SHORT = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", timeZone: "UTC" });
-const LONG = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 export const formatDay = (day: string, withYear = false) =>
-  (withYear ? LONG : SHORT).format(new Date(`${day}T00:00:00Z`));
+  date(new Date(`${day}T00:00:00Z`), {
+    day: "numeric",
+    month: "short",
+    ...(withYear ? { year: "numeric" as const } : {}),
+    timeZone: "UTC",
+  });
 
 /** One column of the chart: a day, or 7 or 28 days. */
 export interface Bucket {

@@ -1,4 +1,6 @@
 import { mount } from "svelte";
+// First: the texts read the language from here.
+import "./lib/i18n.svelte";
 import "./app.css";
 import App from "./App.svelte";
 

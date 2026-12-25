@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::tr;
+
 pub const WRITE_SCHEMA: &str = "mandor.write/v0";
 
 /// When the changes of an `edit` task reach the user's folder.
@@ -127,20 +129,29 @@ impl HoldReason {
         }
     }
 
-    /// A short Indonesian sentence for the window.
-    pub fn explain_id(self) -> &'static str {
+    /// A short sentence for the window, in the language of [`crate::lang`].
+    pub fn explain(self) -> &'static str {
         match self {
-            HoldReason::ManualMode => "Mode tulis dengan persetujuan: perubahan menunggu kamu",
-            HoldReason::TestTask => {
-                "Perubahan dari penguji tidak diterapkan otomatis; terapkan sendiri kalau perlu"
-            }
-            HoldReason::WorkerFailed => {
-                "Pekerja tidak selesai dengan baik, jadi perubahannya ditahan"
-            }
-            HoldReason::AcceptFailed => "Cek accept gagal, jadi perubahannya ditahan",
-            HoldReason::OutOfScope => {
-                "Ada file yang diubah di luar scope, jadi perubahannya ditahan"
-            }
+            HoldReason::ManualMode => tr(
+                "Write with approval: the changes wait for you",
+                "Mode tulis dengan persetujuan: perubahan menunggu kamu",
+            ),
+            HoldReason::TestTask => tr(
+                "Changes from the tester are not applied by themselves; apply them if you need them",
+                "Perubahan dari penguji tidak diterapkan otomatis; terapkan sendiri kalau perlu",
+            ),
+            HoldReason::WorkerFailed => tr(
+                "The worker did not finish well, so its changes are held",
+                "Pekerja tidak selesai dengan baik, jadi perubahannya ditahan",
+            ),
+            HoldReason::AcceptFailed => tr(
+                "The accept check failed, so the changes are held",
+                "Cek accept gagal, jadi perubahannya ditahan",
+            ),
+            HoldReason::OutOfScope => tr(
+                "Files outside the scope were changed, so the changes are held",
+                "Ada file yang diubah di luar scope, jadi perubahannya ditahan",
+            ),
         }
     }
 }

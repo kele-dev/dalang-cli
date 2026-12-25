@@ -1,5 +1,6 @@
 // Typed wrappers around the commands in app/src-tauri/src/commands.rs.
 import { invoke } from "@tauri-apps/api/core";
+import { mentionLabel, t, type Lang } from "./i18n";
 
 export type CliId = "claude" | "codex" | "agy" | "opencode" | "omp";
 export type AuthMode = "api_key" | "subscription";
@@ -14,18 +15,19 @@ export const CLI_NAMES: Record<CliId, string> = {
 };
 export const ALL_CLIS: CliId[] = ["claude", "codex", "agy", "opencode", "omp"];
 
+/** The labels are getters: they follow the language. `mention` is the stored name. */
 export const ROLES: {
   id: Role;
-  label: string;
+  readonly label: string;
   mention: string;
   available: boolean;
   since: string;
   writes: boolean;
 }[] = [
-  { id: "researcher", label: "Peneliti", mention: "peneliti", available: true, since: "v0.2", writes: false },
+  { id: "researcher", get label() { return t("Researcher", "Peneliti"); }, mention: "peneliti", available: true, since: "v0.2", writes: false },
   { id: "reviewer", label: "Reviewer", mention: "reviewer", available: true, since: "v0.2", writes: false },
-  { id: "tester", label: "Penguji", mention: "penguji", available: true, since: "v0.3", writes: true },
-  { id: "coder", label: "Penulis kode", mention: "penulis", available: true, since: "v0.3", writes: true },
+  { id: "tester", get label() { return t("Tester", "Penguji"); }, mention: "penguji", available: true, since: "v0.3", writes: true },
+  { id: "coder", get label() { return t("Coder", "Penulis kode"); }, mention: "penulis", available: true, since: "v0.3", writes: true },
 ];
 /** Roles that write run on Claude Code or Codex only. */
 export const WRITE_CLIS: CliId[] = ["claude", "codex"];
@@ -33,14 +35,31 @@ export const roleWrites = (r: Role) => ROLES.find((x) => x.id === r)?.writes ?? 
 
 /** What tasks that write may do in a folder (Shift+Tab). */
 export type WriteMode = "read_only" | "approve" | "auto";
-export const WRITE_MODES: { id: WriteMode; label: string; help: string }[] = [
-  { id: "auto", label: "tulis otomatis dengan undo", help: "Perubahan diterapkan kalau scope bersih dan cek lulus; bisa di-undo" },
-  { id: "approve", label: "tulis dengan persetujuan", help: "Perubahan menunggu kamu menekan Terapkan atau Buang" },
-  { id: "read_only", label: "baca saja", help: "Tugas untuk Penulis kode dan Penguji tidak dikirim" },
+export const WRITE_MODES: { id: WriteMode; readonly label: string; readonly help: string }[] = [
+  {
+    id: "auto",
+    get label() { return t("write automatically with undo", "tulis otomatis dengan undo"); },
+    get help() {
+      return t(
+        "Changes are applied when the scope is clean and the check passes; you can undo them",
+        "Perubahan diterapkan kalau scope bersih dan cek lulus; bisa di-undo",
+      );
+    },
+  },
+  {
+    id: "approve",
+    get label() { return t("write with approval", "tulis dengan persetujuan"); },
+    get help() { return t("Changes wait until you press Apply or Discard", "Perubahan menunggu kamu menekan Terapkan atau Buang"); },
+  },
+  {
+    id: "read_only",
+    get label() { return t("read only", "baca saja"); },
+    get help() { return t("Tasks for the Coder and the Tester are not sent", "Tugas untuk Penulis kode dan Penguji tidak dikirim"); },
+  },
 ];
 export const writeModeLabel = (m: WriteMode) => WRITE_MODES.find((x) => x.id === m)?.label ?? m;
 export const roleLabel = (r: Role) => ROLES.find((x) => x.id === r)?.label ?? r;
-export const authLabel = (m: AuthMode | string) => (m === "api_key" ? "API key" : "Langganan");
+export const authLabel = (m: AuthMode | string) => (m === "api_key" ? "API key" : t("Subscription", "Langganan"));
 
 export interface Settings {
   first_run_done: boolean;
@@ -48,6 +67,7 @@ export interface Settings {
   experimental: CliId[];
   codex_app_server: boolean;
   mute_notifications: boolean;
+  language: Lang;
 }
 
 export interface AppInfo {
@@ -430,9 +450,9 @@ export function folderName(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-/** The name of an agent in a task: `@<agent>`, or `<agent> lewat MCP` for a task a main CLI started. */
+/** The shown name of an agent in a task: `@<agent>`, or `<agent> via MCP` for a task a main CLI started. */
 export function taskAgentLabel(x: { agent: string; origin?: "app" | "mcp" }): string {
-  return x.origin === "mcp" ? `${x.agent} lewat MCP` : `@${x.agent}`;
+  return x.origin === "mcp" ? t(`${x.agent} via MCP`, `${x.agent} lewat MCP`) : `@${mentionLabel(x.agent)}`;
 }
 
 export function agentLabel(a: AgentSpec): string {

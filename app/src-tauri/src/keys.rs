@@ -10,7 +10,7 @@
 //! or stored by Mandor.
 
 use mandor_adapters::{HostEnv, adapter_for};
-use mandor_core::CliId;
+use mandor_core::{CliId, tr};
 use serde::Serialize;
 
 /// Every variable some adapter reads an API key from, in a stable order.
@@ -76,26 +76,33 @@ pub(crate) fn supported() -> bool {
 
 pub(crate) fn save(var: &str, key: &str) -> Result<(), String> {
     if !is_key_var(var) {
-        return Err(format!("{var} bukan variabel API key yang dikenal Mandor"));
+        return Err(unknown_var(var));
     }
     let key = key.trim();
     if key.is_empty() {
-        return Err("API key kosong".into());
+        return Err(tr!("The API key is empty", "API key kosong"));
     }
     if key.chars().any(char::is_control) || key.contains(' ') {
-        return Err(
+        return Err(tr!(
+            "The API key has a space or a control character; copy it again from the provider's console",
             "API key berisi spasi atau karakter kontrol; salin ulang dari konsol penyedianya"
-                .into(),
-        );
+        ));
     }
     store::set(var, key)
 }
 
 pub(crate) fn delete(var: &str) -> Result<(), String> {
     if !is_key_var(var) {
-        return Err(format!("{var} bukan variabel API key yang dikenal Mandor"));
+        return Err(unknown_var(var));
     }
     store::delete(var)
+}
+
+fn unknown_var(var: &str) -> String {
+    tr!(
+        "{var} is not an API key variable Mandor knows",
+        "{var} bukan variabel API key yang dikenal Mandor"
+    )
 }
 
 #[cfg(windows)]
@@ -140,7 +147,10 @@ mod store {
     }
 
     pub fn set(_var: &str, _key: &str) -> Result<(), String> {
-        Err("Penyimpanan API key ada di Windows; di sistem ini pakai variabel environment".into())
+        Err(mandor_core::tr!(
+            "API keys can only be stored on Windows; use an environment variable on this system",
+            "Penyimpanan API key ada di Windows; di sistem ini pakai variabel environment"
+        ))
     }
 
     pub fn delete(_var: &str) -> Result<(), String> {

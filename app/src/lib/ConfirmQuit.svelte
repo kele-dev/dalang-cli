@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "./api";
+  import { counted, t } from "./i18n";
   import { store } from "./store.svelte";
 
   let quitting = $state(false);
@@ -12,15 +13,17 @@
 
 <div class="modal-back">
   <div class="modal small">
-    <h2>Keluar dari Mandor?</h2>
+    <h2>{t("Quit Mandor?", "Keluar dari Mandor?")}</h2>
     <p>
-      {store.counts.running} tugas berjalan dan {store.counts.queued} antre. Kalau keluar, Mandor
-      membatalkan semuanya dan menghentikan pohon prosesnya. Keluaran sejauh ini tetap tersimpan.
+      {t(
+        `${counted(store.counts.running, "task is", "tasks are")} running and ${store.counts.queued} queued. If you quit, Mandor cancels all of them and stops their process trees. The output so far is kept.`,
+        `${store.counts.running} tugas berjalan dan ${store.counts.queued} antre. Kalau keluar, Mandor membatalkan semuanya dan menghentikan pohon prosesnya. Keluaran sejauh ini tetap tersimpan.`,
+      )}
     </p>
     <div class="actions">
-      <button onclick={() => (store.confirmQuit = false)} disabled={quitting}>Jangan keluar</button>
+      <button onclick={() => (store.confirmQuit = false)} disabled={quitting}>{t("Do not quit", "Jangan keluar")}</button>
       <button class="danger" onclick={quit} disabled={quitting}>
-        {quitting ? "Membatalkan…" : "Batalkan tugas dan keluar"}
+        {quitting ? t("Cancelling…", "Membatalkan…") : t("Cancel tasks and quit", "Batalkan tugas dan keluar")}
       </button>
     </div>
   </div>

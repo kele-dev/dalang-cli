@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { errorText, folderName } from "./lib/api";
+  import { t } from "./lib/i18n";
   import { store, type View } from "./lib/store.svelte";
   import Workers from "./lib/Workers.svelte";
   import Usage from "./lib/Usage.svelte";
@@ -28,14 +29,19 @@
 
   async function pickFolder() {
     try {
-      const path = await open({ directory: true, multiple: false, title: "Pilih folder proyek" });
+      const path = await open({ directory: true, multiple: false, title: t("Choose a project folder", "Pilih folder proyek") });
       if (typeof path === "string") await store.openFolder(path);
     } catch (e) {
       store.error = errorText(e);
     }
   }
 
-  const PAGES: Partial<Record<View, string>> = { teams: "Tim", workers: "Pekerja", usage: "Pemakaian", settings: "Pengaturan" };
+  const pages = $derived<Partial<Record<View, string>>>({
+    teams: t("Team", "Tim"),
+    workers: t("Workers", "Pekerja"),
+    usage: t("Usage", "Pemakaian"),
+    settings: t("Settings", "Pengaturan"),
+  });
 
   const inConversation = $derived(store.view === "conversation");
   const showPanel = $derived(inConversation && store.panelOpen && !!store.current);
@@ -94,24 +100,26 @@
   <main>
     <header>
       {#if !store.sidebarOpen}
-        <button class="icon-btn" title="Buka sidebar (Ctrl+B)" onclick={() => store.toggleSidebar()}>
+        <button class="icon-btn" title={t("Open the sidebar (Ctrl+B)", "Buka sidebar (Ctrl+B)")} onclick={() => store.toggleSidebar()}>
           <Icon name="sidebar" />
         </button>
       {/if}
       <h1 class="crumbs" title={inConversation ? (store.current ?? "") : ""}>
         {#if !inConversation}
-          {PAGES[store.view] ?? ""}
+          {pages[store.view] ?? ""}
         {:else if store.current}
           <span class={focusEntry ? "muted" : ""}>{folderName(store.current)}</span>
           {#if focusEntry}<span class="sep">/</span><span class="task">{focusEntry.goal}</span>{/if}
         {:else}
-          Percakapan
+          {t("Conversation", "Percakapan")}
         {/if}
       </h1>
       {#if inConversation && store.current}
         <button
           class={["icon-btn", { on: store.panelOpen }]}
-          title={store.panelOpen ? "Tutup panel (Ctrl+J)" : "Buka panel Diff dan Pekerja (Ctrl+J)"}
+          title={store.panelOpen
+            ? t("Close the panel (Ctrl+J)", "Tutup panel (Ctrl+J)")
+            : t("Open the Diff and Workers panel (Ctrl+J)", "Buka panel Diff dan Pekerja (Ctrl+J)")}
           onclick={() => store.setPanel(!store.panelOpen)}
         >
           <Icon name="panel" />
@@ -123,7 +131,7 @@
       {#if store.error}
         <div class="banner bad">
           <span>{store.error}</span>
-          <button class="small" onclick={() => (store.error = null)}>Tutup</button>
+          <button class="small" onclick={() => (store.error = null)}>{t("Close", "Tutup")}</button>
         </div>
       {/if}
       {#each store.info?.warnings ?? [] as w (w)}

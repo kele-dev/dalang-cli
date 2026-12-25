@@ -1,5 +1,6 @@
 <script lang="ts">
   import { authLabel, type Detection, type WorkersReport } from "./api";
+  import { t } from "./i18n";
 
   let { report, detection = null }: { report: WorkersReport; detection?: Detection | null } = $props();
 
@@ -7,11 +8,11 @@
 </script>
 
 {#if report.in_ci}
-  <p class="warn">Variabel CI menyala, jadi mode langganan dimatikan.</p>
+  <p class="warn">{t("The CI variable is set, so subscription modes are off.", "Variabel CI menyala, jadi mode langganan dimatikan.")}</p>
 {/if}
 <table class="grid">
   <thead>
-    <tr><th>CLI</th><th>Terpasang</th><th>Mode login menurut tabel ToS</th></tr>
+    <tr><th>CLI</th><th>{t("Installed", "Terpasang")}</th><th>{t("Login modes per the ToS table", "Mode login menurut tabel ToS")}</th></tr>
   </thead>
   <tbody>
     {#each report.workers as w (w.cli)}
@@ -19,19 +20,19 @@
         <td>
           <strong>{w.name}</strong>
           {#if w.experimental}
-            <span class={["tag", w.enabled ? "ok" : "warn"]}>{w.enabled ? "eksperimental, menyala" : "eksperimental"}</span>
+            <span class={["tag", w.enabled ? "ok" : "warn"]}>{w.enabled ? t("experimental, on", "eksperimental, menyala") : t("experimental", "eksperimental")}</span>
           {/if}
           <div class="muted mono">{w.program ?? "-"}</div>
         </td>
         <td>
           {#if w.installed}
-            <span class="ok">Ya</span>{#if extra(w.cli)?.version}<span class="muted mono"> {extra(w.cli)?.version}</span>{/if}
+            <span class="ok">{t("Yes", "Ya")}</span>{#if extra(w.cli)?.version}<span class="muted mono">{" "}{extra(w.cli)?.version}</span>{/if}
             <div class="muted mono path" title={w.path}>{w.path}</div>
             {#if extra(w.cli) && extra(w.cli)?.saved_login !== null}
-              <div class="muted">Login tersimpan CLI: {extra(w.cli)?.saved_login ? "ada" : "tidak ada"}</div>
+              <div class="muted">{t("Saved CLI login", "Login tersimpan CLI")}: {extra(w.cli)?.saved_login ? t("yes", "ada") : t("none", "tidak ada")}</div>
             {/if}
           {:else}
-            <span class="muted">Tidak ada di PATH</span>
+            <span class="muted">{t("Not on PATH", "Tidak ada di PATH")}</span>
           {/if}
         </td>
         <td>

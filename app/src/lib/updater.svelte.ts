@@ -1,8 +1,9 @@
 // Update notices: wrappers around the commands in app/src-tauri/src/updater.rs and the
-// state the update banner and the Pengaturan page share.
+// state the update banner and the Settings page share.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { errorText } from "./api";
+import { number } from "./i18n";
 
 export type UpdateCheck =
   | { state: "off"; reason: string }
@@ -23,7 +24,7 @@ class UpdaterStore {
   downloaded = $state(0);
   total: number | null = $state(null);
   error: string | null = $state(null);
-  /// The version the user chose "Nanti" for; its banner stays hidden until Mandor starts again.
+  /// The version the user chose "Later" for; its banner stays hidden until Mandor starts again.
   dismissed: string | null = $state(null);
 
   #started = false;
@@ -84,6 +85,7 @@ class UpdaterStore {
 export const updater = new UpdaterStore();
 
 export function formatBytes(n: number): string {
-  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(n / 1024))} KB`;
+  const one = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+  if (n >= 1024 * 1024) return `${number(n / (1024 * 1024), one)} MB`;
+  return `${number(Math.max(1, Math.round(n / 1024)))} KB`;
 }

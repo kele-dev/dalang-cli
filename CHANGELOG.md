@@ -4,8 +4,13 @@
 
 ### Added
 
+- The app in English or Indonesian. English is the default, also for existing installations.
+  Pick the language under `Language / Bahasa`, the first item in **Settings**, or in the
+  first-run window; it changes at once. Agent names and slash commands work in both languages
+  (`@coder` and `@penulis`, `/use` and `/pakai`). The `mandor` command and `mandor mcp` stay
+  English.
 - Worker tiles in the **Terminal** tab: beside the main agent's terminal, one read-only tile
-  per helper of the Tim (at least two) shows what that worker does while it works: messages,
+  per helper of the Team (at least two) shows what that worker does while it works: messages,
   tool calls, the end of shell output and changed lines (Codex over `exec` reports only the
   path of a changed file). Approvals can be answered and tasks cancelled in the tile, the
   dividers can be dragged or moved with the arrow keys, and a narrow window puts the main
@@ -25,8 +30,8 @@
 - `state.db`: five nullable columns in `runs` for the runs of a task, added on first start.
   The version stays at 1, so older versions keep working with the file.
 - `mandor mcp` forwards tool calls to the running app on Windows. While the app runs, each
-  tool call runs in the app: the task shows live in the window as `<cli> lewat MCP` (in the
-  **Pekerja** tab, and in the conversation when its folder is in the folder list), can be
+  tool call runs in the app: the task shows live in the window as `<cli> via MCP` (in the
+  **Workers** tab, and in the conversation when its folder is in the folder list), can be
   cancelled there, and keeps running when the main CLI closes. Without the app, `mandor mcp`
   runs tasks itself as before. No setup and no setting.
 - Security for the forwarding: the pipe name is random on each start, remote clients are
@@ -36,10 +41,10 @@
 - The folder's write mode, check and setup commands hold for forwarded tasks, which use the
   app's API keys and settings.
 - Windows notifications when the window is not in front: an approval request, changes waiting
-  for Terapkan or Buang, or a task that ends. Tasks from MCP notify only when they need you.
+  for Apply or Discard, or a task that ends. Tasks from MCP notify only when they need you.
   A click opens the task, through a `mandor://` link the installer registers; such a link can
-  only show the window and select a task. Turn it off in **Pengaturan > Jendela dan tray**.
-- The Pemakaian page (sidebar, or `/usage`): tokens and each CLI's cost estimate per model,
+  only show the window and select a task. Turn it off in **Settings > Window and tray**.
+- The Usage page (sidebar, or `/usage`): tokens and each CLI's cost estimate per model,
   CLI, day and task. The status line shows today's tokens.
 - `mandor usage [--by model|cli|day|task] [--since today|7d|all|YYYY-MM-DD] [--json]`.
 - `usage_by_model` in `result.json`.
@@ -49,13 +54,13 @@
 - `price` per worker in `config.toml`. It turns the tokens of a run without a reported cost
   (Codex) into USD.
 - `route` in `result.json`: which worker `auto` chose, and why.
-- Earlier tasks of the conversation go along with a task from the window, `/baru` starts a new
+- Earlier tasks of the conversation go along with a task from the window, `/new` starts a new
   topic.
-- A message without `@` goes to the agent picked with `/pakai`, or to the one the
+- A message without `@` goes to the agent picked with `/use`, or to the one the
   conversation is with; the line under the box names the receiver. `@` completes paths of the
   folder.
-- Markdown answers with **Salin** for each code block and the whole answer.
-- `/batas` and `/anggaran` set the time and USD limits per folder.
+- Markdown answers with **Copy** for each code block and the whole answer.
+- `/limit` and `/budget` set the time and USD limits per folder.
 
 ### Changed
 

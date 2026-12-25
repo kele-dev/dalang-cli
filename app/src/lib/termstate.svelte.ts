@@ -7,8 +7,10 @@ export interface TermStatus {
   state: TermState;
   cliName: string | null;
   auth: string | null;
-  /** Why it could not start, or how it ended. */
+  /** Why it could not start. */
   message: string | null;
+  /** How it ended: its exit code, null when unknown. */
+  code: number | null;
 }
 
 /** Shown state per project folder. */

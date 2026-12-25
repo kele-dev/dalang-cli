@@ -2,6 +2,7 @@
   // The Terminal tab: the main agent's terminal and one tile per worker beside it. The
   // layout changes with CSS only, so that the terminal keeps its place in the DOM.
   import { CLI_NAMES, errorText, taskAgentLabel } from "./api";
+  import { t } from "./i18n";
   import { store } from "./store.svelte";
   import { clampSizes, moveDivider, NARROW_W, TILE_MIN_H, TILE_MIN_W, tilesOf } from "./tiles";
   import WorkerTile, { type WorkerTask } from "./WorkerTile.svelte";
@@ -132,17 +133,17 @@
 <div class={["tiles", { narrow }]} style={columns} bind:clientWidth={width}>
   <div class="main">
     {#await import("./TerminalView.svelte")}
-      <div class="muted loading">Memuat terminal…</div>
+      <div class="muted loading">{t("Loading the terminal…", "Memuat terminal…")}</div>
     {:then m}
       <m.default {project} />
     {:catch e}
-      <div class="bad loading">Terminal tidak bisa dimuat: {errorText(e)}</div>
+      <div class="bad loading">{t("The terminal could not load", "Terminal tidak bisa dimuat")}: {errorText(e)}</div>
     {/await}
   </div>
-  {@render divider(-1, "Lebar agen utama")}
+  {@render divider(-1, t("Width of the main agent", "Lebar agen utama"))}
   <div class="workers" style={workerTracks} bind:clientHeight={columnHeight}>
     {#each tiles as tile, i (tile.key)}
-      {#if i > 0}{@render divider(i - 1, `Batas tinggi panel ${i} dan ${i + 1}`)}{/if}
+      {#if i > 0}{@render divider(i - 1, t(`Divider between panels ${i} and ${i + 1}`, `Batas tinggi panel ${i} dan ${i + 1}`))}{/if}
       <WorkerTile {tile} />
     {/each}
   </div>

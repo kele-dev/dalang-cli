@@ -11,6 +11,8 @@ mod commands;
 mod config;
 mod detect;
 mod engine;
+#[cfg(test)]
+mod indonesian;
 mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mcp;
@@ -28,7 +30,7 @@ use std::time::Duration;
 
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
-use config::AppConfig;
+use config::{AppConfig, ConfigWarning};
 use engine::Engine;
 
 /// Shared state of the app.
@@ -42,7 +44,7 @@ pub(crate) struct AppState {
     config: Mutex<AppConfig>,
     data_dir: Option<PathBuf>,
     /// Why `app.json` could not be read, if it could not.
-    pub config_warning: Option<String>,
+    pub config_warning: Option<ConfigWarning>,
 }
 
 impl AppState {
@@ -51,11 +53,10 @@ impl AppState {
         let data_dir = probe.data_dir().map(PathBuf::from);
         let (config, config_warning) = match &data_dir {
             Some(d) => AppConfig::load(d),
-            None => (
-                AppConfig::default(),
-                Some("Folder data Mandor tidak ditemukan; atur MANDOR_DATA_DIR".to_string()),
-            ),
+            None => (AppConfig::default(), Some(ConfigWarning::NoDataDir)),
         };
+        // Before anything builds a text: the tray, a second start, errors at the start.
+        mandor_core::set_lang(config.settings.language);
         Self {
             engine: Arc::new(Engine::new(&config.settings)),
             terms: terminal::TermHub::default(),
@@ -78,7 +79,7 @@ impl AppState {
         let dir = self
             .data_dir
             .as_ref()
-            .ok_or("Folder data Mandor tidak ditemukan; atur MANDOR_DATA_DIR")?;
+            .ok_or_else(|| ConfigWarning::NoDataDir.text())?;
         c.save(dir)
     }
 }
@@ -108,7 +109,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // Closing the window hides it to the tray while tasks or terminal sessions
-            // run (closing must not kill them) or when "tetap di tray" is on; otherwise
+            // run (closing must not kill them) or when "keep in the tray" is on; otherwise
             // the app quits.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();

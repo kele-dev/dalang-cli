@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use mandor_core::tr;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 mod plan;
@@ -120,28 +121,42 @@ impl Terminal {
         X: FnOnce(Option<u32>) + Send + 'static,
     {
         if !spec.cwd.is_dir() {
-            return Err(format!("folder {} tidak ada", spec.cwd.display()));
+            return Err(tr!(
+                "folder {} does not exist",
+                "folder {} tidak ada",
+                spec.cwd.display()
+            ));
         }
         let pty = native_pty_system();
-        let pair = pty
-            .openpty(pty_size(spec.cols, spec.rows))
-            .map_err(|e| format!("terminal tidak bisa dibuka: {e}"))?;
-        let mut child = pair
-            .slave
-            .spawn_command(command_for(spec))
-            .map_err(|e| format!("{} tidak bisa dijalankan: {e}", file_name(&spec.program)))?;
+        let pair = pty.openpty(pty_size(spec.cols, spec.rows)).map_err(|e| {
+            tr!(
+                "cannot open the terminal: {e}",
+                "terminal tidak bisa dibuka: {e}"
+            )
+        })?;
+        let mut child = pair.slave.spawn_command(command_for(spec)).map_err(|e| {
+            tr!(
+                "cannot run {}: {e}",
+                "{} tidak bisa dijalankan: {e}",
+                file_name(&spec.program)
+            )
+        })?;
         // The program holds its own end now; keeping ours would hide its exit from the reader.
         drop(pair.slave);
         let pid = child.process_id();
         let killer = child.clone_killer();
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("terminal tidak bisa dibaca: {e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("terminal tidak bisa ditulis: {e}"))?;
+        let mut reader = pair.master.try_clone_reader().map_err(|e| {
+            tr!(
+                "cannot read the terminal: {e}",
+                "terminal tidak bisa dibaca: {e}"
+            )
+        })?;
+        let writer = pair.master.take_writer().map_err(|e| {
+            tr!(
+                "cannot write to the terminal: {e}",
+                "terminal tidak bisa ditulis: {e}"
+            )
+        })?;
         let exited = Arc::new(Mutex::new(false));
         let writer = Arc::new(Mutex::new(Some(writer)));
         let master = Arc::new(Mutex::new(Some(pair.master)));
@@ -166,7 +181,12 @@ impl Terminal {
                     }
                 }
             })
-            .map_err(|e| format!("terminal tidak bisa dimulai: {e}"))?;
+            .map_err(|e| {
+                tr!(
+                    "cannot start the terminal: {e}",
+                    "terminal tidak bisa dimulai: {e}"
+                )
+            })?;
 
         let exited_flag = Arc::clone(&exited);
         thread::Builder::new()
@@ -195,7 +215,12 @@ impl Terminal {
                 }
                 on_exit(code);
             })
-            .map_err(|e| format!("terminal tidak bisa dimulai: {e}"))?;
+            .map_err(|e| {
+                tr!(
+                    "cannot start the terminal: {e}",
+                    "terminal tidak bisa dimulai: {e}"
+                )
+            })?;
         Ok(Self {
             writer,
             master,
@@ -208,21 +233,39 @@ impl Terminal {
     /// Sends what the user typed or pasted in the panel. Nothing else may call this.
     pub fn write_input(&self, data: &[u8]) -> Result<(), String> {
         if data.len() > MAX_INPUT_BYTES {
-            return Err("tempelan terlalu besar untuk terminal".into());
+            return Err(tr(
+                "the pasted text is too large for the terminal",
+                "tempelan terlalu besar untuk terminal",
+            )
+            .into());
         }
-        let mut guard = self.writer.lock().map_err(|_| "terminal rusak")?;
-        let w = guard.as_mut().ok_or("terminal sudah tertutup")?;
-        w.write_all(data)
-            .and_then(|()| w.flush())
-            .map_err(|e| format!("terminal sudah tertutup ({e})"))
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| tr("the terminal is broken", "terminal rusak"))?;
+        let w = guard
+            .as_mut()
+            .ok_or_else(|| tr("the terminal is closed", "terminal sudah tertutup"))?;
+        w.write_all(data).and_then(|()| w.flush()).map_err(|e| {
+            tr!(
+                "the terminal is closed ({e})",
+                "terminal sudah tertutup ({e})"
+            )
+        })
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        let guard = self.master.lock().map_err(|_| "terminal rusak")?;
+        let guard = self
+            .master
+            .lock()
+            .map_err(|_| tr("the terminal is broken", "terminal rusak"))?;
         match guard.as_ref() {
-            Some(m) => m
-                .resize(pty_size(cols, rows))
-                .map_err(|e| format!("ukuran terminal tidak bisa diubah: {e}")),
+            Some(m) => m.resize(pty_size(cols, rows)).map_err(|e| {
+                tr!(
+                    "cannot resize the terminal: {e}",
+                    "ukuran terminal tidak bisa diubah: {e}"
+                )
+            }),
             // The program has ended; there is nothing left to resize.
             None => Ok(()),
         }

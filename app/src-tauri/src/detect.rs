@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use mandor_adapters::{HostEnv, adapter_for};
 use mandor_core::policy::{self, DenyReason, POLICY_MAX_AGE_DAYS, PolicyCtx};
-use mandor_core::{AuthMode, CliId};
+use mandor_core::{AuthMode, CliId, tr};
 use mandor_runner::{Runner, WorkersReport};
 use serde::Serialize;
 
@@ -23,7 +23,7 @@ pub(crate) struct Detection {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct CliExtra {
     pub cli: CliId,
-    /// Each login mode with an explanation in Indonesian for the window.
+    /// Each login mode with an explanation for the window.
     pub modes: Vec<ModeText>,
     /// First line of `<program> --version`, when the program is installed.
     pub version: Option<String>,
@@ -92,7 +92,7 @@ fn key_vars(cli: CliId) -> Vec<&'static str> {
 }
 
 /// Why a login mode can or cannot be used, in the window's language.
-fn mode_text(
+pub(crate) fn mode_text(
     cli: CliId,
     auth: AuthMode,
     usable: bool,
@@ -100,27 +100,37 @@ fn mode_text(
     ctx: PolicyCtx,
 ) -> ModeText {
     let text = match (auth, policy::decide(cli, auth, ctx)) {
-        (_, Err(DenyReason::NoApiKeyLogin)) => Some(
-            "Tidak punya login API key; CLI ini hanya memakai login bawaannya (opt-in)".to_string(),
-        ),
-        (_, Err(DenyReason::SubscriptionDenied)) if cli == CliId::Claude => Some(
+        (_, Err(DenyReason::NoApiKeyLogin)) => Some(tr!(
+            "No API key login; this CLI only uses its own login (opt-in)",
+            "Tidak punya login API key; CLI ini hanya memakai login bawaannya (opt-in)"
+        )),
+        (_, Err(DenyReason::SubscriptionDenied)) if cli == CliId::Claude => Some(tr!(
+            "Mandor must not run it as a helper. As the main agent, you type in the real Claude \
+             Code yourself, in the Terminal tab",
             "Tidak boleh dijalankan Mandor sebagai agen pembantu. Sebagai agen utama, kamu \
-             mengetik sendiri di Claude Code asli (layar kerja v0.4)"
-                .to_string(),
-        ),
-        (_, Err(DenyReason::SubscriptionDenied)) => {
-            Some("Tidak boleh dijalankan Mandor; pakai API key".to_string())
-        }
-        (_, Err(DenyReason::TableTooOld { age_days })) => Some(format!(
+             mengetik sendiri di Claude Code asli, di tab Terminal"
+        )),
+        (_, Err(DenyReason::SubscriptionDenied)) => Some(tr!(
+            "Mandor must not run it; use an API key",
+            "Tidak boleh dijalankan Mandor; pakai API key"
+        )),
+        (_, Err(DenyReason::TableTooOld { age_days })) => Some(tr!(
+            "The ToS table was checked {age_days} days ago (limit {POLICY_MAX_AGE_DAYS}); update Mandor",
             "Tabel ToS dicek {age_days} hari lalu (batas {POLICY_MAX_AGE_DAYS}); update Mandor"
         )),
-        (_, Err(DenyReason::InCi)) => Some("Mati karena variabel CI menyala".to_string()),
-        (AuthMode::ApiKey, Ok(_)) if !usable => Some(format!(
+        (_, Err(DenyReason::InCi)) => Some(tr!(
+            "Off because the CI variable is set",
+            "Mati karena variabel CI menyala"
+        )),
+        (AuthMode::ApiKey, Ok(_)) if !usable => Some(tr!(
+            "No key yet: save {} in Settings, or set it in the environment",
             "Belum ada key: simpan {} di Pengaturan, atau set di environment",
-            key_vars.join(" atau ")
+            key_vars.join(tr(" or ", " atau "))
         )),
         (AuthMode::ApiKey, Ok(_)) => None,
-        (AuthMode::Subscription, Ok(d)) => Some(format!(
+        (AuthMode::Subscription, Ok(d)) => Some(tr!(
+            "Opt-in, for personal use, at most {} at a time. Uses the CLI's own login, which \
+             Mandor never reads",
             "Opt-in, untuk pemakaian pribadi, maksimal {} tugas sekaligus. Memakai login CLI \
              itu sendiri, yang tidak pernah dibaca Mandor",
             d.max_concurrent.unwrap_or(1)

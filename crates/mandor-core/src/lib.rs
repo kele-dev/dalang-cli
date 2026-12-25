@@ -11,6 +11,7 @@ pub mod error;
 pub mod event;
 pub mod id;
 pub mod ladder;
+pub mod lang;
 pub mod policy;
 pub mod project_file;
 pub mod prompt;
@@ -30,6 +31,7 @@ pub use event::{
     AgentEvent, ApprovalAnswer, ApprovalDecision, ApprovalKind, CostSource, FileChangeKind,
     ModelUsage, ToolOutput, Usage, plain_chars,
 };
+pub use lang::{Lang, lang, set_lang, tr};
 pub use policy::{PolicyCtx, PolicyDecision};
 pub use result::{ErrorInfo, ExitInfo, RunStatus, SummarySource, WorkerResult};
 pub use router::Route;

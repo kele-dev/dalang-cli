@@ -12,16 +12,18 @@ use mandor_core::policy::POLICY_CHECKED_ON;
 use mandor_core::project_file::{self, ProjectFile};
 use mandor_core::team::{self, Team, TeamIssue, Template};
 use mandor_core::write::WriteOutcome;
+use mandor_core::{set_lang, tr};
 use mandor_runner::Action;
 use mandor_runner::{UsagePeriod, UsageReport, WorkersReport};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::AppState;
-use crate::config::{self, Project, Settings, WriteMode};
+use crate::config::{self, AppConfig, ConfigWarning, Project, Settings, WriteMode};
 use crate::detect::{self, Detection};
 use crate::engine::{self, Counts, TaskInfo, TaskOptions};
 use crate::keys::{self, KeyStatus};
+use crate::tray;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AppInfo {
@@ -44,8 +46,8 @@ pub(crate) fn app_info(state: State<'_, AppState>) -> AppInfo {
         .map(str::to_string)
         .into_iter()
         .collect();
-    warnings.extend(state.config_warning.clone());
-    warnings.extend(state.pipe.warning().map(str::to_string));
+    warnings.extend(state.config_warning.as_ref().map(ConfigWarning::text));
+    warnings.extend(state.pipe.warning());
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_dir: runner.data_dir().map(|p| p.to_string_lossy().into_owned()),
@@ -93,22 +95,42 @@ pub(crate) async fn detect(state: State<'_, AppState>) -> Result<Detection, Stri
 
 #[tauri::command]
 pub(crate) fn save_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, String> {
     let experimental_changed;
-    {
+    let saved = {
         let mut c = state.config_mut();
         experimental_changed = c.settings.experimental != settings.experimental
             || c.settings.codex_app_server != settings.codex_app_server;
-        c.settings = settings;
-        state.save(&c)?;
-    }
+        store_settings(&mut c, settings, |c| state.save(c))
+    };
+    // Also after a failed write: the menu then has the old language's texts again.
+    tray::relabel(&app);
+    saved?;
     let settings = state.config().settings.clone();
     if experimental_changed {
         state.engine.reload(&settings);
     }
     Ok(settings)
+}
+
+/// Takes the new settings and their language into use and writes them. When the write
+/// fails, the old settings and their language stay, as the window keeps them too.
+pub(crate) fn store_settings(
+    config: &mut AppConfig,
+    settings: Settings,
+    write: impl FnOnce(&AppConfig) -> Result<(), String>,
+) -> Result<(), String> {
+    let old = std::mem::replace(&mut config.settings, settings);
+    set_lang(config.settings.language);
+    let written = write(config);
+    if written.is_err() {
+        config.settings = old;
+        set_lang(config.settings.language);
+    }
+    written
 }
 
 // ---- Tim ----
@@ -157,7 +179,10 @@ pub(crate) fn save_team(state: State<'_, AppState>, mut team: Team) -> Result<Te
             .find(|i| i.severity == team::Severity::Error)
             .map(|i| i.message.clone())
             .unwrap_or_default();
-        return Err(format!("Tim belum bisa disimpan: {first}"));
+        return Err(tr!(
+            "The team cannot be saved yet: {first}",
+            "Tim belum bisa disimpan: {first}"
+        ));
     }
     if team.id.is_empty() {
         team.id = config::new_team_id();
@@ -208,7 +233,7 @@ pub(crate) fn set_project_team(
     if let Some(id) = &team_id
         && c.team(id).is_none()
     {
-        return Err("Tim itu sudah tidak ada".into());
+        return Err(tr!("That team no longer exists", "Tim itu sudah tidak ada"));
     }
     c.set_project_team(&path, team_id);
     state.save(&c)
@@ -241,15 +266,9 @@ pub(crate) fn start_task(
             .projects
             .iter()
             .find(|p| p.path == project)
-            .ok_or("Buka folder proyeknya dulu")?;
-        let team_id = p
-            .team_id
-            .clone()
-            .ok_or("Folder ini belum punya Tim. Pilih atau susun Tim dulu")?;
-        let team = c
-            .team(&team_id)
-            .cloned()
-            .ok_or("Tim folder ini sudah dihapus")?;
+            .ok_or_else(config::open_folder_first)?;
+        let team_id = p.team_id.clone().ok_or_else(no_team_yet)?;
+        let team = c.team(&team_id).cloned().ok_or_else(team_deleted)?;
         let options = TaskOptions {
             mode: p.write_mode,
             accept: p.accept.clone(),
@@ -277,9 +296,7 @@ pub(crate) fn set_project_write(
     let mut c = state.config_mut();
     c.set_project_write(&path, mode, accept)?;
     state.save(&c)?;
-    c.project(&path)
-        .cloned()
-        .ok_or_else(|| "folder hilang".into())
+    c.project(&path).cloned().ok_or_else(folder_gone)
 }
 
 /// Sets the setup command of a folder (`/setup`), run before the worker of a task that
@@ -293,9 +310,7 @@ pub(crate) fn set_project_setup(
     let mut c = state.config_mut();
     c.set_project_setup(&path, setup)?;
     state.save(&c)?;
-    c.project(&path)
-        .cloned()
-        .ok_or_else(|| "folder hilang".into())
+    c.project(&path).cloned().ok_or_else(folder_gone)
 }
 
 /// Sets the limits of a folder for tasks from the window (`/batas`, `/anggaran`);
@@ -311,9 +326,7 @@ pub(crate) fn set_project_limits(
     let mut c = state.config_mut();
     c.set_project_limits(&path, limit_minutes, budget_usd)?;
     state.save(&c)?;
-    c.project(&path)
-        .cloned()
-        .ok_or_else(|| "folder hilang".into())
+    c.project(&path).cloned().ok_or_else(folder_gone)
 }
 
 /// Most paths offered for one `@` completion.
@@ -331,7 +344,7 @@ pub(crate) async fn project_files(
         .config()
         .project(&project)
         .map(|p| PathBuf::from(&p.path))
-        .ok_or("Buka folder proyeknya dulu")?;
+        .ok_or_else(config::open_folder_first)?;
     let runner = state.engine.runner();
     Ok(runner
         .project_files(&folder, &query, MAX_FILE_MATCHES)
@@ -357,14 +370,15 @@ fn read_project_file(folder: &str) -> Option<Result<ProjectFile, String>> {
         return None;
     }
     if meta.len() > project_file::MAX_BYTES {
-        return Some(Err(format!(
+        return Some(Err(tr!(
+            "larger than {} KB",
             "lebih besar dari {} KB",
             project_file::MAX_BYTES / 1024
         )));
     }
     Some(match std::fs::read_to_string(&path) {
         Ok(text) => ProjectFile::parse(&text),
-        Err(e) => Err(format!("tidak bisa dibaca ({e})")),
+        Err(e) => Err(tr!("cannot be read ({e})", "tidak bisa dibaca ({e})")),
     })
 }
 
@@ -430,21 +444,32 @@ pub(crate) fn answer_project_file(
     fingerprint: String,
     use_it: bool,
 ) -> Result<Project, String> {
-    let read = read_project_file(&path).ok_or("mandor.json sudah tidak ada")?;
+    let read = read_project_file(&path).ok_or_else(|| {
+        tr!(
+            "mandor.json no longer exists",
+            "mandor.json sudah tidak ada"
+        )
+    })?;
     if fingerprint_of(&read) != fingerprint {
-        return Err("mandor.json berubah sejak ditampilkan. Lihat lagi isinya dulu".into());
+        return Err(tr!(
+            "mandor.json changed since it was shown. Look at it again first",
+            "mandor.json berubah sejak ditampilkan. Lihat lagi isinya dulu"
+        ));
     }
     let file = match (&read, use_it) {
         (Ok(f), true) => Some(f),
-        (Err(e), true) => return Err(format!("mandor.json tidak bisa dipakai: {e}")),
+        (Err(e), true) => {
+            return Err(tr!(
+                "mandor.json cannot be used: {e}",
+                "mandor.json tidak bisa dipakai: {e}"
+            ));
+        }
         (_, false) => None,
     };
     let mut c = state.config_mut();
     c.answer_project_file(&path, fingerprint, file)?;
     state.save(&c)?;
-    c.project(&path)
-        .cloned()
-        .ok_or_else(|| "folder hilang".into())
+    c.project(&path).cloned().ok_or_else(folder_gone)
 }
 
 /// Largest patch sent to the window, in bytes; a bigger one is cut with a note.
@@ -508,7 +533,7 @@ pub(crate) async fn changes_for(
     .map_err(|e| e.to_string())
 }
 
-/// Terapkan, Buang or Undo on a task's changes. `action` is `apply`, `apply_force`,
+/// Apply, discard or undo on a task's changes. `action` is `apply`, `apply_force`,
 /// `undo` or `discard`.
 #[tauri::command]
 pub(crate) async fn change_action(
@@ -521,7 +546,7 @@ pub(crate) async fn change_action(
         "apply_force" => Action::Apply { force: true },
         "undo" => Action::Undo,
         "discard" => Action::Discard,
-        other => return Err(format!("aksi {other} tidak dikenal")),
+        other => return Err(tr!("unknown action {other}", "aksi {other} tidak dikenal")),
     };
     if state
         .engine
@@ -529,7 +554,10 @@ pub(crate) async fn change_action(
         .iter()
         .any(|t| t.task_id == task_id)
     {
-        return Err("Tugas ini masih berjalan".into());
+        return Err(tr!(
+            "This task is still running",
+            "Tugas ini masih berjalan"
+        ));
     }
     let runner = state.engine.runner();
     runner
@@ -654,6 +682,24 @@ pub(crate) fn experimental_clis() -> Vec<(CliId, &'static str)> {
         .filter(|c| mandor_adapters::adapter_for(**c).is_ok_and(|a| a.experimental()))
         .map(|c| (*c, c.display_name()))
         .collect()
+}
+
+pub(crate) fn no_team_yet() -> String {
+    tr!(
+        "This folder has no team yet. Choose or build a team first",
+        "Folder ini belum punya Tim. Pilih atau susun Tim dulu"
+    )
+}
+
+pub(crate) fn team_deleted() -> String {
+    tr!(
+        "This folder's team was deleted",
+        "Tim folder ini sudah dihapus"
+    )
+}
+
+fn folder_gone() -> String {
+    tr!("the folder is gone", "folder hilang")
 }
 
 fn now_unix() -> i64 {

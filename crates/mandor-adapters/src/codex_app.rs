@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use mandor_core::{
     AgentEvent, ApprovalAnswer, ApprovalDecision, ApprovalKind, AuthMode, FileChangeKind, TaskSpec,
-    ToolOutput, Usage,
+    ToolOutput, Usage, tr,
 };
 use serde_json::{Value, json};
 
@@ -266,7 +266,8 @@ impl AppServerDecoder {
                     command: str_field(params, "command").map(|c| short(&c)),
                     cwd: str_field(params, "cwd"),
                     reason: str_field(params, "reason").or_else(|| {
-                        str_field(params, "grantRoot").map(|r| format!("menulis di {r}"))
+                        str_field(params, "grantRoot")
+                            .map(|r| tr!("writes in {r}", "menulis di {r}"))
                     }),
                 }];
             }

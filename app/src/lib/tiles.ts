@@ -2,6 +2,7 @@
 // tiles are and which steps of a task are kept.
 // Pure functions: no Svelte, no DOM, so node can test them (tests/tiles.test.mjs).
 import type { AgentEvent, Helper, Role } from "./api";
+import { counted, t } from "./i18n.ts";
 
 export const MAIN_SHARE = 0.62;
 export const TILE_MIN_W = 240;
@@ -44,7 +45,7 @@ const FITS: Record<Role, string[]> = {
 /**
  * One tile per helper, in the order of the Tim. A task from the window goes to its agent;
  * one from MCP names only a CLI, so the role decides among the helpers of that CLI. What
- * fits nowhere goes to "Pekerja lain", which also fills a Tim of fewer than two helpers.
+ * fits nowhere goes to "Other workers", which also fills a team of fewer than two helpers.
  */
 export function tilesOf<T extends TileTask>(helpers: Helper[], mentions: string[], tasks: T[]): Tile<T>[] {
   const tiles: Tile<T>[] = helpers.map((helper, i) => {
@@ -112,11 +113,19 @@ export interface Line {
 }
 
 const SHELLS = new Set(["shell", "bash", "powershell", "run_command", "run_shell_command"]);
-const DECISIONS = {
-  accept: "diizinkan sekali",
-  accept_for_session: "diizinkan untuk tugas ini",
-  decline: "ditolak",
-};
+/** The answer to an approval request; null when there was none. */
+export function decisionWords(decision: "accept" | "accept_for_session" | "decline" | null): string | null {
+  switch (decision) {
+    case "accept":
+      return t("allowed once", "diizinkan sekali");
+    case "accept_for_session":
+      return t("allowed for this task", "diizinkan untuk tugas ini");
+    case "decline":
+      return t("denied", "ditolak");
+    default:
+      return null;
+  }
+}
 
 const stepIds = new WeakMap<object, number>();
 let lastStepId = 0;
@@ -249,9 +258,9 @@ export function linesOf(steps: AgentEvent[], limit = TILE_LINES): Line[] {
         const out: Line[] = [];
         if (e.output) {
           if (call?.shell) out.push(...lines("output", split(e.output.text).slice(-OUTPUT_LINES).join("\n")));
-          else out.push({ key: `${id}:n`, kind: "output", text: `${e.output.lines} baris` });
+          else out.push({ key: `${id}:n`, kind: "output", text: t(counted(e.output.lines, "line", "lines"), `${e.output.lines} baris`) });
         }
-        if (!e.ok) out.push({ key: `${id}:bad`, kind: "bad", text: "gagal" });
+        if (!e.ok) out.push({ key: `${id}:bad`, kind: "bad", text: t("failed", "gagal") });
         if (call) {
           call.open = false;
           call.result = out;
@@ -271,24 +280,24 @@ export function linesOf(steps: AgentEvent[], limit = TILE_LINES): Line[] {
         add(
           lines(
             "warn",
-            e.command ?? (e.kind === "file_change" ? "menulis file" : "perintah"),
-            "? minta izin: ",
+            e.command ?? (e.kind === "file_change" ? t("write a file", "menulis file") : t("command", "perintah")),
+            t("? asks permission: ", "? minta izin: "),
             "  ",
           ),
         );
         break;
       case "approval_resolved":
-        add(lines("note", e.decision ? DECISIONS[e.decision] : "tidak dijawab", "? izin: "));
+        add(lines("note", decisionWords(e.decision) ?? t("not answered", "tidak dijawab"), t("? permission: ", "? izin: ")));
         break;
       case "next_run":
         // The calls of the run before never get a result.
         open = [];
         messages = [];
         failed = null;
-        add(lines("note", `↻ Percobaan ${e.number}: ${e.worker}. ${e.reason}`));
+        add(lines("note", `↻ ${t("Attempt", "Percobaan")} ${e.number}: ${e.worker}. ${e.reason}`));
         break;
       case "steered":
-        add(lines(e.accepted ? "goal" : "bad", e.text, e.accepted ? "> " : "> (ditolak) ", "  "));
+        add(lines(e.accepted ? "goal" : "bad", e.text, e.accepted ? "> " : t("> (refused) ", "> (ditolak) "), "  "));
         break;
       case "final": {
         const text = plain(e.text);
@@ -314,16 +323,29 @@ export interface LineTask {
   who?: string;
 }
 
-export const STATE_WORDS: Record<string, string> = {
-  queued: "antre",
-  running: "berjalan",
-  ok: "selesai",
-  failed: "gagal",
-  timeout: "melewati batas waktu",
-  cancelled: "dibatalkan",
-  denied: "ditolak",
-  unavailable: "tidak bisa dijalankan",
-};
+/** A run state in words; an unknown state stays as it is. */
+export function stateWords(state: string): string {
+  switch (state) {
+    case "queued":
+      return t("queued", "antre");
+    case "running":
+      return t("running", "berjalan");
+    case "ok":
+      return t("done", "selesai");
+    case "failed":
+      return t("failed", "gagal");
+    case "timeout":
+      return t("timed out", "melewati batas waktu");
+    case "cancelled":
+      return t("cancelled", "dibatalkan");
+    case "denied":
+      return t("denied", "ditolak");
+    case "unavailable":
+      return t("could not run", "tidak bisa dijalankan");
+    default:
+      return state;
+  }
+}
 
 /** The tasks of one tile one after the other, the newest at the bottom, at most `limit` lines. */
 export function tileLines(tasks: LineTask[], clock: (ms: number) => string, limit = TILE_LINES): Line[] {
@@ -331,24 +353,24 @@ export function tileLines(tasks: LineTask[], clock: (ms: number) => string, limi
   let left = limit;
   // Newest first, so that older tasks are not read once the tile is full.
   for (let i = tasks.length - 1; i >= 0 && left > 0; i--) {
-    const t = tasks[i]!;
-    const goal: Line[] = split(t.who ? `${t.goal}  (${t.who})` : t.goal).map((text, n) => ({
-      key: `${t.id}:g${n}`,
+    const task = tasks[i]!;
+    const goal: Line[] = split(task.who ? `${task.goal}  (${task.who})` : task.goal).map((text, n) => ({
+      key: `${task.id}:g${n}`,
       kind: "goal",
       text: (n ? "  " : "> ") + text,
     }));
-    const body = linesOf(t.steps, left);
-    const end = (kind: LineKind, text: string): Line => ({ key: `${t.id}:end`, kind, text });
+    const body = linesOf(task.steps, left);
+    const end = (kind: LineKind, text: string): Line => ({ key: `${task.id}:end`, kind, text });
     let last: Line | null = null;
-    if (t.phase === "done") {
-      const word = STATE_WORDS[t.status] ?? t.status;
-      const took = t.durationMs === null ? "" : ` · ${clock(t.durationMs)}`;
-      const kind = t.status === "ok" ? "ok" : t.status === "cancelled" ? "warn" : "bad";
+    if (task.phase === "done") {
+      const word = stateWords(task.status);
+      const took = task.durationMs === null ? "" : ` · ${clock(task.durationMs)}`;
+      const kind = task.status === "ok" ? "ok" : task.status === "cancelled" ? "warn" : "bad";
       last = end(kind, word.charAt(0).toUpperCase() + word.slice(1) + took);
-    } else if (t.phase === "queued") {
-      last = end("note", "Antre, menunggu giliran…");
+    } else if (task.phase === "queued") {
+      last = end("note", t("Queued, waiting its turn…", "Antre, menunggu giliran…"));
     } else if (!body.length) {
-      last = end("note", "Menunggu keluaran pertama…");
+      last = end("note", t("Waiting for the first output…", "Menunggu keluaran pertama…"));
     }
     const part = [...goal, ...body, ...(last ? [last] : [])];
     left -= part.length;

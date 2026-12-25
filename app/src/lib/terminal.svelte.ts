@@ -10,6 +10,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { errorText } from "./api";
+import { t } from "./i18n";
 import { termStatus } from "./termstate.svelte";
 
 interface TermInfo {
@@ -70,6 +71,13 @@ class Terms {
     this.attach(project, host);
   }
 
+  /** Forgets the sessions that could not start, so that the next visit tries again. */
+  dropFailed() {
+    for (const project of [...this.sessions.keys()]) {
+      if (this.status[project]?.state === "failed") void this.close(project);
+    }
+  }
+
   /** Ends the program and forgets the session. */
   async close(project: string) {
     const s = this.sessions.get(project);
@@ -117,7 +125,7 @@ class Terms {
       if (k === "v") return false;
       return true;
     });
-    this.status[project] = { state: "starting", cliName: null, auth: null, message: null };
+    this.status[project] = { state: "starting", cliName: null, auth: null, message: null, code: null };
     return { id: null, term, fit, el };
   }
 
@@ -131,16 +139,18 @@ class Terms {
         const st = this.status[project];
         if (st) {
           st.state = "exited";
-          st.message = ev.code === null ? "Program berhenti." : `Program selesai (kode ${ev.code}).`;
+          st.code = ev.code;
         }
-        s.term.write("\r\n\x1b[90m[selesai]\x1b[0m\r\n");
+        s.term.write(`\r\n\x1b[90m[${t("finished", "selesai")}]\x1b[0m\r\n`);
       }
     };
+    // The size may change before the answer comes; it is compared then.
+    const { cols: sentCols, rows: sentRows } = s.term;
     try {
       const info = await invoke<TermInfo>("terminal_open", {
         project,
-        cols: s.term.cols,
-        rows: s.term.rows,
+        cols: sentCols,
+        rows: sentRows,
         onEvent: channel,
       });
       if (this.sessions.get(project) !== s) {
@@ -158,9 +168,11 @@ class Terms {
       s.term.onData((data) => {
         if (s.id !== null) void invoke("terminal_input", { id: s.id, data }).catch(() => {});
       });
-      s.term.onResize(({ cols, rows }) => {
+      const resize = ({ cols, rows }: { cols: number; rows: number }) => {
         if (s.id !== null) void invoke("terminal_resize", { id: s.id, cols, rows }).catch(() => {});
-      });
+      };
+      s.term.onResize(resize);
+      if (s.term.cols !== sentCols || s.term.rows !== sentRows) resize(s.term);
       this.fitNow(s);
       s.term.focus();
     } catch (e) {

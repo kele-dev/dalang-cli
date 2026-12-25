@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Terapkan, Buang and Undo for a task's changes. Used on the card in the conversation
+  // Apply, Discard and Undo for a task's changes. Used on the card in the conversation
   // and in the Diff panel.
   import { errorText, type ChangeAction, type WriteOutcome } from "./api";
+  import { counted, t } from "./i18n";
   import { store } from "./store.svelte";
 
   let { taskId, write }: { taskId: string; write: WriteOutcome } = $props();
@@ -15,12 +16,17 @@
 
   async function run(action: ChangeAction) {
     if (action === "apply_force") {
+      const list = outside.map((f) => f.path).join("\n");
       const ok = window.confirm(
-        `${outside.length} file ada di luar scope:\n${outside.map((f) => f.path).join("\n")}\n\nTetap terapkan semua?`,
+        t(
+          `${counted(outside.length, "file is", "files are")} outside the scope:\n${list}\n\nApply all anyway?`,
+          `${outside.length} file ada di luar scope:\n${list}\n\nTetap terapkan semua?`,
+        ),
       );
       if (!ok) return;
     }
-    if (action === "discard" && !window.confirm("Buang perubahan ini? Patch-nya tetap tersimpan di folder data Mandor.")) {
+    const discard = t("Discard these changes? The patch stays in Mandor's data folder.", "Buang perubahan ini? Patch-nya tetap tersimpan di folder data Mandor.");
+    if (action === "discard" && !window.confirm(discard)) {
       return;
     }
     busy = true;
@@ -39,11 +45,11 @@
   <span class="actions">
     {#if canApply}
       {#if outside.length}
-        <button class="small" disabled={busy} onclick={() => run("apply_force")}>Terapkan semua</button>
+        <button class="small" disabled={busy} onclick={() => run("apply_force")}>{t("Apply all", "Terapkan semua")}</button>
       {:else}
-        <button class="small primary" disabled={busy} onclick={() => run("apply")}>Terapkan</button>
+        <button class="small primary" disabled={busy} onclick={() => run("apply")}>{t("Apply", "Terapkan")}</button>
       {/if}
-      <button class="small danger" disabled={busy} onclick={() => run("discard")}>Buang</button>
+      <button class="small danger" disabled={busy} onclick={() => run("discard")}>{t("Discard", "Buang")}</button>
     {/if}
     {#if canUndo}
       <button class="small" disabled={busy} onclick={() => run("undo")}>Undo</button>

@@ -5,8 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mandor_core::CliId;
 use mandor_core::team::Team;
+use mandor_core::{CliId, Lang, tr};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const APP_FILE: &str = "app.json";
@@ -28,6 +28,8 @@ pub(crate) struct Settings {
     pub codex_app_server: bool,
     /// No Windows notifications when a task needs the user or ends (on by default).
     pub mute_notifications: bool,
+    /// The language of the window, the tray and the notifications (English by default).
+    pub language: Lang,
 }
 
 /// What tasks that write may do in a folder (Shift+Tab in the conversation).
@@ -98,10 +100,48 @@ impl Default for AppConfig {
     }
 }
 
+/// Why the app's file is not in use. It is kept as data so that the text follows the
+/// language chosen after the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConfigWarning {
+    NoDataDir,
+    Unreadable {
+        path: PathBuf,
+        error: String,
+    },
+    Broken {
+        path: PathBuf,
+        error: String,
+        aside: PathBuf,
+    },
+}
+
+impl ConfigWarning {
+    pub fn text(&self) -> String {
+        match self {
+            Self::NoDataDir => tr!(
+                "Mandor's data folder was not found; set MANDOR_DATA_DIR",
+                "Folder data Mandor tidak ditemukan; atur MANDOR_DATA_DIR"
+            ),
+            Self::Unreadable { path, error } => tr!(
+                "cannot read {}: {error}",
+                "{} tidak bisa dibaca: {error}",
+                path.display()
+            ),
+            Self::Broken { path, error, aside } => tr!(
+                "{} is broken ({error}) and was saved as {}",
+                "{} rusak ({error}) dan disimpan sebagai {}",
+                path.display(),
+                aside.display()
+            ),
+        }
+    }
+}
+
 impl AppConfig {
     /// Reads `app.json`. A missing file is a first run; a broken one is kept aside as
     /// `app.json.broken` so the user's Tim are not silently lost.
-    pub fn load(data_dir: &Path) -> (Self, Option<String>) {
+    pub fn load(data_dir: &Path) -> (Self, Option<ConfigWarning>) {
         let path = data_dir.join(APP_FILE);
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -109,7 +149,10 @@ impl AppConfig {
             Err(e) => {
                 return (
                     Self::default(),
-                    Some(format!("{} tidak bisa dibaca: {e}", path.display())),
+                    Some(ConfigWarning::Unreadable {
+                        error: e.to_string(),
+                        path,
+                    }),
                 );
             }
         };
@@ -120,11 +163,11 @@ impl AppConfig {
                 let _ = fs::rename(&path, &aside);
                 (
                     Self::default(),
-                    Some(format!(
-                        "{} rusak ({e}) dan disimpan sebagai {}",
-                        path.display(),
-                        aside.display()
-                    )),
+                    Some(ConfigWarning::Broken {
+                        error: e.to_string(),
+                        path,
+                        aside,
+                    }),
                 )
             }
         }
@@ -211,7 +254,7 @@ impl AppConfig {
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.write_mode = mode;
         p.accept = accept;
         Ok(())
@@ -229,7 +272,7 @@ impl AppConfig {
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.setup = setup;
         Ok(())
     }
@@ -248,19 +291,23 @@ impl AppConfig {
                 Some(m as u32)
             }
             Some(_) => {
-                return Err(format!(
+                return Err(tr!(
+                    "The time limit must be 1 to {MAX_LIMIT_MINUTES} minutes",
                     "Batas waktu harus 1 sampai {MAX_LIMIT_MINUTES} menit"
                 ));
             }
         };
         if budget_usd.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
-            return Err("Anggaran harus lebih dari 0 USD".into());
+            return Err(tr!(
+                "The budget must be more than 0 USD",
+                "Anggaran harus lebih dari 0 USD"
+            ));
         }
         let p = self
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.limit_minutes = limit_minutes;
         p.budget_usd = budget_usd;
         Ok(())
@@ -277,7 +324,7 @@ impl AppConfig {
         if let Some(f) = file {
             if let Some(mode) = f.mode.as_deref() {
                 let mode: WriteMode = serde_json::from_value(serde_json::Value::from(mode))
-                    .map_err(|_| format!("mode {mode:?} tidak dikenal"))?;
+                    .map_err(|_| tr!("unknown mode {mode:?}", "mode {mode:?} tidak dikenal"))?;
                 let accept = f
                     .check
                     .clone()
@@ -295,7 +342,7 @@ impl AppConfig {
             .projects
             .iter_mut()
             .find(|p| same_path(&p.path, path))
-            .ok_or("Buka folder proyeknya dulu")?;
+            .ok_or_else(open_folder_first)?;
         p.mandor_json_seen = Some(fingerprint);
         Ok(())
     }
@@ -303,6 +350,14 @@ impl AppConfig {
     pub fn forget_project(&mut self, path: &str) {
         self.projects.retain(|p| !same_path(&p.path, path));
     }
+}
+
+/// The message of a command that needs a folder of the list.
+pub(crate) fn open_folder_first() -> String {
+    tr!(
+        "Open the project folder first",
+        "Buka folder proyeknya dulu"
+    )
 }
 
 /// Windows paths compare without case.
@@ -333,7 +388,7 @@ pub(crate) fn canonical_folder(path: &str) -> Result<PathBuf, String> {
     let p = Path::new(path);
     let c = fs::canonicalize(p).map_err(|e| format!("{path}: {e}"))?;
     if !c.is_dir() {
-        return Err(format!("{path} bukan folder"));
+        return Err(tr!("{path} is not a folder", "{path} bukan folder"));
     }
     Ok(strip_verbatim(c))
 }
@@ -385,6 +440,23 @@ mod tests {
         assert!(warn.is_none());
         assert!(c.settings.first_run_done);
         assert!(!c.settings.mute_notifications);
+    }
+
+    #[test]
+    fn the_language_is_english_unless_the_file_says_indonesian() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (settings, want) in [
+            (r#"{}"#, Lang::En),
+            (r#"{"language":"id"}"#, Lang::Id),
+            (r#"{"language":"fr"}"#, Lang::En),
+            (r#"{"language":null}"#, Lang::En),
+        ] {
+            let text = format!(r#"{{"schema":"mandor.app/v0","settings":{settings}}}"#);
+            fs::write(dir.path().join(APP_FILE), text).expect("write");
+            let (c, warn) = AppConfig::load(dir.path());
+            assert!(warn.is_none(), "{settings}");
+            assert_eq!(c.settings.language, want, "{settings}");
+        }
     }
 
     #[test]

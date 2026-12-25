@@ -1,29 +1,31 @@
 <script lang="ts">
+  import { t } from "./i18n";
   import { parse, type Inline } from "./markdown";
 
   let { text }: { text: string } = $props();
   const blocks = $derived(parse(text));
 
-  // The copy button says "Tersalin" (or "Gagal menyalin") for two seconds, then "Salin" again.
-  let shown = $state<{ key: string; label: string } | null>(null);
+  // The copy button says "Copied" (or "Copy failed") for two seconds, then "Copy" again.
+  let shown = $state<{ key: string; ok: boolean } | null>(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Timer cleared when the answer leaves the screen, so it does not fire on a gone component.
   $effect(() => () => clearTimeout(timer));
 
   async function copy(key: string, value: string) {
-    let label = "Tersalin";
+    let ok = true;
     try {
       await navigator.clipboard.writeText(value);
     } catch {
-      label = "Gagal menyalin";
+      ok = false;
     }
     clearTimeout(timer);
-    shown = { key, label };
+    shown = { key, ok };
     timer = setTimeout(() => (shown = null), 2000);
   }
 
   function buttonLabel(key: string): string {
-    return shown?.key === key ? shown.label : "Salin";
+    if (shown?.key !== key) return t("Copy", "Salin");
+    return shown.ok ? t("Copied", "Tersalin") : t("Copy failed", "Gagal menyalin");
   }
 
   // Answer headings sit below the window's own headings: level 1 is aria 4, level 3 and up is aria 6.

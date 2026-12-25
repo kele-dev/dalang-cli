@@ -1,6 +1,7 @@
 //! The tray icon: open the window, how many tasks run, pause the queue, quit. A left
 //! click opens the window.
 
+use mandor_core::tr;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
@@ -15,8 +16,10 @@ const QUIT: &str = "quit";
 
 /// Menu items that change while the app runs.
 pub(crate) struct TrayItems {
+    open: MenuItem<Wry>,
     count: MenuItem<Wry>,
     pause: CheckMenuItem<Wry>,
+    quit: MenuItem<Wry>,
 }
 
 impl std::fmt::Debug for TrayItems {
@@ -26,7 +29,7 @@ impl std::fmt::Debug for TrayItems {
 }
 
 pub(crate) fn create(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, OPEN, "Buka Mandor", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, OPEN, open_text(), true, None::<&str>)?;
     let count = MenuItem::with_id(
         app,
         COUNT,
@@ -34,12 +37,14 @@ pub(crate) fn create(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let pause = CheckMenuItem::with_id(app, PAUSE, "Jeda antrean", true, false, None::<&str>)?;
-    let quit = MenuItem::with_id(app, QUIT, "Keluar", true, None::<&str>)?;
+    let pause = CheckMenuItem::with_id(app, PAUSE, pause_text(), true, false, None::<&str>)?;
+    let quit = MenuItem::with_id(app, QUIT, quit_text(), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &count, &pause, &quit])?;
     app.manage(TrayItems {
+        open,
         count,
         pause: pause.clone(),
+        quit,
     });
 
     let mut builder = TrayIconBuilder::with_id("main")
@@ -72,12 +77,38 @@ pub(crate) fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn count_text(c: Counts) -> String {
+pub(crate) fn open_text() -> &'static str {
+    tr("Open Mandor", "Buka Mandor")
+}
+
+pub(crate) fn pause_text() -> &'static str {
+    tr("Pause the queue", "Jeda antrean")
+}
+
+pub(crate) fn quit_text() -> &'static str {
+    tr("Quit", "Keluar")
+}
+
+pub(crate) fn count_text(c: Counts) -> String {
+    let plural = if c.running == 1 { "" } else { "s" };
     match (c.running, c.queued) {
-        (0, 0) => "Tidak ada tugas berjalan".to_string(),
-        (r, 0) => format!("{r} tugas berjalan"),
-        (r, q) => format!("{r} tugas berjalan, {q} antre"),
+        (0, 0) => tr!("No tasks running", "Tidak ada tugas berjalan"),
+        (r, 0) => tr!("{r} task{plural} running", "{r} tugas berjalan"),
+        (r, q) => tr!(
+            "{r} task{plural} running, {q} queued",
+            "{r} tugas berjalan, {q} antre"
+        ),
     }
+}
+
+/// Writes the menu again after the language changed.
+pub(crate) fn relabel(app: &AppHandle) {
+    if let Some(items) = app.try_state::<TrayItems>() {
+        let _ = items.open.set_text(open_text());
+        let _ = items.pause.set_text(pause_text());
+        let _ = items.quit.set_text(quit_text());
+    }
+    show_counts(app, app.state::<AppState>().engine.counts());
 }
 
 /// Updates the task count, the pause check and the tooltip.

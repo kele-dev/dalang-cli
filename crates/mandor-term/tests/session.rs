@@ -104,5 +104,5 @@ fn a_missing_folder_is_refused() {
     let mut s = spec(ECHO_LINE);
     s.cwd = std::env::temp_dir().join("mandor-term-no-such-folder");
     let err = Terminal::spawn(&s, |_| {}, |_| {}).expect_err("missing folder");
-    assert!(err.contains("tidak ada"), "{err}");
+    assert!(err.contains("does not exist"), "{err}");
 }

@@ -9,6 +9,10 @@ import {
   tileLines,
   tilesOf,
 } from "../src/lib/tiles.ts";
+import { setReader } from "../src/lib/i18n.ts";
+
+// The expected texts are the Indonesian ones.
+setReader(() => "id");
 
 const helper = (role, cli) => ({ role, cli, auth: "subscription", model: null });
 const win = (agent, kind = "edit") => ({ origin: "app", agent, cli: "codex", kind });

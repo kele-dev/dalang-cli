@@ -1,6 +1,7 @@
 <script lang="ts">
-  // The Pekerja tab of the right panel: running and queued tasks of every folder.
+  // The Workers tab of the right panel: running and queued tasks of every folder.
   import { authLabel, CLI_NAMES, folderName, taskAgentLabel, type CliId } from "./api";
+  import { t } from "./i18n";
   import { store } from "./store.svelte";
   import { taskStatus } from "./tasks";
   import Badge from "./ui/Badge.svelte";
@@ -12,14 +13,14 @@
   });
 
   const live = $derived(
-    store.liveAll().map((t) => ({
-      t,
+    store.liveAll().map((info) => ({
+      t: info,
       s: taskStatus(
-        t.phase,
+        info.phase,
         null,
-        store.allEntries[t.project]?.find((e) => e.task_id === t.task_id)?.created,
+        store.allEntries[info.project]?.find((e) => e.task_id === info.task_id)?.created,
         now,
-        store.pendingApprovals(t.task_id).length > 0,
+        store.pendingApprovals(info.task_id).length > 0,
       ),
     })),
   );
@@ -27,28 +28,28 @@
 
 <div class="body">
   {#if !live.length}
-    <p class="muted">Tidak ada tugas yang berjalan atau antre.</p>
+    <p class="muted">{t("No running or queued tasks.", "Tidak ada tugas yang berjalan atau antre.")}</p>
   {:else}
-    {#each live as { t, s } (t.task_id)}
+    {#each live as { t: task, s } (task.task_id)}
       <div class="row">
         <div class="top">
-          <Badge tone={s.tone} dot={t.phase === "running"}>{s.label}</Badge>
-          <code>{taskAgentLabel(t)}</code>
-          <span class="muted small">{CLI_NAMES[t.cli as CliId] ?? t.cli_name} · {authLabel(t.auth)}</span>
+          <Badge tone={s.tone} dot={task.phase === "running"}>{s.label}</Badge>
+          <code>{taskAgentLabel(task)}</code>
+          <span class="muted small">{CLI_NAMES[task.cli as CliId] ?? task.cli_name} · {authLabel(task.auth)}</span>
           <span class="spacer"></span>
-          <button class="small danger" onclick={() => store.cancel(t.task_id)}>Batalkan</button>
+          <button class="small danger" onclick={() => store.cancel(task.task_id)}>{t("Cancel", "Batalkan")}</button>
         </div>
-        <button class="goal" title={t.goal} onclick={() => store.selectTask(t.project, t.task_id)}>
-          <span class="muted">{folderName(t.project)} ·</span> {t.goal}
+        <button class="goal" title={task.goal} onclick={() => store.selectTask(task.project, task.task_id)}>
+          <span class="muted">{folderName(task.project)} ·</span> {task.goal}
         </button>
       </div>
     {/each}
   {/if}
   <div class="foot muted small">
-    {#if store.counts.paused}<span class="warn">Antrean dijeda dari tray.</span>{/if}
-    CLI yang terpasang dan mode login ada di
-    <button class="link" onclick={() => (store.view = "workers")}>halaman Pekerja</button>, token di
-    <button class="link" onclick={() => (store.view = "usage")}>halaman Pemakaian</button>.
+    {#if store.counts.paused}<span class="warn">{t("The queue is paused from the tray.", "Antrean dijeda dari tray.")}</span>{/if}
+    {t("Installed CLIs and login modes are on the", "CLI yang terpasang dan mode login ada di")}
+    <button class="link" onclick={() => (store.view = "workers")}>{t("Workers page", "halaman Pekerja")}</button>, {t("tokens on the", "token di")}
+    <button class="link" onclick={() => (store.view = "usage")}>{t("Usage page", "halaman Pemakaian")}</button>.
   </div>
 </div>
 

@@ -5,7 +5,7 @@
   export interface WorkerTask extends TileTask {
     id: string;
     cli: import("./api").CliId;
-    /** "Codex lewat MCP" for a task a main CLI started. */
+    /** "Codex via MCP" for a task a main CLI started. */
     who: string | null;
     since: number;
     view: TaskView;
@@ -16,14 +16,19 @@
   // One helper's tasks, written like a terminal. It is read only: text, no input.
   import { authLabel, CLI_NAMES, errorText, roleLabel } from "./api";
   import ApprovalCard from "./ApprovalCard.svelte";
+  import { mentionLabel, t } from "./i18n";
   import { store } from "./store.svelte";
   import { clockDuration } from "./tasks";
-  import { recentTasks, STATE_WORDS, tileLines, type Tile } from "./tiles";
+  import { recentTasks, stateWords, tileLines, type Tile } from "./tiles";
 
   let { tile }: { tile: Tile<WorkerTask> } = $props();
 
   const title = $derived(
-    tile.type === "helper" ? `@${tile.mention}` : tile.type === "other" ? "Pekerja lain" : "Tambah pembantu",
+    tile.type === "helper"
+      ? `@${mentionLabel(tile.mention ?? "")}`
+      : tile.type === "other"
+        ? t("Other workers", "Pekerja lain")
+        : t("Add a helper", "Tambah pembantu"),
   );
 
   const shown = $derived(
@@ -33,8 +38,8 @@
     tileLines(
       shown.map(({ task, phase }) => {
         const info = task.view.info!;
-        // A tile of its own helper says who it is; only "Pekerja lain" has to name the agent.
-        const who = task.who ?? (tile.type === "other" ? `@${task.agent}` : undefined);
+        // A tile of its own helper says who it is; only "Other workers" has to name the agent.
+        const who = task.who ?? (tile.type === "other" ? `@${mentionLabel(task.agent)}` : undefined);
         return {
           id: task.id,
           goal: info.goal,
@@ -50,17 +55,17 @@
   );
 
   const running = $derived(tile.tasks.filter((t) => t.view.info?.phase === "running"));
-  /** The one Batalkan stops: the newest that runs. */
+  /** The one Cancel stops: the newest that runs. */
   const active = $derived(running[running.length - 1]);
   const approvals = $derived(
     tile.tasks.flatMap((t) => store.pendingApprovals(t.id).map((request) => ({ taskId: t.id, request }))),
   );
   const summary = $derived.by(() => {
-    if (approvals.length) return "butuh izin";
-    if (active) return "berjalan";
-    if (tile.tasks.some((t) => t.view.info?.phase === "queued")) return "antre";
+    if (approvals.length) return t("needs permission", "butuh izin");
+    if (active) return stateWords("running");
+    if (tile.tasks.some((task) => task.view.info?.phase === "queued")) return stateWords("queued");
     const last = tile.tasks[tile.tasks.length - 1];
-    return last ? (STATE_WORDS[last.view.state] ?? last.view.state) : "siap";
+    return last ? stateWords(last.view.state) : t("ready", "siap");
   });
 
   let now = $state(Date.now());
@@ -125,7 +130,7 @@
       </span>
     {/if}
     {#if active}
-      <button class="small danger" title={active.view.info?.goal} onclick={() => cancel(active.id)}>Batalkan</button>
+      <button class="small danger" title={active.view.info?.goal} onclick={() => cancel(active.id)}>{t("Cancel", "Batalkan")}</button>
     {/if}
   </header>
   {#if error}<div class="bad failed">{error}</div>{/if}
@@ -142,30 +147,34 @@
     >
       {#if tile.type === "add"}
         <p class="muted empty">
-          Tim ini belum punya pembantu. Tambahkan di halaman Tim, lalu kirim tugas dengan @peran dari
-          tab Percakapan.
+          {t(
+            "This team has no helpers yet. Add them on the Team page, then send a task with @role from the Conversation tab.",
+            "Tim ini belum punya pembantu. Tambahkan di halaman Tim, lalu kirim tugas dengan @peran dari tab Percakapan.",
+          )}
         </p>
       {:else if !lines.length}
         <p class="muted empty">
           {#if tile.type === "helper"}
-            Belum ada tugas. Di tab Percakapan, tulis @{tile.mention} lalu tugasnya; agen utama juga bisa
-            mengirimnya lewat MCP.
+            {t(
+              `No tasks yet. In the Conversation tab, write @${mentionLabel(tile.mention ?? "")} and then the task; the main agent can also send it through MCP.`,
+              `Belum ada tugas. Di tab Percakapan, tulis @${mentionLabel(tile.mention ?? "")} lalu tugasnya; agen utama juga bisa mengirimnya lewat MCP.`,
+            )}
           {:else}
-            Tugas yang tidak cocok dengan pembantu mana pun tampil di sini.
+            {t("Tasks that fit no helper show up here.", "Tugas yang tidak cocok dengan pembantu mana pun tampil di sini.")}
           {/if}
         </p>
       {/if}
       {#each lines as l (l.key)}<div class={["line", l.kind]}>{l.text}</div>{/each}
     </div>
     {#if !follow}
-      <button class="small down" onclick={toBottom}>Ke bawah</button>
+      <button class="small down" onclick={toBottom}>{t("To the bottom", "Ke bawah")}</button>
     {/if}
   </div>
 
   {#if approvals.length}
     <div class="approvals">
       {#each approvals as a (`${a.taskId}:${a.request.approval_id}`)}
-        <ApprovalCard taskId={a.taskId} request={a.request} />
+        <ApprovalCard taskId={a.taskId} request={a.request} compact />
       {/each}
     </div>
   {/if}
@@ -175,7 +184,8 @@
   .tile { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
   header {
     display: flex;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 2px 8px;
     align-items: center;
     padding: 4px 10px;
     background: var(--panel);
@@ -199,5 +209,5 @@
   .warn { color: var(--warn); }
   .empty { margin: 8px 0; font-family: var(--sans); }
   .down { position: absolute; right: 14px; bottom: 6px; }
-  .approvals { flex: 0 1 auto; min-height: 0; max-height: 70%; overflow: auto; padding: 0 8px 4px; }
+  .approvals { flex: 0 1 auto; min-height: 0; max-height: 80%; overflow: auto; padding: 0 8px 4px; }
 </style>

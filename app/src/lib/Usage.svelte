@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The Pemakaian page: the tokens and cost of worker runs, per day, model and task.
+  // The Usage page: the tokens and cost of worker runs, per day, model and task.
   import { untrack } from "svelte";
   import { ALL_CLIS, api, authLabel, CLI_NAMES, errorText, folderName, type CliId, type UsageReport } from "./api";
+  import { counted, t } from "./i18n";
   import { store } from "./store.svelte";
   import {
     addTokens,
@@ -16,7 +17,7 @@
   } from "./usage";
 
   const PERIOD_KEY = "mandor.usage.period";
-  /** Height of the largest column of "Semua CLI"; every row uses this scale. */
+  /** Height of the largest column of "All CLIs"; every row uses this scale. */
   const TOTAL_H = 72;
   const CLI_H = 36;
   /** The number of tasks a full report lists. */
@@ -78,7 +79,9 @@
     return max > 0 ? TOTAL_H / max : 0;
   });
   const withYear = $derived(!!chart && chart.list[0]?.from.slice(0, 4) !== report?.until.slice(0, 4));
-  const unit = $derived(chart?.size === 7 ? "minggu" : chart?.size === 28 ? "4 minggu" : "hari");
+  const unit = $derived(
+    chart?.size === 7 ? t("week", "minggu") : chart?.size === 28 ? t("4 weeks", "4 minggu") : t("day", "hari"),
+  );
 
   interface Row {
     name: string;
@@ -90,7 +93,7 @@
   const rows = $derived.by((): Row[] => {
     if (!report || !chart) return [];
     const all: Row = {
-      name: "Semua CLI",
+      name: t("All CLIs", "Semua CLI"),
       total: report.total.total_tokens,
       height: TOTAL_H,
       values: chart.list.map((b) => b.total),
@@ -126,15 +129,20 @@
   });
 
   const range = (b: Bucket) =>
-    b.from === b.to ? formatDay(b.from, withYear) : `${formatDay(b.from, withYear)} sampai ${formatDay(b.to, withYear)}`;
+    b.from === b.to
+      ? formatDay(b.from, withYear)
+      : `${formatDay(b.from, withYear)} ${t("to", "sampai")} ${formatDay(b.to, withYear)}`;
 
   function rowLabel(row: Row): string {
     let best = -1;
     row.values.forEach((v, i) => {
       if (v !== null && v > (row.values[best] ?? 0)) best = i;
     });
-    const largest = best < 0 ? "" : `, ${unit} terbesar ${range(chart!.list[best]!)}: ${formatTokens(row.values[best]!)}`;
-    return `${row.name}: total ${formatTokens(row.total)} token${largest}`;
+    const largest =
+      best < 0
+        ? ""
+        : `, ${t(`largest ${unit}`, `${unit} terbesar`)} ${range(chart!.list[best]!)}: ${formatTokens(row.values[best]!)}`;
+    return `${row.name}: total ${formatTokens(row.total)} ${t("tokens", "token")}${largest}`;
   }
 
   function hover(e: PointerEvent, bucket: Bucket) {
@@ -150,16 +158,16 @@
 
   /** Each task with the folder of its conversation, when this window lists it. */
   const tasks = $derived(
-    (report?.tasks ?? []).map((t) => ({
-      t,
-      folder: Object.entries(store.allEntries).find(([, list]) => list.some((e) => e.task_id === t.task_id))?.[0],
+    (report?.tasks ?? []).map((task) => ({
+      t: task,
+      folder: Object.entries(store.allEntries).find(([, list]) => list.some((e) => e.task_id === task.task_id))?.[0],
     })),
   );
 </script>
 
 <div class="page">
   <div class="inner">
-    <div class="periods" role="group" aria-label="Rentang waktu">
+    <div class="periods" role="group" aria-label={t("Time range", "Rentang waktu")}>
       {#each PERIODS as p (p.id)}
         <button aria-pressed={period === p.id} onclick={() => choose(p.id)}>{p.label}</button>
       {/each}
@@ -168,38 +176,39 @@
     {#if error}
       <section>
         <p class="bad">{error}</p>
-        <button onclick={() => load(period)}>Coba lagi</button>
+        <button onclick={() => load(period)}>{t("Try again", "Coba lagi")}</button>
       </section>
     {:else if !report}
-      <section><p class="muted">Memuat pemakaian…</p></section>
+      <section><p class="muted">{t("Loading usage…", "Memuat pemakaian…")}</p></section>
     {:else}
       <div class={{ stale: loading }}>
         {#if !report.total.runs}
           <section>
-            <p>Belum ada tugas pekerja di rentang ini.</p>
+            <p>{t("No worker tasks in this range yet.", "Belum ada tugas pekerja di rentang ini.")}</p>
             {#if shown?.period === "all"}
-              <p class="muted">Kirim tugas dari percakapan; pemakaiannya muncul di sini setelah tugas selesai.</p>
+              <p class="muted">{t("Send a task from the conversation; its usage shows up here when it finishes.", "Kirim tugas dari percakapan; pemakaiannya muncul di sini setelah tugas selesai.")}</p>
             {:else}
-              <button onclick={() => choose("all")}>Lihat semua waktu</button>
+              <button onclick={() => choose("all")}>{t("See all time", "Lihat semua waktu")}</button>
             {/if}
           </section>
         {:else}
           <section>
-            <p class="total"><strong>{formatTokens(report.total.total_tokens)}</strong> <span class="muted">token</span></p>
+            <p class="total"><strong>{formatTokens(report.total.total_tokens)}</strong> <span class="muted">{t("tokens", "token")}</span></p>
             <p class="muted">
-              {formatTokens(report.total.runs)} run ·
+              {counted(report.total.runs, "run", t("runs", "run"))} ·
               {#if report.total.cost_usd === null}
-                biaya tidak dilaporkan
+                {t("cost not reported", "biaya tidak dilaporkan")}
               {:else}
-                {formatCostTotal(report.total.cost_usd)} perkiraan ({formatTokens(report.total.runs - report.total.runs_without_cost)} dari
-                {formatTokens(report.total.runs)} run)
+                {formatCostTotal(report.total.cost_usd)}
+                {t("estimated", "perkiraan")} ({formatTokens(report.total.runs - report.total.runs_without_cost)} {t("of", "dari")}
+                {counted(report.total.runs, "run", t("runs", "run"))})
               {/if}
             </p>
           </section>
 
           {#if chart}
             <section>
-              <h2>Token per {unit}</h2>
+              <h2>{t("Tokens per", "Token per")} {unit}</h2>
               <div class="chart" bind:this={chartEl} bind:clientWidth={chartW}>
                 {#each rows as row (row.name)}
                   <div class="line">
@@ -231,7 +240,7 @@
                     style:top="{tip.y}px"
                   >
                     <div class="muted">{range(tip.bucket)}</div>
-                    <div><strong>{formatTokens(tip.bucket.total)}</strong> token</div>
+                    <div><strong>{formatTokens(tip.bucket.total)}</strong> {t("tokens", "token")}</div>
                     {#each ALL_CLIS.filter((c) => tip?.bucket.clis[c]) as c (c)}
                       <div><strong>{formatTokens(tip.bucket.clis[c] ?? null)}</strong> <span class="muted">{CLI_NAMES[c]}</span></div>
                     {/each}
@@ -239,13 +248,13 @@
                 {/if}
               </div>
               <details>
-                <summary>Lihat angkanya</summary>
+                <summary>{t("See the numbers", "Lihat angkanya")}</summary>
                 <div class="scroll">
                   <table class="grid">
                     <thead>
                       <tr>
-                        <th>Tanggal</th>
-                        <th class="num">Run</th>
+                        <th>{t("Date", "Tanggal")}</th>
+                        <th class="num">{t("Runs", "Run")}</th>
                         <th class="num">Total</th>
                         {#each ran as c (c)}<th class="num">{CLI_NAMES[c]}</th>{/each}
                       </tr>
@@ -273,20 +282,20 @@
                 <thead>
                   <tr>
                     <th>Model</th>
-                    <th class="num">Run</th>
-                    <th class="num">Input baru</th>
-                    <th class="num">Cache dibaca</th>
-                    <th class="num">Cache ditulis</th>
+                    <th class="num">{t("Runs", "Run")}</th>
+                    <th class="num">{t("New input", "Input baru")}</th>
+                    <th class="num">{t("Cache read", "Cache dibaca")}</th>
+                    <th class="num">{t("Cache written", "Cache ditulis")}</th>
                     <th class="num">Output</th>
                     <th class="num">Total</th>
-                    {#if hasCost}<th class="num">Biaya</th>{/if}
+                    {#if hasCost}<th class="num">{t("Cost", "Biaya")}</th>{/if}
                   </tr>
                 </thead>
                 <tbody>
                   {#each report.models as m (JSON.stringify([m.cli, m.model, m.auth_mode]))}
                     <tr>
                       <td class="model">
-                        <strong>{m.model ?? "model tidak dilaporkan"}</strong>
+                        <strong>{m.model ?? t("model not reported", "model tidak dilaporkan")}</strong>
                         <div class="muted">{CLI_NAMES[m.cli]} · {authLabel(m.auth_mode)}</div>
                       </td>
                       <td class="num">{formatTokens(m.runs)}</td>
@@ -304,23 +313,25 @@
           </section>
 
           <section>
-            <h2>{report.tasks.length === TASKS ? `${TASKS} tugas terbesar` : "Tugas terbesar"}</h2>
+            <h2>{report.tasks.length === TASKS
+              ? t(`${TASKS} largest tasks`, `${TASKS} tugas terbesar`)
+              : t("Largest tasks", "Tugas terbesar")}</h2>
             <ul class="tasks">
-              {#each tasks as { t, folder } (t.task_id)}
+              {#each tasks as { t: task, folder } (task.task_id)}
                 <li>
                   <div class="what">
                     {#if folder !== undefined}
-                      <button class="goal" title={t.goal} onclick={() => store.selectTask(folder, t.task_id)}>
-                        {t.goal || "(tanpa judul)"}
+                      <button class="goal" title={task.goal} onclick={() => store.selectTask(folder, task.task_id)}>
+                        {task.goal || t("(untitled)", "(tanpa judul)")}
                       </button>
                     {:else}
-                      <div class="goal" title={t.goal}>{t.goal || "(tanpa judul)"}</div>
+                      <div class="goal" title={task.goal}>{task.goal || t("(untitled)", "(tanpa judul)")}</div>
                     {/if}
                     <div class="muted meta">
-                      {[folderName(t.cwd), CLI_NAMES[t.cli], t.models.join(", "), formatDay(t.day, true)].filter(Boolean).join(" · ")}
+                      {[folderName(task.cwd), CLI_NAMES[task.cli], task.models.join(", "), formatDay(task.day, true)].filter(Boolean).join(" · ")}
                     </div>
                   </div>
-                  <span class="sum">{formatTokens(t.total_tokens)}</span>
+                  <span class="sum">{formatTokens(task.total_tokens)}</span>
                 </li>
               {/each}
             </ul>
@@ -328,17 +339,19 @@
 
           <section>
             <ul class="notes muted">
-              <li>Angka berasal dari laporan tiap CLI di akhir tugas. Hari mengikuti jam komputer ini.</li>
+              <li>{t("The numbers come from each CLI's report at the end of a task. Days follow this computer's clock.", "Angka berasal dari laporan tiap CLI di akhir tugas. Hari mengikuti jam komputer ini.")}</li>
               {#if report.total.runs_without_tokens > 0}
                 <li>
-                  {formatTokens(report.total.runs_without_tokens)} dari {formatTokens(report.total.runs)} run tidak melaporkan token, jadi tidak
-                  ikut dihitung.
+                  {t(
+                    `${formatTokens(report.total.runs_without_tokens)} of ${counted(report.total.runs, "run", "runs")} did not report tokens, so they are not counted.`,
+                    `${formatTokens(report.total.runs_without_tokens)} dari ${formatTokens(report.total.runs)} run tidak melaporkan token, jadi tidak ikut dihitung.`,
+                  )}
                 </li>
               {/if}
               {#if report.total.cost_usd !== null}
-                <li>Biaya adalah perkiraan CLI, atau token dikali harga di config.toml. Ini bukan tagihan. Di mode Langganan, itu bukan uang yang kamu bayar.</li>
+                <li>{t("Cost is the CLI's estimate, or tokens times the price in config.toml. It is not a bill. In Subscription mode, it is not money you pay.", "Biaya adalah perkiraan CLI, atau token dikali harga di config.toml. Ini bukan tagihan. Di mode Langganan, itu bukan uang yang kamu bayar.")}</li>
               {/if}
-              <li>Percakapan di tab Terminal tidak tercatat di sini.</li>
+              <li>{t("Conversations in the Terminal tab are not recorded here.", "Percakapan di tab Terminal tidak tercatat di sini.")}</li>
             </ul>
           </section>
         {/if}

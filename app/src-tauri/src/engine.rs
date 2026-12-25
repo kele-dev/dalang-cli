@@ -19,7 +19,7 @@ use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
 use mandor_core::{
     AgentEvent, ApplyMode, ApprovalAnswer, AuthMode, CliId, ContextRef, TaskKind, Timeouts,
-    WorkerResult, Ymd,
+    WorkerResult, Ymd, tr,
 };
 use mandor_runner::{LiveInput, Runner, TaskRequest};
 use mandor_store::Origin;
@@ -382,11 +382,15 @@ impl Engine {
     ) -> Result<TaskInfo, String> {
         let goal = goal.trim().to_string();
         if goal.is_empty() {
-            return Err("Tulis tugasnya setelah nama agen".into());
+            return Err(tr!(
+                "Write the task after the agent's name",
+                "Tulis tugasnya setelah nama agen"
+            ));
         }
         let issues = team::check_team(team, policy_ctx(&self.runner()));
         if !team::is_valid(&issues) {
-            return Err(format!(
+            return Err(tr!(
+                "The team {} does not pass the ToS check yet; open Team to fix it",
                 "Tim {} belum lolos pemeriksaan ToS; buka Tim untuk memperbaikinya",
                 team.name
             ));
@@ -394,20 +398,21 @@ impl Engine {
         let index = match team::resolve_mention(team, mention) {
             Some(Target::Helper(i)) => i,
             Some(Target::Main) => {
-                return Err(
+                return Err(tr!(
+                    "The main agent is in the Terminal tab. Send tasks to a helper with @role",
                     "Agen utama ada di tab Terminal. Kirim tugas ke agen pembantu dengan @peran"
-                        .into(),
-                );
+                ));
             }
             None => {
                 let names = team::helper_mentions(team)
                     .iter()
-                    .map(|m| format!("@{m}"))
+                    .map(|m| format!("@{}", team::mention_label(m)))
                     .collect::<Vec<_>>()
                     .join(", ");
-                return Err(format!(
+                return Err(tr!(
+                    "No agent @{} in the team {}. Choose from: {names}",
                     "Tidak ada agen @{} di Tim {}. Pilihannya: {names}",
-                    mention.trim_start_matches('@'),
+                    team::mention_label(mention.trim_start_matches('@')),
                     team.name
                 ));
             }
@@ -415,10 +420,11 @@ impl Engine {
         let helper = team
             .helpers
             .get(index)
-            .ok_or_else(|| "agen tidak ditemukan".to_string())?;
+            .ok_or_else(|| tr!("agent not found", "agen tidak ditemukan"))?;
         let writes = helper.role.writes();
         if writes && options.mode == WriteMode::ReadOnly {
-            return Err(format!(
+            return Err(tr!(
+                "This folder is read only, so the task for the {} was not sent. Press Shift+Tab to change the mode",
                 "Folder ini dalam mode baca saja, jadi tugas untuk {} tidak dikirim. Tekan Shift+Tab untuk mengganti mode",
                 helper.role.label()
             ));
@@ -426,7 +432,7 @@ impl Engine {
         let setup = if writes { options.setup.clone() } else { None };
         let (scope, accept, apply) = if writes {
             let scope = mandor_core::scope::normalize_all(&options.scope)
-                .map_err(|e| format!("Scope tidak valid: {}", e.message))?;
+                .map_err(|e| tr!("Invalid scope: {}", "Scope tidak valid: {}", e.message))?;
             let apply = match options.mode {
                 WriteMode::Auto => ApplyMode::Auto,
                 _ => ApplyMode::Manual,
@@ -557,22 +563,40 @@ impl Engine {
     }
 }
 
-/// The message of a failed apply, undo or discard, in Indonesian for the window. The
-/// runner's English text follows in brackets.
+/// The message of a failed apply, undo or discard, for the window. The runner's text
+/// follows in brackets.
 pub(crate) fn explain_change_error(e: &mandor_core::MandorError) -> String {
     let m = &e.message;
     let plain = if m.starts_with("cannot undo") {
-        "Undo tidak bisa: file-nya sudah berubah lagi sejak diterapkan. Tidak ada yang diubah."
+        tr(
+            "Cannot undo: the files changed again after they were applied. Nothing was changed.",
+            "Undo tidak bisa: file-nya sudah berubah lagi sejak diterapkan. Tidak ada yang diubah.",
+        )
     } else if m.starts_with("cannot apply") {
-        "Belum bisa diterapkan: foldermu berubah di tempat yang sama. Tidak ada yang ditimpa."
+        tr(
+            "Cannot apply yet: your folder changed in the same places. Nothing was overwritten.",
+            "Belum bisa diterapkan: foldermu berubah di tempat yang sama. Tidak ada yang ditimpa.",
+        )
     } else if m.contains("outside the scope") {
-        "Ada file di luar scope. Pilih Terapkan semua kalau kamu tetap mau."
+        tr(
+            "Some files are outside the scope. Choose Apply all if you still want them.",
+            "Ada file di luar scope. Pilih Terapkan semua kalau kamu tetap mau.",
+        )
     } else if m.contains("undo them first") {
-        "Perubahan ini sudah diterapkan. Undo dulu sebelum membuangnya."
+        tr(
+            "These changes are already applied. Undo them before you discard them.",
+            "Perubahan ini sudah diterapkan. Undo dulu sebelum membuangnya.",
+        )
     } else if m.contains("another apply or undo") {
-        "Masih ada terapkan atau undo lain yang berjalan. Coba lagi sebentar."
+        tr(
+            "Another apply or undo is still running. Try again in a moment.",
+            "Masih ada terapkan atau undo lain yang berjalan. Coba lagi sebentar.",
+        )
     } else if m.contains("behind a link to another folder") {
-        "Ada file yang lewat link ke folder lain. Demi keamanan, Mandor tidak mengubahnya."
+        tr(
+            "A file goes through a link to another folder. To be safe, Mandor does not change it.",
+            "Ada file yang lewat link ke folder lain. Demi keamanan, Mandor tidak mengubahnya.",
+        )
     } else {
         return m.clone();
     };

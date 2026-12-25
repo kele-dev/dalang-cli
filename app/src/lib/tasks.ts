@@ -1,6 +1,7 @@
 // Plain helpers for the task list and the "file berubah" card: a task's status in a few
 // words, times, and a compact folder tree of changed files.
 import type { FileDiff, WriteOutcome } from "./api";
+import { t } from "./i18n.ts";
 
 export type Tone = "accent" | "ok" | "bad" | "warn" | "muted";
 
@@ -14,7 +15,7 @@ export interface Status {
 
 /**
  * A task's status, from its run state and the record of its changes. Changes that wait
- * for Terapkan or Buang count as "Menunggu kamu", whatever the run state.
+ * for Apply or Discard count as "Waiting for you", whatever the run state.
  */
 export function taskStatus(
   state: string | undefined,
@@ -23,56 +24,64 @@ export function taskStatus(
   now = Date.now(),
   waitingApproval = false,
 ): Status {
-  if (waitingApproval && state === "running") return { label: "Butuh izin", tone: "warn", group: "needs_you" };
+  if (waitingApproval && state === "running") return { label: t("Needs permission", "Butuh izin"), tone: "warn", group: "needs_you" };
   if (write && (write.state === "pending" || write.state === "conflict")) {
-    return { label: write.state === "conflict" ? "Bentrok" : "Menunggu kamu", tone: "warn", group: "needs_you" };
+    return { label: write.state === "conflict" ? t("Conflict", "Bentrok") : t("Waiting for you", "Menunggu kamu"), tone: "warn", group: "needs_you" };
   }
   switch (state) {
     case "running":
-      return { label: startedAt ? `Jalan ${shortDuration(now - startedAt)}` : "Jalan", tone: "accent", group: "active" };
+      const running = t("Running", "Jalan");
+      return { label: startedAt ? `${running} ${shortDuration(now - startedAt)}` : running, tone: "accent", group: "active" };
     case "queued":
-      return { label: "Antre", tone: "muted", group: "active" };
+      return { label: t("Queued", "Antre"), tone: "muted", group: "active" };
     case "ok":
-      return { label: "Selesai", tone: "ok", group: "done" };
+      return { label: t("Done", "Selesai"), tone: "ok", group: "done" };
     case "cancelled":
-      return { label: "Dibatalkan", tone: "muted", group: "done" };
+      return { label: t("Cancelled", "Dibatalkan"), tone: "muted", group: "done" };
     case "failed":
     case "timeout":
     case "denied":
     case "unavailable":
-      return { label: "Gagal", tone: "bad", group: "done" };
+      return { label: t("Failed", "Gagal"), tone: "bad", group: "done" };
     case "detached":
-      return { label: "Tidak diikuti", tone: "muted", group: "done" };
+      return { label: t("Not followed", "Tidak diikuti"), tone: "muted", group: "done" };
     default:
       return { label: "?", tone: "muted", group: "done" };
   }
 }
 
-/** "45d", "3m", "2j", "4h": a duration in its largest whole unit. */
+// Units: "45s 3m 2h 4d" in English, "45d 3m 2j 4h" in Indonesian.
+const seconds = (n: number) => `${n}${t("s", "d")}`;
+const hours = (n: number) => `${n}${t("h", "j")}`;
+const days = (n: number) => `${n}${t("d", "h")}`;
+
+/** "45s", "3m", "2h", "4d": a duration in its largest whole unit. */
 export function shortDuration(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${s}d`;
+  if (s < 60) return seconds(s);
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}j`;
-  return `${Math.floor(h / 24)}h`;
+  if (h < 24) return hours(h);
+  return days(Math.floor(h / 24));
 }
 
-/** "45d", "2m 14d", "1j 5m": a duration in its two largest units. */
+/** "45s", "2m 14s", "1h 5m": a duration in its two largest units. */
 export function clockDuration(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 60) return `${s}d`;
+  if (s < 60) return seconds(s);
   const m = Math.floor(s / 60);
-  if (m < 60) return s % 60 ? `${m}m ${s % 60}d` : `${m}m`;
+  if (m < 60) return s % 60 ? `${m}m ${seconds(s % 60)}` : `${m}m`;
   const h = Math.floor(m / 60);
-  return m % 60 ? `${h}j ${m % 60}m` : `${h}j`;
+  return m % 60 ? `${hours(h)} ${m % 60}m` : hours(h);
 }
 
-/** "baru saja", "5m lalu", "2j lalu", "3h lalu". */
+/** "just now", "5m ago", "2h ago", "3d ago". */
 export function ago(at: number, now = Date.now()): string {
   const ms = now - at;
-  return ms < 60_000 ? "baru saja" : `${shortDuration(ms)} lalu`;
+  if (ms < 60_000) return t("just now", "baru saja");
+  const d = shortDuration(ms);
+  return t(`${d} ago`, `${d} lalu`);
 }
 
 export interface DiffStat {

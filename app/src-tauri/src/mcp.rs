@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
 use mandor_core::spec::TaskSpec;
-use mandor_core::{AgentEvent, WriteOutcome};
+use mandor_core::{AgentEvent, WriteOutcome, tr};
 use mandor_mcp::TaskHost;
 use mandor_mcp::pipe::Descriptor;
 use mandor_runner::{Finished, Runner, Task, TaskRequest};
@@ -26,13 +26,20 @@ pub(crate) const EVENT_CHANGE: &str = "mandor://change";
 #[derive(Debug, Default)]
 pub(crate) struct PipeState {
     descriptor: OnceLock<Descriptor>,
-    warning: OnceLock<String>,
+    /// Why the pipe could not start: the error alone, so that the line around it follows
+    /// the language chosen later.
+    failure: OnceLock<String>,
 }
 
 impl PipeState {
     /// The line the window shows when the pipe could not start.
-    pub fn warning(&self) -> Option<&str> {
-        self.warning.get().map(String::as_str)
+    pub fn warning(&self) -> Option<String> {
+        self.failure.get().map(|e| {
+            tr!(
+                "Tasks from the main CLI cannot show in this window ({e}); mandor mcp still works on its own",
+                "Tugas dari CLI utama tidak bisa tampil di jendela ini ({e}); mandor mcp tetap jalan sendiri"
+            )
+        })
     }
 
     /// Deletes the descriptor file, so `mandor mcp` stops finding this app.
@@ -46,8 +53,8 @@ impl PipeState {
         let _ = self.descriptor.set(d);
     }
 
-    fn warn(&self, text: String) {
-        let _ = self.warning.set(text);
+    pub(crate) fn fail(&self, error: String) {
+        let _ = self.failure.set(error);
     }
 }
 
@@ -164,9 +171,7 @@ pub(crate) fn start(app: &AppHandle) {
         Ok(listener) => {
             tauri::async_runtime::spawn(mandor_mcp::pipe::serve(listener, server));
         }
-        Err(e) => state.pipe.warn(format!(
-            "Tugas dari CLI utama tidak bisa tampil di jendela ini ({e}); mandor mcp tetap jalan sendiri"
-        )),
+        Err(e) => state.pipe.fail(e.to_string()),
     }
 }
 

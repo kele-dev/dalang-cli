@@ -1,5 +1,48 @@
 // Who gets a message, which earlier tasks it carries, and the message box's text helpers.
 // Pure functions: no Svelte, no DOM, so node can test them (tests/recipient.test.mjs).
+// Typed names and commands, in either language, become the stored ones here.
+import { isAgentName, mentionId, mentionLabel, t } from "./i18n.ts";
+
+/** A slash command: the name the code uses (the English one), then the Indonesian one. */
+const COMMAND_NAMES = [
+  ["help", "help"],
+  ["use", "pakai"],
+  ["new", "baru"],
+  ["limit", "batas"],
+  ["budget", "anggaran"],
+  ["mode", "mode"],
+  ["tasks", "tasks"],
+  ["cancel", "cancel"],
+  ["workers", "workers"],
+  ["team", "tim"],
+  ["config", "config"],
+  ["clear", "clear"],
+  ["undo", "undo"],
+  ["diff", "diff"],
+  ["check", "cek"],
+  ["setup", "setup"],
+  ["permissions", "izin"],
+  ["usage", "usage"],
+] as const;
+
+export type CommandId = (typeof COMMAND_NAMES)[number][0];
+
+/** The command a typed name means, in either language; null when unknown. */
+export function commandId(name: string): CommandId | null {
+  const n = name.toLowerCase();
+  return COMMAND_NAMES.find(([en, id]) => en === n || id === n)?.[0] ?? null;
+}
+
+/** The name shown in the chosen language. */
+export function commandName(command: CommandId): string {
+  const names = COMMAND_NAMES.find(([en]) => en === command)!;
+  return t(names[0], names[1]);
+}
+
+/** The argument that takes a setting away: "/limit remove", "/batas hapus". */
+export function isRemoveWord(arg: string): boolean {
+  return ["remove", "hapus"].includes(arg.toLowerCase());
+}
 
 export interface RecipEntry {
   task_id: string;
@@ -52,11 +95,25 @@ export function parseLine(
   const raw = m[1] ?? "";
   const word = raw.replace(/[,;:!?.]+$/, "");
   const name = word.toLowerCase();
-  const agent = name === "utama" || team.includes(name) ? name : byCli.get(name);
+  const id = mentionId(name);
+  const agent = id === "utama" || team.includes(id) ? id : byCli.get(name);
   if (agent) return { agent, goal: m[2] ?? "", unknown: null };
   // A path stays part of the goal.
   if (/[/\\.]/.test(word) || picked.has(raw) || picked.has(word)) return { agent: null, goal: line, unknown: null };
   return { agent: null, goal: line, unknown: word || raw };
+}
+
+/**
+ * History lines (oldest first) with a leading agent name shown in the chosen language, then
+ * without duplicates: the newest one stays. Paths and unknown words stay as they are.
+ */
+export function historyLines(lines: string[]): string[] {
+  const shown = lines.map((line) =>
+    line.replace(/^@([a-z]+\d*)(?=[,;:!?.]*(?:\s|$))/i, (whole, name: string) =>
+      isAgentName(name) ? `@${mentionLabel(mentionId(name))}` : whole,
+    ),
+  );
+  return shown.filter((line, i) => shown.lastIndexOf(line) === i);
 }
 
 /** The entries of the file list that hold `query`, so an old list never fits a newer word. */
@@ -101,7 +158,7 @@ export function applyPick(text: string, w: Word, name: string): { text: string; 
   return { text: text.slice(0, w.start) + rep + after, caret: w.start + rep.length };
 }
 
-/** /batas: a whole number of minutes, 1 to 600. */
+/** /limit: a whole number of minutes, 1 to 600. */
 export function parseMinutes(s: string): number | null {
   const t = s.trim();
   if (!/^\d+$/.test(t)) return null;
@@ -109,8 +166,12 @@ export function parseMinutes(s: string): number | null {
   return n >= 1 && n <= 600 ? n : null;
 }
 
-/** /anggaran: USD above 0; a comma is read as a decimal point. */
+/**
+ * /budget: USD above 0; a comma is read as a decimal point. A separator before exactly three
+ * digits could also mean thousands ("1.000", "1,000"), so that is refused; "0.125" is not.
+ */
 export function parseBudget(s: string): number | null {
+  if (/^\s*[1-9]\d*[.,]\d{3}(?!\d)/.test(s)) return null;
   const t = s.trim().replace(",", ".");
   if (!/^\d+(\.\d+)?$/.test(t)) return null;
   const n = Number(t);
@@ -126,7 +187,8 @@ export function scopeOf(goal: string, team: string[]): string[] {
   for (const s of goal.matchAll(/(?:^|\s)@([^\s@]+)/g)) {
     const w = (s[1] ?? "").replace(/[,;:!?)\]"'.]+$/, "");
     const low = w.toLowerCase();
-    if (!w || low === "utama" || team.includes(low) || out.includes(w)) continue;
+    const id = mentionId(low);
+    if (!w || id === "utama" || team.includes(id) || out.includes(w)) continue;
     out.push(w);
   }
   return out;

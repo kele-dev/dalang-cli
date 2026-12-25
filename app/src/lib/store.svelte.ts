@@ -11,6 +11,7 @@ import {
   type ChangeAction,
   type Project,
   type ProjectFileSuggestion,
+  type Settings,
   type TaskContextRef,
   type TaskInfo,
   type Team,
@@ -18,7 +19,12 @@ import {
   type WriteMode,
   type WriteOutcome,
 } from "./api";
+import { lang, mentionLabel, t } from "./i18n";
+import { applyLang } from "./i18n.svelte";
+import { historyLines } from "./recipient";
+import { termStatus } from "./termstate.svelte";
 import { appendStep, MAIN_SHARE } from "./tiles";
+import { updater } from "./updater.svelte";
 
 export interface Entry {
   task_id: string;
@@ -120,7 +126,7 @@ class AppStore {
   entries: Entry[] = $state([]);
   /** The conversation of every folder in the list, for the sidebar. */
   allEntries: Record<string, Entry[]> = $state({});
-  /** The task picked in the sidebar or with "Buka diff"; the Diff panel shows it. */
+  /** The task picked in the sidebar or with "Open diff"; the Diff panel shows it. */
   focusTask: string | null = $state(null);
   /** The Diff panel scrolls to this file once, then clears it. */
   focusFile: string | null = $state(null);
@@ -133,8 +139,10 @@ class AppStore {
   tileMain = $state(UI.tileMain);
   tileRows: number[] = $state(UI.tileRows);
   tasks: Record<string, TaskView> = $state({});
-  /** The newest record of each task's changes, after Terapkan, Buang or Undo. */
+  /** The newest record of each task's changes, after Apply, Discard or Undo. */
   changes: Record<string, WriteOutcome> = $state({});
+  /** The message box's text of each folder; it stays when another page is opened. */
+  drafts: Record<string, string> = $state({});
   /** The undo list is open (/undo, or Esc twice). */
   showUndo = $state(false);
   /** What the middle column shows: the conversation or the main agent's terminal. */
@@ -143,11 +151,11 @@ class AppStore {
   projectFile: ProjectFileSuggestion | null = $state(null);
   showFirstRun = $state(false);
   confirmQuit = $state(false);
-  /** A Tim to open in the editor (id, or "new:<template>"). */
+  /** A team to open in the editor (id, or "new:<template>"). */
   editTeam: string | null = $state(null);
   /** Today's tokens for the status line, null while unknown. */
   usageToday: number | null = $state(null);
-  /** Goes up when the usage may have changed; the Pemakaian page reloads then. */
+  /** Goes up when the usage may have changed; the Usage page reloads then. */
   usageTick = $state(0);
   private usageRequest = 0;
 
@@ -179,7 +187,7 @@ class AppStore {
       this.counts = e.payload;
       this.confirmQuit = true;
     });
-    // A click on a Windows notification: open the task, or the Pekerja tab if its folder is gone.
+    // A click on a Windows notification: open the task, or the Workers tab if its folder is gone.
     await listen<{ project: string; task_id: string }>("mandor://open-task", async (e) => {
       if (this.projects.some((p) => p.path === e.payload.project)) {
         await this.selectTask(e.payload.project, e.payload.task_id);
@@ -191,6 +199,7 @@ class AppStore {
     setInterval(() => this.refreshUsage(), USAGE_REFRESH_MS);
     try {
       this.info = await api.appInfo();
+      applyLang(this.info.settings.language);
       this.showFirstRun = !this.info.settings.first_run_done;
       await Promise.all([this.loadTeams(), this.loadProjects()]);
       // MCP tasks seen before the project list was loaded got no entry then.
@@ -219,6 +228,28 @@ class AppStore {
       () => null,
     );
     if (mine === this.usageRequest) this.usageToday = total;
+  }
+
+  /** Saves the app settings. A new language also reads again what Rust had worded. */
+  async saveSettings(patch: Partial<Settings>) {
+    if (!this.info) return;
+    const before = lang();
+    const settings = await api.saveSettings({ ...this.info.settings, ...patch });
+    this.info.settings = settings;
+    applyLang(settings.language);
+    if (lang() === before) return;
+    // Texts of the old language that are kept: errors, and a terminal that could not start
+    // (the next visit tries again).
+    this.error = null;
+    updater.error = null;
+    if (Object.values(termStatus).some((s) => s.state === "failed")) {
+      // Loaded already: a terminal has failed.
+      void import("./terminal.svelte").then((m) => m.terms.dropFailed());
+    }
+    this.info = await api.appInfo();
+    await this.loadTeams();
+    if (this.current) await this.loadProjectFile(this.current);
+    if (updater.last?.state === "off" || updater.last?.state === "failed") void updater.check();
   }
 
   async loadTeams() {
@@ -261,7 +292,7 @@ class AppStore {
     if (this.current === path) this.projectFile = found;
   }
 
-  /** Pakai or Abaikan on the mandor.json question. */
+  /** Use or Ignore on the mandor.json question. */
   async answerProjectFile(useIt: boolean) {
     const f = this.projectFile;
     if (!this.current || !f) return;
@@ -370,6 +401,7 @@ class AppStore {
     localStorage.removeItem(pickKey(path));
     localStorage.removeItem(markKey(path));
     delete this.allEntries[path];
+    delete this.drafts[path];
     if (this.current === path) {
       this.current = null;
       this.entries = [];
@@ -385,16 +417,14 @@ class AppStore {
   }
 
   async send(mention: string, goal: string, scope: string[] = [], context: TaskContextRef[] = []) {
-    if (!this.current) throw new Error("Buka folder proyek dulu");
-    const info = await api.startTask(this.current, mention, goal, scope, context);
+    // The folder may change while the task starts: the entry belongs to the one it was sent in.
+    const project = this.current;
+    if (!project) throw new Error(t("Open a project folder first", "Buka folder proyek dulu"));
+    const info = await api.startTask(project, mention, goal, scope, context);
     this.onTask(info);
-    this.saveEntries(
-      this.current,
-      [...this.entries, { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now() }].slice(
-        -MAX_ENTRIES,
-      ),
-    );
-    this.pushHistory(`@${info.agent} ${goal}`);
+    const entry = { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now() };
+    this.saveEntries(project, [...(this.allEntries[project] ?? []), entry].slice(-MAX_ENTRIES));
+    this.pushHistory(project, `@${mentionLabel(info.agent)} ${goal}`);
   }
 
   /** Adds a message to a running task. False when its worker cannot take one. */
@@ -425,7 +455,7 @@ class AppStore {
     return this.changes[taskId] ?? this.tasks[taskId]?.info?.result?.write ?? null;
   }
 
-  /** Terapkan, Buang or Undo. Throws the message to show when it fails. */
+  /** Apply, Discard or Undo. Throws the message to show when it fails. */
   async act(taskId: string, action: ChangeAction) {
     try {
       this.changes[taskId] = await api.changeAction(taskId, action);
@@ -471,7 +501,7 @@ class AppStore {
       .filter((i): i is TaskInfo => !!i && i.phase !== "done" && i.project === this.current);
   }
 
-  /** The agent picked with /pakai in a folder; null when none. */
+  /** The agent picked with /use in a folder; null when none. */
   pickOf(project: string): string | null {
     return localStorage.getItem(pickKey(project));
   }
@@ -481,7 +511,7 @@ class AppStore {
     else localStorage.removeItem(pickKey(project));
   }
 
-  /** The time of the last /baru in a folder; 0 when none. Tasks before it are not context. */
+  /** The time of the last /new in a folder; 0 when none. Tasks before it are not context. */
   markOf(project: string): number {
     return Number(localStorage.getItem(markKey(project))) || 0;
   }
@@ -502,20 +532,20 @@ class AppStore {
     this.focusTask = null;
   }
 
-  history(): string[] {
-    if (!this.current) return [];
+  /** The sent lines of a folder, oldest first, with agent names in the chosen language. */
+  history(project = this.current): string[] {
+    if (!project) return [];
     try {
-      return JSON.parse(localStorage.getItem(historyKey(this.current)) ?? "[]") as string[];
+      return historyLines(JSON.parse(localStorage.getItem(historyKey(project)) ?? "[]") as string[]);
     } catch {
       return [];
     }
   }
 
-  private pushHistory(line: string) {
-    if (!this.current) return;
-    const h = this.history().filter((x) => x !== line);
+  private pushHistory(project: string, line: string) {
+    const h = this.history(project).filter((x) => x !== line);
     h.push(line);
-    localStorage.setItem(historyKey(this.current), JSON.stringify(h.slice(-100)));
+    localStorage.setItem(historyKey(project), JSON.stringify(h.slice(-100)));
   }
 
   private onTask(info: TaskInfo) {

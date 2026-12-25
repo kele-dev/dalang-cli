@@ -7,7 +7,7 @@ main CLI, give the orders; the other CLIs do the work, each within its provider'
 Mandor is a **Windows desktop app** (from v0.2) and a command, `mandor`, with an MCP
 server (`mandor mcp`), both running tasks on the same Rust core. Tasks that change files
 run in their own git worktree and reach your folder only as a patch you can undo (see
-[Safe writes](#safe-writes-tulis-aman)). The
+[Safe writes](#safe-writes)). The
 repository, packages and installers are called `mandor-dev`; the app and the command are
 called Mandor and `mandor`.
 
@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Pemakaian page). The second part is finished too: the worker catalog and the automatic choice of a worker (`--cli auto`, see [Worker catalog](#worker-catalog)). The escalation ladder and budgets are finished too (see [Budget](#budget)). See [Roadmap](#roadmap) |
+| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Usage page). The second part is finished too: the worker catalog and the automatic choice of a worker (`--cli auto`, see [Worker catalog](#worker-catalog)). The escalation ladder and budgets are finished too (see [Budget](#budget)). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -40,12 +40,12 @@ not code-signed yet, so SmartScreen warns the first time: choose **More info**, 
 shortcut. The app itself is `%LOCALAPPDATA%\Mandor\mandor-dev.exe`. Mandor uses the worker CLIs you already have installed (Claude Code, Codex
 and so on); it does not install them.
 
-Once installed, Mandor tells you when a newer version is out: it looks at the latest
-GitHub Release when it starts and every six hours, and shows **Mandor x.y.z tersedia** with
-**Update sekarang** and **Nanti**. **Update sekarang** downloads the new setup program,
-checks its signature, installs it with a progress bar and opens Mandor again; your
-shortcuts, Tim and settings stay. **Pengaturan > Update** checks on demand. Update notices
-start with 0.3.1: 0.3.0 and older must be updated by hand once, by installing
+Once installed, Mandor tells you when a newer version is out: it looks at the latest GitHub
+Release when it starts and every six hours, and shows **Mandor x.y.z is available** with
+**Update now** and **Later**. **Update now** downloads the new setup program, checks its
+signature, installs it with a progress bar and opens Mandor again; your shortcuts, Team and
+settings stay. **Settings > Update** checks on demand. Update notices start with 0.3.1:
+0.3.0 and older must be updated by hand once, by installing
 `mandor-dev_0.3.1_x64-setup.exe` or newer.
 
 ### The `mandor` command
@@ -159,7 +159,7 @@ If you installed Dalang CLI v0.1.0 (`dalang`) or built Sasori CLI (`sasori`) fro
 
 `mandor run` runs one task on a worker CLI, supervises the process tree, and returns a
 normalized result. Read-only tasks (explore, review, research) run in your folder; tasks
-that write (edit, test) run in a git worktree first (see [Safe writes](#safe-writes-tulis-aman)). `mandor mcp` offers the same
+that write (edit, test) run in a git worktree first (see [Safe writes](#safe-writes)). `mandor mcp` offers the same
 as MCP tools, so a main CLI (Claude Code, Codex or any MCP client) can hand a review to
 another CLI. Every task is recorded in `state.db`.
 
@@ -415,13 +415,13 @@ local named pipe. The choice is made per call: with the app reachable the task r
 app, otherwise in `mandor mcp` as before. Opening or closing the app does not end the main
 CLI's MCP session. There is no setup and no setting.
 
-- A forwarded task shows live in the window as `<cli> lewat MCP` when its folder is in the
-  app's folder list, always in the **Pekerja** tab, and it can be cancelled there. Codex
+- A forwarded task shows live in the window as `<cli> via MCP` when its folder is in the
+  app's folder list, always in the **Workers** tab, and it can be cancelled there. Codex
   through the app server can ask for approval there (see
   [Codex through `codex app-server`](#codex-through-codex-app-server-opt-in)). It keeps running
   when the main CLI closes; tasks that `mandor mcp` ran itself still stop with it.
-- The folder's write mode holds. **Baca saja** refuses tasks that write. **Tulis dengan
-  persetujuan** keeps the changes for you and refuses `mandor_apply`. **Tulis otomatis**
+- The folder's write mode holds. **Read only** refuses tasks that write. **Write with
+  approval** keeps the changes for you and refuses `mandor_apply`. **Write automatically**
   applies as requested. The folder's own check and setup commands run for a task in the
   project folder itself; a task in a subfolder of a project with such commands waits for you
   instead. A model still never supplies a shell command. When Mandor cannot tell which folder
@@ -441,9 +441,9 @@ CLI's MCP session. There is no setup and no setting.
   another process of the same Windows user can read that file and use the
   pipe.
 
-### Safe writes (Tulis aman)
+### Safe writes
 
-A task that writes (`edit` for the Penulis kode role, `test` for the Penguji role) never
+A task that writes (`edit` for the Coder role, `test` for the Tester role) never
 touches your folder while it runs:
 
 1. Mandor makes a git worktree in its data folder (`wt/<id>`) from your current work:
@@ -525,8 +525,8 @@ everyone on a team starts the same way:
 
 All three are optional: `setup` runs before the worker (step 2 above), `check` is the
 accept command, and `mode` is `read_only`, `approve` or `auto`. Other fields are ignored.
-The commands come from the repository, so the app only shows them, with **Pakai** and
-**Abaikan**, and uses them after you press Pakai. When the file changes, the app asks again.
+The commands come from the repository, so the app only shows them, with **Use** and
+**Ignore**, and uses them after you press Use. When the file changes, the app asks again.
 `mandor run` never reads it; pass `--setup` and `--accept` yourself.
 
 When the setup command changes a file that the worker then changes too (a lock file, for
@@ -561,7 +561,7 @@ Windows setup program on every pull request (see Testing). The design in short:
   builds are not code-signed, so SmartScreen will warn; signing through SignPath Foundation
   comes later.
 - **A real terminal for the main agent (v0.4.0).** The **Terminal**
-  tab next to **Percakapan** (or Ctrl+`) runs the main agent of the folder's Tim, Claude
+  tab next to **Conversation** (or Ctrl+`) runs the main agent of the folder's Team, Claude
   Code or Codex, in a pseudo-terminal (ConPTY) in the folder, and you type in it yourself.
   It is the CLI's own program with its own login: with a subscription login Mandor removes
   that CLI's API key variables from the session, with an API key login it passes the key
@@ -572,26 +572,51 @@ Windows setup program on every pull request (see Testing). The design in short:
   any terminal). Ctrl+C copies when text is selected, Ctrl+V pastes. Closing the window
   while a terminal runs hides Mandor to the tray; quitting ends the session.
 - **Worker tiles beside it (unreleased).** The **Terminal** tab shows the main agent in a
-  large tile on the left and, stacked on the right, one tile per helper of the Tim, in the
-  Tim's order and at least two. A tile reads like a terminal and shows the newest 5 tasks of
-  its agent from this session: the goal, the worker's messages and reasoning, each tool call
-  (a shell command with the end of its output, other tools with the count of output lines),
-  the changed lines in red and green, and how the task ended and how long it took. Codex
-  over `exec` shows only the path of a changed file; the diff is on the task's card when it
-  ends. The tiles are read only: tasks come from the conversation or from the main agent. An
-  approval request can be answered in the tile, and **Batalkan** in its head stops the
-  running task. A tile follows the newest line until you scroll up; **Ke bawah** goes back.
-  The dividers can be dragged, or focused and moved with the arrow keys, and the sizes are
-  kept. When the middle column is narrower than 720 px, the main agent is on top and the
-  workers are side by side below it. A task from MCP goes to the helper with that CLI whose
-  role fits, else to the first one with that CLI, else to a tile **Pekerja lain** (other
-  workers). A tile shows what a
-  command prints, secrets included, as a terminal would. Mandor sends no tool output and no
-  changed lines to the main CLI, which still gets the worker's summary, and stores nothing new.
+  large tile on the left and, stacked on the right, one tile per helper of the Team, in the
+  Team's order and at least two. A tile reads like a terminal and shows the newest 5 tasks
+  of its agent from this session: the goal, the worker's messages and reasoning, each tool
+  call (a shell command with the end of its output, other tools with the count of output
+  lines), the changed lines in red and green, and how the task ended and how long it took.
+  Codex over `exec` shows only the path of a changed file; the diff is on the task's card
+  when it ends. The tiles are read only: tasks come from the conversation or from the main
+  agent. An approval request can be answered in the tile, and **Cancel** in its head stops
+  the running task. A tile follows the newest line until you scroll up; **To the bottom**
+  goes back. The dividers can be dragged, or focused and moved with the arrow keys, and the
+  sizes are kept. When the middle column is narrower than 720 px, the main agent is on top
+  and the workers are side by side below it. A task from MCP goes to the helper with that
+  CLI whose role fits, else to the first one with that CLI, else to a tile **Other
+  workers**. A tile shows what a command prints, secrets included, as a terminal would.
+  Mandor sends no tool output and no changed lines to the main CLI, which still gets the
+  worker's summary, and stores nothing new.
 - **The `mandor` command and `mandor mcp` stay.** Not released yet: on Windows, `mandor mcp`
   forwards tool calls to the running app over a local named pipe (see
   [Forwarding to the app](#forwarding-to-the-app-windows)). Without the app (macOS, Linux) it
   runs tasks itself, as it does today.
+
+### Language
+
+The app is in English by default, with Indonesian as a choice (unreleased). Pick it under
+`Language / Bahasa`, the first item in **Settings**, or in the first-run window. It changes at
+once, and a running terminal or task is not touched. The `mandor` command and `mandor mcp`
+are English only. This README uses the English names. Both sets of agent names and commands
+work in both languages:
+
+| English | Indonesian |
+| --- | --- |
+| `@researcher` | `@peneliti` |
+| `@reviewer` | `@reviewer` |
+| `@tester` | `@penguji` |
+| `@coder`, `@coder2` | `@penulis`, `@penulis2` |
+| `@main` | `@utama` |
+| `/use` | `/pakai` |
+| `/new` | `/baru` |
+| `/limit` | `/batas` |
+| `/budget` | `/anggaran` |
+| `/team` | `/tim` |
+| `/check` | `/cek` |
+| `/permissions` | `/izin` |
+
+The other commands have one name. `remove` and `hapus` both clear a setting.
 
 ### What the app does in v0.2
 
@@ -599,67 +624,67 @@ Windows setup program on every pull request (see Testing). The design in short:
   marks every CLI and login mode as allowed or refused by the ToS table. For API key mode it
   only checks that a key is set; for Codex and Claude Code it only checks that the CLI's own
   login file exists. It never opens a credential.
-- **Tim (team).** One main agent (Claude Code or Codex) and up to three helper agents, each
-  with a CLI, login mode, model and role: Peneliti (research) and Reviewer (review) read;
-  Penguji (tester) and Penulis kode (coder) write, on Claude Code or Codex only, through
-  [safe writes](#safe-writes-tulis-aman). Ready-made templates help. The ToS table is checked while you put the Tim together,
-  and a Tim that breaks a rule cannot be saved:
+- **Team.** One main agent (Claude Code or Codex) and up to three helper agents, each with a
+  CLI, login mode, model and role: Researcher (research) and Reviewer (review) read; Tester
+  (test) and Coder (edit) write, on Claude Code or Codex only, through
+  [safe writes](#safe-writes). Ready-made templates help. The ToS table is checked while you
+  put the Team together, and a Team that breaks a rule cannot be saved:
   - a Claude subscription only as the main agent, which you use yourself in the real Claude
     Code (v0.4); never as a helper Mandor starts (use an API key, or Claude Code's own
     subagents);
-  - one Codex subscription per Tim, main agent included;
+  - one Codex subscription per Team, main agent included;
   - OpenCode and omp with an API key only; Antigravity with its own login only (opt-in);
   - no subscription mode when the table is older than 90 days or `CI` is set.
-- **Project folders.** Each folder remembers the Tim it used last. Tim and folders are kept
+- **Project folders.** Each folder remembers the Team it used last. Teams and folders are kept
   in `app.json` in Mandor's data folder, never in the repository.
 - **Three columns.** The left sidebar lists your folders with their tasks, newest first, each
-  with its status: *Menunggu kamu* (changes wait for Terapkan or Buang), *Jalan 2m*, *Antre*,
-  *Selesai*, *Gagal*. Tasks that wait for you or run stay on top; finished ones fold under
-  *Selesai*. Click a task to jump to it in its conversation. Tim, Pekerja, Pemakaian and
-  Pengaturan sit at the bottom of the sidebar. The middle column is the conversation. The right panel has
-  two tabs, **Diff** (the changes of the picked task) and **Pekerja** (running and queued
-  tasks of every folder); drag its edge to resize it. Ctrl+B hides the sidebar, Ctrl+J the
-  right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Pekerja.
-- **Pemakaian (v0.5, unreleased).** The page shows tokens for the period you pick (today, 7
+  with its status: *Waiting for you* (changes wait for Apply or Discard), *Running 2m*,
+  *Queued*, *Done*, *Failed*. Tasks that wait for you or run stay on top; finished ones
+  fold under *Done*. Click a task to jump to it in its conversation. Team, Workers, Usage
+  and Settings sit at the bottom of the sidebar. The middle column is the conversation. The
+  right panel has two tabs, **Diff** (the changes of the picked task) and **Workers**
+  (running and queued tasks of every folder); drag its edge to resize it. Ctrl+B hides the
+  sidebar, Ctrl+J the right panel, Ctrl+Shift+D opens Diff and Ctrl+T opens Workers.
+- **Usage (v0.5, unreleased).** The page shows tokens for the period you pick (today, 7
   or 30 days, all): per day by CLI, per model, and the largest tasks. The status line shows
-  "token hari ini". USD is the CLI's estimate, or the price in `config.toml` (see
+  "tokens today". USD is the CLI's estimate, or the price in `config.toml` (see
   [Worker catalog](#worker-catalog)), not a bill. The Terminal tab is not counted.
 - **The conversation.** One conversation per folder, in the style of a terminal coding
   agent: write `@reviewer review the auth changes` and the task goes to that helper. A
-  message without `@` goes to the agent picked with `/pakai`, else to the agent of the newest
-  task sent from the window since `/baru`, else to the only helper of the Tim; the line under
+  message without `@` goes to the agent picked with `/use`, else to the agent of the newest
+  task sent from the window since `/new`, else to the only helper of the Team; the line under
   the box always names the receiver and says when it writes files. A first `@word` that is
-  neither an agent of the Tim nor a path is not sent. `@` anywhere in the text completes
+  neither an agent of the Team nor a path is not sent. `@` anywhere in the text completes
   agents (at the start) and paths of the folder. Answers are drawn from Markdown
-  (headings, lists, tables, code) with a **Salin** button for each code block and for the
+  (headings, lists, tables, code) with a **Copy** button for each code block and for the
   whole answer; HTML in an answer is shown as text and links are not opened. Enter sends,
   Shift+Enter adds a line, `/` completes, Up and Ctrl+R search the history,
   Esc cancels the newest running task (the whole process tree stops), Ctrl+O shows every
   step. A message for a busy agent waits in its queue.
-  Commands: `/help`, `/pakai <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/usage`, `/tim`,
-  `/config`, `/baru`, `/batas`, `/anggaran`, `/clear`, `/undo`, `/diff`, `/cek`, `/setup`,
-  `/izin`. The main agent is in the **Terminal** tab, with the workers in tiles beside it.
+  Commands: `/help`, `/use <role>`, `/mode`, `/tasks`, `/cancel`, `/workers`, `/usage`,
+  `/team`, `/config`, `/new`, `/limit`, `/budget`, `/clear`, `/undo`, `/diff`, `/check`,
+  `/setup`, `/permissions`. The main agent is in the **Terminal** tab, with the workers in tiles beside it.
 - **Earlier tasks go along (unreleased).** A task from the window tells its worker about the
   last tasks of the conversation (at most 5): the goal, how each ended, the answer, the
   changed files and whether they are in your folder, about 12,000 characters of answers in
   all. The worker gets it as data, not as instructions. The line under the box says how many
-  go along; `/baru` starts a new topic and keeps the conversation on the screen, `/clear`
+  go along; `/new` starts a new topic and keeps the conversation on the screen, `/clear`
   empties both. Tasks from `mandor run` and MCP carry no context.
-- **Limits per folder (unreleased).** `/batas 90` sets the most minutes a task from the
-  window may take in this folder (1 to 600), `/anggaran 2` the most USD per task (see
-  [Budget](#budget)); without a value they show what is set, `hapus` clears it. Without
-  `/batas`, the limits per kind of task hold (see the option table above).
-- **Safe writes in the window (v0.3).** `@penulis @src/auth handle expired tokens` sends an
+- **Limits per folder (unreleased).** `/limit 90` sets the most minutes a task from the
+  window may take in this folder (1 to 600), `/budget 2` the most USD per task (see
+  [Budget](#budget)); without a value they show what is set, `remove` clears it. Without
+  `/limit`, the limits per kind of task hold (see the option table above).
+- **Safe writes in the window (v0.3).** `@coder @src/auth handle expired tokens` sends an
   edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
-  The task's changes show under its answer as a card ("3 file berubah +71 −2") with a
-  compact folder tree, the check's output and the buttons **Terapkan** (apply), **Buang**
-  (discard) and **Undo**. **Buka diff**, or a file in the tree, opens the diff in the right
+  The task's changes show under its answer as a card ("3 files changed +71 −2") with a
+  compact folder tree, the check's output and the buttons **Apply**, **Discard** and
+  **Undo**. **Open diff**, or a file in the tree, opens the diff in the right
   panel, with syntax colors, one or two columns and collapsed unchanged lines (drawn by
   [@pierre/diffs](https://diffs.com), Apache-2.0; loaded only when a diff opens). Each folder has a write
-  mode, switched with Shift+Tab or `/izin`: *tulis otomatis dengan undo* (default: an edit is
-  applied when its scope is clean and the check passes), *tulis dengan persetujuan* (changes
-  wait for Terapkan) or *baca saja* (tasks for the writing roles are not sent). `/cek npm
-  test` sets the folder's check command, which Mandor runs in the worktree without your API
+  mode, switched with Shift+Tab or `/permissions`: *write automatically with undo* (default:
+  an edit is applied when its scope is clean and the check passes), *write with approval*
+  (changes wait for Apply) or *read only* (tasks for the writing roles are not sent).
+  `/check npm test` sets the folder's check command, which Mandor runs in the worktree without your API
   keys; `/setup npm ci` sets the command run before the agent writes. A folder with a
   `mandor.json` gets a question to use its suggestions. Esc twice or `/undo` lists the applied changes of the conversation, newest first.
 - **API keys** can be stored in Windows Credential Manager (service `dev.kele.mandor`, one
@@ -670,10 +695,10 @@ Windows setup program on every pull request (see Testing). The design in short:
   tasks run, pauses the queue, and asks before quitting with tasks running.
 - **Notifications (Windows).** When the window is not in front, Mandor shows a Windows
   notification for a task that needs you: an approval request, changes that wait for your
-  Terapkan or Buang, or a task that ends (not one you cancelled). Tasks from MCP notify only
+  Apply or Discard, or a task that ends (not one you cancelled). Tasks from MCP notify only
   when they need you. A click opens the task in the window, through a `mandor://` link the
   installer registers. The command of an approval request is never in the notification; answer
-  it in the window. Turn it off under **Pengaturan > Jendela dan tray**. Windows' Focus Assist
+  it in the window. Turn it off under **Settings > Window and tray**. Windows' Focus Assist
   can hide the notification.
 
 ## Roadmap
@@ -745,20 +770,20 @@ provider's public terms, not legal advice.
 
 ## Codex through `codex app-server` (opt-in)
 
-With `MANDOR_CODEX_APP_SERVER=1` (or **Pengaturan > Codex** in the window), Codex workers
+With `MANDOR_CODEX_APP_SERVER=1` (or **Settings > Codex** in the window), Codex workers
 run as `codex app-server`, a JSON-RPC session over stdio, instead of `codex exec --json`.
 The same session is what steering a running worker and a clean interrupt will build on.
 
 - **Tasks from the window** run with approval policy `on-request`: when Codex wants to go
   past its sandbox (a command that needs the network, a write outside the worktree), the
-  task shows a card, *Butuh izin*, with **Izinkan sekali**, **Izinkan untuk tugas ini** and
-  **Tolak**. The task waits for your answer; the idle limit is held while it waits, the total
-  limit is not. The sidebar marks the task *Butuh izin*. A request still open when the turn
+  task shows a card, *Needs permission to run a command* (or *to write a file*), with
+  **Allow once**, **Allow for this task** and **Deny**. The task waits for your answer; the idle limit is held while it waits, the total
+  limit is not. The sidebar marks the task *Needs permission*. A request still open when the turn
   ends is withdrawn.
 - **Messages to a running task:** in the window, Ctrl+Enter adds your message to the agent's
-  running turn (`turn/steer`), for example "pakai tabel yang sudah ada". Enter still sends a
+  running turn (`turn/steer`), for example "use the existing table". Enter still sends a
   new task, which waits in the agent's queue. The conversation shows the message under the
-  task as *disisipkan* (or *ditolak* with Codex's reason). Other workers cannot take one, and
+  task as *added* (or *refused* with Codex's reason). Other workers cannot take one, and
   the window says so.
 - **`mandor run` and `mandor mcp`** run with approval policy `never` when the task does not
   run in the app: nobody is there to answer, so Codex stays in the sandbox and asks for
