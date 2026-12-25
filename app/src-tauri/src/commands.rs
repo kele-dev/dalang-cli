@@ -44,6 +44,7 @@ pub(crate) fn app_info(state: State<'_, AppState>) -> AppInfo {
         .into_iter()
         .collect();
     warnings.extend(state.config_warning.clone());
+    warnings.extend(state.pipe.warning().map(str::to_string));
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_dir: runner.data_dir().map(|p| p.to_string_lossy().into_owned()),

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Added
+
+- `mandor mcp` forwards tool calls to the running app on Windows. While the app runs, each
+  tool call runs in the app: the task shows live in the window as `<cli> lewat MCP` (in the
+  **Pekerja** tab, and in the conversation when its folder is in the folder list), can be
+  cancelled there, and keeps running when the main CLI closes. Without the app, `mandor mcp`
+  runs tasks itself as before. No setup and no setting.
+- Security for the forwarding: the pipe name is random on each start, remote clients are
+  refused, and two secrets in `app-pipe.json` in the data folder are checked by both sides
+  before any MCP byte. Forwarding never happens inside a worker or in CI. Accepted limit:
+  another process of the same Windows user can read that file and use the pipe.
+- The folder's write mode, check and setup commands hold for forwarded tasks, which use the
+  app's API keys and settings.
+
+### Changed
+
+- A task that writes is refused when its git repository keeps its files in another folder
+  (`core.worktree`), from the app, the CLI or MCP.
+
+### Fixed
+
+- A worker's change could be written through a junction or symlink in your folder into
+  another folder. Such changes are now held and never applied.
+- An update no longer closes the app while a task that started during the download runs.
+
 ## 0.4.0 - 2026-12-24
 
 Unduh app Windows: **`mandor-dev_0.4.0_x64-setup.exe`** (di bagian **Assets** di bawah).

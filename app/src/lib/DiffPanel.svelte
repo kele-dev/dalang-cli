@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Diff tab of the right panel: the changes of the picked task (or the newest task of
   // this folder that changed files), with Terapkan, Buang and Undo.
-  import { api, errorText } from "./api";
+  import { api, errorText, taskAgentLabel } from "./api";
   import ChangeActions from "./ChangeActions.svelte";
   import DiffViewer from "./diff/DiffViewer.svelte";
   import { store } from "./store.svelte";
@@ -64,7 +64,7 @@
   <div class="head">
     <div class="title">
       <button class="link" title="Lompat ke tugas ini di percakapan" onclick={() => (store.scrollTo = taskId)}>
-        {#if entry}<code>@{entry.agent}</code> {entry.goal}{:else}Tugas {taskId}{/if}
+        {#if entry}<code>{taskAgentLabel(entry)}</code> {entry.goal}{:else}Tugas {taskId}{/if}
       </button>
       {#if stat}
         <span class="mono muted stat">{stat.files} file · <span class="ok">+{stat.additions}</span> <span class="bad">−{stat.deletions}</span></span>

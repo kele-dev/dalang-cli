@@ -6,6 +6,7 @@
     errorText,
     roleLabel,
     roleWrites,
+    taskAgentLabel,
     WRITE_MODES,
     writeModeLabel,
     type WriteMode,
@@ -148,7 +149,7 @@
       case "tasks":
         note(
           live.length
-            ? live.map((t) => `@${t.agent} ${t.phase === "running" ? "berjalan" : "antre"}: ${t.goal.slice(0, 80)}`)
+            ? live.map((t) => `${taskAgentLabel(t)} ${t.phase === "running" ? "berjalan" : "antre"}: ${t.goal.slice(0, 80)}`)
             : ["Tidak ada tugas berjalan di folder ini"],
         );
         break;
@@ -259,7 +260,8 @@
     }
     if (steer) {
       const name = mention.toLowerCase();
-      const running = live.find((t) => t.agent === name && t.phase === "running");
+      // An MCP task's agent is the main CLI's id, not a Tim agent: never a steer target.
+      const running = live.find((t) => t.origin !== "mcp" && t.agent === name && t.phase === "running");
       if (!running) {
         note([`@${name} tidak sedang bekerja di folder ini. Tekan Enter untuk mengirimnya sebagai tugas baru.`], true);
         return;

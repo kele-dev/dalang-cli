@@ -2187,6 +2187,7 @@ dependencies = [
  "keyring",
  "mandor-adapters",
  "mandor-core",
+ "mandor-mcp",
  "mandor-proc",
  "mandor-runner",
  "mandor-store",
@@ -2206,6 +2207,8 @@ dependencies = [
 name = "mandor-mcp"
 version = "0.4.0"
 dependencies = [
+ "getrandom 0.4.4",
+ "mandor-adapters",
  "mandor-core",
  "mandor-runner",
  "mandor-store",
@@ -2213,6 +2216,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
 ]

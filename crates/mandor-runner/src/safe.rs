@@ -96,6 +96,40 @@ pub(crate) fn in_scope(prefix: &str, scope: &[String], path: &str) -> bool {
     }
 }
 
+/// False when a folder on the way to `repo_root/rel` is a link (a symlink or a junction),
+/// wherever it points. Git never tracks files beneath a link, so a changed path beneath one
+/// is wrong even when the link leads to another folder of the same repository. Folders
+/// are checked from `repo_root` down; the walk stops at the first one that does not exist.
+/// The file name itself is not checked, so a tracked symlink file may still change.
+/// Links above `repo_root` do not count.
+pub(crate) fn no_link_in_path(repo_root: &Path, rel: &str) -> bool {
+    use std::path::Component;
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return false;
+    }
+    let Some(folders) = rel_path.parent() else {
+        return true;
+    };
+    let mut cur = repo_root.to_path_buf();
+    for part in folders.components() {
+        if let Component::Normal(name) = part {
+            cur.push(name);
+        }
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 /// Collects, checks, cleans up and (maybe) applies. Changes `result` to report a held
 /// patch, and returns the record that was saved.
 pub(crate) async fn finish<F: Future<Output = ()>>(
@@ -140,7 +174,8 @@ pub(crate) async fn finish<F: Future<Output = ()>>(
                 w.files = changes
                     .into_iter()
                     .map(|c| FileDiff {
-                        in_scope: in_scope(&wt.prefix, &spec.scope, &c.path),
+                        in_scope: in_scope(&wt.prefix, &spec.scope, &c.path)
+                            && no_link_in_path(&wt.repo_root, &c.path),
                         path: c.path,
                         change: c.change,
                         additions: c.additions,
@@ -531,6 +566,16 @@ pub(crate) async fn act(
         }
     }
     let repo_root = PathBuf::from(&w.repo_root);
+    if let Some(f) = w
+        .files
+        .iter()
+        .find(|f| !no_link_in_path(&repo_root, &f.path))
+    {
+        return Err(usage(format!(
+            "{} is behind a link to another folder; nothing was changed",
+            f.path
+        )));
+    }
     let git = Git::find(host, &repo_root, data_dir)?;
     let reverse = action == Action::Undo;
     match apply_now(data_dir, &git, &repo_root, run_dir, reverse).await {
@@ -577,6 +622,20 @@ mod tests {
         assert!(!in_scope("app/", &scope, "src/a.rs"));
         assert!(in_scope("app/", &[], "app/x"));
         assert!(!in_scope("app/", &[], "other/x"));
+    }
+
+    #[test]
+    fn paths_without_links_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src").join("deep")).unwrap();
+        fs::write(root.join("src").join("deep").join("a.rs"), "x").unwrap();
+        assert!(no_link_in_path(root, "src/deep/a.rs"));
+        assert!(no_link_in_path(root, "README.md"));
+        // Folders that do not exist yet are fine: the walk stops at the first missing one.
+        assert!(no_link_in_path(root, "new/er/file.txt"));
+        assert!(!no_link_in_path(root, "../outside.txt"));
+        assert!(!no_link_in_path(root, "/abs/file.txt"));
     }
 
     #[test]

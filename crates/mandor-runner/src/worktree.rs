@@ -169,6 +169,25 @@ pub(crate) async fn locate(
         ));
     }
     let repo_root = PathBuf::from(text(&top.stdout).trim());
+    // A repository can keep its files elsewhere (core.worktree). Then every
+    // file would count as inside the task's folder, so such tasks are refused.
+    let inside = match (
+        std::fs::canonicalize(cwd),
+        std::fs::canonicalize(&repo_root),
+    ) {
+        (Ok(c), Ok(r)) => c.starts_with(&r),
+        _ => false,
+    };
+    if !inside {
+        return Err(MandorError::new(
+            ErrorKind::Usage,
+            format!(
+                "the git repository of {} keeps its files in another folder ({}); tasks that write cannot run there",
+                cwd.display(),
+                repo_root.display()
+            ),
+        ));
+    }
     let prefix = text(
         &git.must(
             cwd,
@@ -476,5 +495,48 @@ mod tests {
     fn short_ids_are_the_random_tail() {
         assert_eq!(short_id("01JG7Q2M8Z3V5W9K4T6R1B0CDE"), "6r1b0cde");
         assert_eq!(short_id("AB"), "ab");
+    }
+
+    /// Runs a real git command in `dir` and panics when it fails.
+    fn git_in(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .expect("git on PATH");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[tokio::test]
+    async fn a_repository_with_its_files_elsewhere_is_refused() {
+        let data = tempfile::tempdir().unwrap();
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        git_in(a.path(), &["init"]);
+        git_in(
+            a.path(),
+            &["config", "core.worktree", &b.path().display().to_string()],
+        );
+        let host = HostEnv::from_process();
+        let err = locate(&host, data.path(), a.path())
+            .await
+            .expect_err("a repository with its files elsewhere is refused");
+        assert_eq!(err.kind, ErrorKind::Usage);
+        assert!(err.message.contains("another folder"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn a_normal_folder_and_a_subfolder_are_accepted() {
+        let data = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        git_in(root.path(), &["init"]);
+        let sub = root.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let host = HostEnv::from_process();
+        let at_root = locate(&host, data.path(), root.path()).await.unwrap();
+        assert_eq!(at_root.prefix, "");
+        let in_sub = locate(&host, data.path(), &sub).await.unwrap();
+        assert_eq!(in_sub.prefix, "sub/");
     }
 }

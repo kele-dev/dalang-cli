@@ -257,6 +257,8 @@ export type Phase = "queued" | "running" | "done";
 
 export interface TaskInfo {
   task_id: string;
+  /** "mcp": a main CLI started the task through MCP; team_id is "" then. */
+  origin: "app" | "mcp";
   project: string;
   team_id: string;
   agent: string;
@@ -339,6 +341,11 @@ export const api = {
 export function folderName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
+}
+
+/** The name of an agent in a task: `@<agent>`, or `<agent> lewat MCP` for a task a main CLI started. */
+export function taskAgentLabel(x: { agent: string; origin?: "app" | "mcp" }): string {
+  return x.origin === "mcp" ? `${x.agent} lewat MCP` : `@${x.agent}`;
 }
 
 export function agentLabel(a: AgentSpec): string {

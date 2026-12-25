@@ -133,9 +133,7 @@ pub(crate) async fn update_install(
     // Installing closes Mandor, and closing must not kill workers mid-task.
     let active = state.engine.active();
     if active > 0 {
-        return Err(format!(
-            "{active} tugas masih berjalan atau antre. Tunggu selesai atau batalkan dulu, lalu update."
-        ));
+        return Err(busy_error(active));
     }
     let update = pending
         .0
@@ -146,8 +144,8 @@ pub(crate) async fn update_install(
 
     let mut downloaded: u64 = 0;
     let progress_app = app.clone();
-    update
-        .download_and_install(
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let _ = progress_app.emit(EVENT_UPDATE_PROGRESS, Progress { downloaded, total });
@@ -157,6 +155,24 @@ pub(crate) async fn update_install(
         .await
         .map_err(|e| format!("Update gagal: {e}"))?;
 
-    // Windows never gets here: the plugin exits after starting the setup program.
+    // A task may have started during the download; the installer would close it.
+    state.engine.set_closing(true);
+    let active = state.engine.active();
+    if active > 0 {
+        state.engine.set_closing(false);
+        return Err(busy_error(active));
+    }
+    if let Err(e) = update.install(bytes) {
+        state.engine.set_closing(false);
+        return Err(format!("Update gagal: {e}"));
+    }
+
+    // Windows never gets here: the setup program takes over.
     app.restart()
+}
+
+fn busy_error(active: usize) -> String {
+    format!(
+        "{active} tugas masih berjalan atau antre. Tunggu selesai atau batalkan dulu, lalu update."
+    )
 }

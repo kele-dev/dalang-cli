@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { authLabel, CLI_NAMES, type AgentEvent, type CliId } from "./api";
+  import { authLabel, CLI_NAMES, taskAgentLabel, type AgentEvent, type CliId } from "./api";
   import ApprovalCard from "./ApprovalCard.svelte";
   import Changes from "./Changes.svelte";
   import { clockDuration } from "./tasks";
@@ -15,6 +15,8 @@
   const status = $derived(result?.status ?? view?.state ?? "?");
   const showSteps = $derived(open || expandAll);
   const write = $derived(store.writeOf(entry.task_id));
+  /** A task a main CLI started through MCP names its CLI, not a mention. */
+  const who = $derived(taskAgentLabel(entry));
 
   const STATUS: Record<string, string> = {
     queued: "antre",
@@ -122,14 +124,14 @@
 
 <div class={["block", { focused: store.focusTask === entry.task_id }]} data-task={entry.task_id}>
 <div class="you">
-  <div class="bubble"><code>@{entry.agent}</code> {entry.goal}</div>
+  <div class="bubble"><code>{who}</code> {entry.goal}</div>
 </div>
 
 <div class={["task", phase]}>
   <div class="head">
     <span class={["dot", status]}>●</span>
     <span>
-      <strong>@{entry.agent}</strong>
+      <strong>{who}</strong>
       {#if info}<span class="muted">{cliName} · {authLabel(info.auth)}{info.model ? ` · ${info.model}` : ""}</span>{/if}
     </span>
     <span class={["state", status]}>{STATUS[status] ?? status}</span>

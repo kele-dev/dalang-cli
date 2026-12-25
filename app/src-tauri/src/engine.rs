@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use mandor_adapters::HostEnv;
@@ -59,6 +60,8 @@ pub(crate) struct TaskInfo {
     pub accept: Option<String>,
     pub phase: Phase,
     pub result: Option<WorkerResult>,
+    /// Who started the task: `"app"` (the window) or `"mcp"` (the `mandor` CLI through the pipe).
+    pub origin: &'static str,
 }
 
 /// How a task that writes should run, from the folder's settings and the message.
@@ -101,6 +104,8 @@ pub(crate) struct Engine {
     /// One lock per agent (`team_id/index`): an agent runs one task at a time.
     agents: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     paused: watch::Sender<bool>,
+    /// Set when the app quits: no task is admitted after it, and running ones are cancelled.
+    closing: AtomicBool,
 }
 
 impl Engine {
@@ -111,6 +116,7 @@ impl Engine {
             live: Mutex::new(HashMap::new()),
             agents: Mutex::new(HashMap::new()),
             paused,
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -224,6 +230,77 @@ impl Engine {
         Some(l.info.clone())
     }
 
+    /// Registers a task that is about to queue: counts, the window and the tray see it.
+    /// A task admitted while the app quits is cancelled at once.
+    pub fn begin(
+        &self,
+        app: &AppHandle,
+        info: &TaskInfo,
+        cancel: watch::Sender<bool>,
+        input: tokio::sync::mpsc::UnboundedSender<LiveInput>,
+    ) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.insert(
+                info.task_id.clone(),
+                Live {
+                    info: info.clone(),
+                    cancel,
+                    input,
+                },
+            );
+        }
+        let _ = app.emit(EVENT_TASK, info);
+        self.publish_counts(app);
+        if self.is_closing() {
+            self.cancel(&info.task_id);
+        }
+    }
+
+    /// The task has its slot and starts its worker.
+    pub fn mark_running(&self, app: &AppHandle, task_id: &str) {
+        if let Some(i) = self.update(task_id, |i| i.phase = Phase::Running) {
+            let _ = app.emit(EVENT_TASK, &i);
+        }
+        self.publish_counts(app);
+    }
+
+    /// One event of the worker, for the window.
+    pub fn step(&self, app: &AppHandle, task_id: &str, event: &AgentEvent) {
+        let _ = app.emit(EVENT_STEP, StepEvent { task_id, event });
+    }
+
+    /// The task ended: its result is kept, and it leaves the live tasks.
+    pub fn finish(&self, app: &AppHandle, task_id: &str, result: &WorkerResult) {
+        if let Some(i) = self.update(task_id, |i| {
+            i.phase = Phase::Done;
+            i.result = Some(result.clone());
+        }) {
+            let _ = app.emit(EVENT_TASK, &i);
+        }
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.remove(task_id);
+        }
+        self.publish_counts(app);
+    }
+
+    /// Resolves when the queue is not paused.
+    pub async fn wait_unpaused(&self) {
+        let mut paused = self.paused.subscribe();
+        let _ = paused.wait_for(|p| !*p).await;
+    }
+
+    /// Marks the app as quitting. Set before `cancel_all`, so no task slips past it.
+    /// An update that is then refused clears it again.
+    pub fn set_closing(&self, closing: bool) {
+        self.closing.store(closing, Ordering::SeqCst);
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
     /// Queues `goal` for the agent `mention` of `team` in `project`, and returns the task
     /// at once. The task runs when the agent is free and the queue is not paused.
     pub fn submit(
@@ -335,30 +412,18 @@ impl Engine {
             accept,
             phase: Phase::Queued,
             result: None,
+            origin: "app",
         };
         // Someone is at the window to answer approval requests (Codex through the app
         // server asks for them; other workers ask for nothing).
         let input = task.live_input();
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.insert(
-                info.task_id.clone(),
-                Live {
-                    info: info.clone(),
-                    cancel: cancel_tx,
-                    input,
-                },
-            );
-        }
-        let _ = app.emit(EVENT_TASK, &info);
-        self.publish_counts(app);
+        self.begin(app, &info, cancel_tx, input);
 
         let engine = self.clone();
         let app = app.clone();
         let lock = self.agent_lock(&format!("{}/{index}", team.id));
         let task_id = info.task_id.clone();
-        let mut paused = self.paused.subscribe();
         tauri::async_runtime::spawn(async move {
             let mut task = task;
             // Wait for the agent and for the queue to run, unless cancelled first.
@@ -369,7 +434,7 @@ impl Engine {
             let mut cancelled = guard.is_none();
             if !cancelled {
                 tokio::select! {
-                    _ = paused.wait_for(|p| !*p) => {},
+                    _ = engine.wait_unpaused() => {},
                     _ = cancel_rx.wait_for(|c| *c) => { cancelled = true; },
                 }
             }
@@ -377,11 +442,9 @@ impl Engine {
                 task.cancel_before_start();
             }
 
-            if let Some(i) = engine.update(&task_id, |i| i.phase = Phase::Running) {
-                let _ = app.emit(EVENT_TASK, &i);
-            }
-            engine.publish_counts(&app);
+            engine.mark_running(&app, &task_id);
 
+            let step_engine = engine.clone();
             let step_app = app.clone();
             let step_id = task_id.clone();
             let mut cancel_rx2 = cancel_rx.clone();
@@ -390,29 +453,12 @@ impl Engine {
             };
             let finished = runner
                 .execute_observed(task, cancel, move |event| {
-                    let _ = step_app.emit(
-                        EVENT_STEP,
-                        StepEvent {
-                            task_id: &step_id,
-                            event,
-                        },
-                    );
+                    step_engine.step(&step_app, &step_id, event);
                 })
                 .await;
             drop(guard);
 
-            let done = engine.update(&task_id, |i| {
-                i.phase = Phase::Done;
-                i.result = Some(finished.result.clone());
-            });
-            if let Some(i) = done {
-                let _ = app.emit(EVENT_TASK, &i);
-            }
-            {
-                let mut live = engine.live.lock().unwrap_or_else(|e| e.into_inner());
-                live.remove(&task_id);
-            }
-            engine.publish_counts(&app);
+            engine.finish(&app, &task_id, &finished.result);
         });
 
         Ok(info)
@@ -454,6 +500,8 @@ pub(crate) fn explain_change_error(e: &mandor_core::MandorError) -> String {
         "Perubahan ini sudah diterapkan. Undo dulu sebelum membuangnya."
     } else if m.contains("another apply or undo") {
         "Masih ada terapkan atau undo lain yang berjalan. Coba lagi sebentar."
+    } else if m.contains("behind a link to another folder") {
+        "Ada file yang lewat link ke folder lain. Demi keamanan, Mandor tidak mengubahnya."
     } else {
         return m.clone();
     };
@@ -496,5 +544,41 @@ pub(crate) fn policy_ctx(runner: &Runner) -> PolicyCtx {
     PolicyCtx {
         today: Ymd::from_days_since_epoch(now.div_euclid(86_400)),
         in_ci: host.flag("CI") || host.flag("GITHUB_ACTIONS"),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::config::AppConfig;
+
+    #[tokio::test]
+    async fn wait_unpaused_waits_while_paused_and_returns_after_resume() {
+        let engine = Arc::new(Engine::new(&AppConfig::default().settings));
+        engine.paused.send_replace(true);
+        let waiting = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.wait_unpaused().await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!waiting.is_finished(), "a paused queue must hold the task");
+        engine.paused.send_replace(false);
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the task must start after resume")
+            .expect("the waiter must not panic");
+    }
+
+    #[test]
+    fn closing_flag_flips_once_set() {
+        let engine = Engine::new(&AppConfig::default().settings);
+        assert!(!engine.is_closing());
+        engine.set_closing(true);
+        assert!(engine.is_closing());
+        engine.set_closing(false);
+        assert!(!engine.is_closing());
     }
 }

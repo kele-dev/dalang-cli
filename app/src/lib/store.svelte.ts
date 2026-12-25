@@ -23,6 +23,8 @@ export interface Entry {
   goal: string;
   agent: string;
   created: number;
+  /** "mcp" for a task a main CLI started; saved entries without it are "app". */
+  origin?: "app" | "mcp";
 }
 
 export interface TaskView {
@@ -132,10 +134,26 @@ class AppStore {
   }
 
   async init() {
+    // Listeners first: a task that starts while the lists load is not missed.
+    // A task that comes through both the events and liveTasks gets one entry.
+    await listen<TaskInfo>("mandor://task", (e) => this.onTask(e.payload));
+    await listen<{ task_id: string; event: AgentEvent }>("mandor://step", (e) =>
+      this.onStep(e.payload.task_id, e.payload.event),
+    );
+    await listen<{ task_id: string; write: WriteOutcome }>("mandor://change", (e) => {
+      this.changes[e.payload.task_id] = e.payload.write;
+    });
+    await listen<Counts>("mandor://counts", (e) => (this.counts = e.payload));
+    await listen<Counts>("mandor://confirm-quit", (e) => {
+      this.counts = e.payload;
+      this.confirmQuit = true;
+    });
     try {
       this.info = await api.appInfo();
       this.showFirstRun = !this.info.settings.first_run_done;
       await Promise.all([this.loadTeams(), this.loadProjects()]);
+      // MCP tasks seen before the project list was loaded got no entry then.
+      for (const t of Object.values(this.tasks)) if (t.info) this.addMcpEntry(t.info);
       this.counts = await api.counts();
       for (const t of await api.liveTasks()) this.onTask(t);
       if (this.projects[0]) await this.selectProject(this.projects[0].path);
@@ -146,15 +164,6 @@ class AppStore {
     } catch (e) {
       this.error = errorText(e);
     }
-    await listen<TaskInfo>("mandor://task", (e) => this.onTask(e.payload));
-    await listen<{ task_id: string; event: AgentEvent }>("mandor://step", (e) =>
-      this.onStep(e.payload.task_id, e.payload.event),
-    );
-    await listen<Counts>("mandor://counts", (e) => (this.counts = e.payload));
-    await listen<Counts>("mandor://confirm-quit", (e) => {
-      this.counts = e.payload;
-      this.confirmQuit = true;
-    });
   }
 
   async loadTeams() {
@@ -261,6 +270,7 @@ class AppStore {
           this.tasks[s.task_id]!.state = s.result.status;
           this.tasks[s.task_id]!.info = {
             task_id: s.task_id,
+            origin: entry?.origin ?? "app",
             project: path,
             team_id: "",
             agent: entry?.agent ?? "",
@@ -416,15 +426,33 @@ class AppStore {
 
   private onTask(info: TaskInfo) {
     const t = this.tasks[info.task_id];
-    // Events can overtake the answer of start_task: never go back to an earlier phase.
+    // Events can overtake the answer of start_task, and liveTasks can be older than an event:
+    // never go back to an earlier phase.
     const rank = { queued: 0, running: 1, done: 2 } as const;
-    if (t?.info && rank[t.info.phase] > rank[info.phase]) return;
-    if (t) {
-      t.info = info;
-      t.state = info.result?.status ?? info.phase;
-    } else {
-      this.tasks[info.task_id] = { info, steps: [], state: info.result?.status ?? info.phase };
+    if (!(t?.info && rank[t.info.phase] > rank[info.phase])) {
+      if (t) {
+        t.info = info;
+        t.state = info.result?.status ?? info.phase;
+      } else {
+        this.tasks[info.task_id] = { info, steps: [], state: info.result?.status ?? info.phase };
+      }
     }
+    this.addMcpEntry(info);
+  }
+
+  /** A task a main CLI started through MCP gets a conversation entry in its folder, once. */
+  private addMcpEntry(info: TaskInfo) {
+    if (info.origin !== "mcp" || !this.projects.some((p) => p.path === info.project)) return;
+    const list = this.allEntries[info.project] ?? readEntries(info.project);
+    // Test the entries, not tasks[id]: onStep may have created that one.
+    if (list.some((e) => e.task_id === info.task_id)) return;
+    this.saveEntries(
+      info.project,
+      [
+        ...list,
+        { task_id: info.task_id, goal: info.goal, agent: info.agent, created: Date.now(), origin: "mcp" as const },
+      ].slice(-MAX_ENTRIES),
+    );
   }
 
   private onStep(taskId: string, event: AgentEvent) {
