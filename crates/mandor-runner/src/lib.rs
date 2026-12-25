@@ -1147,6 +1147,16 @@ fn build_result(
             let c = classify(&out.decoded, out.exit, out.stop);
             r.status = c.error.as_ref().map_or(RunStatus::Ok, |e| e.kind.status());
             r.error = c.error.as_ref().map(ErrorInfo::from);
+            if let Some(e) = r
+                .error
+                .as_mut()
+                .filter(|e| e.kind == ErrorKind::TimeoutTotal)
+            {
+                e.message = format!(
+                    "the task reached its time limit of {} s and was stopped",
+                    spec.timeouts.total_ms / 1000
+                );
+            }
             r.summary = c.summary;
             r.summary_source = c.summary_source;
             r.files_changed = c.files;

@@ -184,6 +184,8 @@ pub struct DelegateInput {
     #[serde(default)]
     pub wait_secs: Option<u64>,
     /// Total time limit of the task in seconds (default 900; 3600 for edit and test).
+    /// A lower limit that the user set for the folder wins; after `timeout_total`, ask the
+    /// user before you try again.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
     /// Seconds without worker output before it is stopped (default 300; 600 for edit and test).

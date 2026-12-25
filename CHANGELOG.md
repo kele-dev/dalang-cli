@@ -89,6 +89,8 @@
 - Security: a project's `.claude/settings.json` could send the API key of a Claude Code
   worker to another server (`ANTHROPIC_BASE_URL`). Workers now read only your own Claude Code
   settings, so a project's settings, its permission rules included, no longer apply to them.
+- A task stopped by its time limit now says how long the limit was, and agents that use the
+  MCP tools are told that your `/limit` for the folder wins over the time they ask for.
 - A Claude Code run's tokens now include its subagents. This applies to new runs; runs
   recorded earlier keep their old numbers.
 - A worker's change could be written through a junction or symlink in your folder into

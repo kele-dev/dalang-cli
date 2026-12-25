@@ -491,6 +491,34 @@ fn hanging_worker_hits_the_idle_limit() {
 }
 
 #[test]
+fn hanging_worker_hits_the_total_limit_and_says_so() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "k");
+    env.install("claude", None, 0, true);
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--json",
+            "--timeout",
+            "1",
+            "--grace",
+            "0.5",
+            "x",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 124, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "timeout_total");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("time limit of 1 s")),
+        "{r:?}"
+    );
+}
+
+#[test]
 fn exit_zero_without_answer_is_empty_output() {
     let mut env = Env::new();
     env.set("ANTHROPIC_API_KEY", "k");
