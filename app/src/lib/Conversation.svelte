@@ -629,32 +629,6 @@
       cycleMode();
       return;
     }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (searching) {
-        searching = false;
-        return;
-      }
-      // An open list is closed first and Esc does nothing else.
-      if (listOpen) {
-        dismissed = listKey;
-        return;
-      }
-      if (store.showUndo) {
-        store.showUndo = false;
-        return;
-      }
-      const now = Date.now();
-      if (now - lastEsc < 600) {
-        lastEsc = 0;
-        store.showUndo = true;
-        return;
-      }
-      lastEsc = now;
-      const newest = [...live].reverse().find((t) => t.phase === "running") ?? live[live.length - 1];
-      if (newest) void store.cancel(newest.task_id);
-      return;
-    }
     if (e.ctrlKey && e.key.toLowerCase() === "r") {
       e.preventDefault();
       searching = !searching;
@@ -686,8 +660,39 @@
       .catch((err) => note([errorText(err)], true));
   }
 
+  function handleEscape() {
+    if (searching) {
+      searching = false;
+      return;
+    }
+    // An open list is closed first and Esc does nothing else.
+    if (listOpen) {
+      dismissed = listKey;
+      return;
+    }
+    if (store.showUndo) {
+      store.showUndo = false;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastEsc < 600) {
+      lastEsc = 0;
+      store.showUndo = true;
+      return;
+    }
+    lastEsc = now;
+    const newest = [...live].reverse().find((t) => t.phase === "running") ?? live[live.length - 1];
+    if (newest) void store.cancel(newest.task_id);
+  }
+
   function onGlobalKey(e: KeyboardEvent) {
     if (fromTerminal(e)) return;
+    if (e.key === "Escape") {
+      if (e.target instanceof HTMLElement && e.target.closest('[role="dialog"]')) return;
+      e.preventDefault();
+      handleEscape();
+      return;
+    }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "o") {
       e.preventDefault();
       expandAll = !expandAll;
