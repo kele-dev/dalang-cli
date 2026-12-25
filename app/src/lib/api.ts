@@ -270,6 +270,22 @@ export interface WorkerResult {
   usage_by_model?: ModelUsage[];
   duration_ms: number;
   write?: WriteOutcome | null;
+  /** One entry per run when the router tried more than once. */
+  attempts?: RunAttempt[];
+  /** Left out, or null, when the cost of some run is unknown. */
+  total_cost_usd?: number | null;
+}
+
+export interface RunAttempt {
+  number: number;
+  worker: string;
+  tier: number;
+  cli: CliId;
+  model: string | null;
+  auth_mode: AuthMode;
+  error: { kind: string; message: string } | null;
+  usage: Usage;
+  duration_ms: number;
 }
 
 export type AgentEvent =
@@ -290,6 +306,15 @@ export type AgentEvent =
       command: string | null;
       cwd: string | null;
       reason: string | null;
+    }
+  | {
+      type: "next_run";
+      number: number;
+      worker: string;
+      cli: CliId;
+      model: string | null;
+      auth: AuthMode;
+      reason: string;
     }
   | { type: "approval_resolved"; approval_id: string; decision: ApprovalDecision | null }
   | { type: "steered"; text: string; accepted: boolean; message: string | null }

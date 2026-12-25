@@ -4,6 +4,7 @@
 
 mod gate;
 mod git;
+mod ladder;
 mod route;
 mod safe;
 mod usage;
@@ -41,7 +42,8 @@ use mandor_core::{
     Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
 };
 use mandor_proc::{Limits, ProcSpec, Stop};
-use mandor_store::{NewTask, Origin, RunRecord, Store, TaskRow, TokenTotals};
+use mandor_store::{NewTask, Origin, Store, TaskRow, TokenTotals};
+use tokio::sync::Notify;
 
 /// Folder under the data directory that holds one folder per task.
 pub const RUNS_DIR: &str = "runs";
@@ -81,6 +83,8 @@ pub struct TaskRequest {
     pub setup: Option<String>,
     /// Why `auto` took `cli`, `model` and `auth`; `None` when the caller named the worker.
     pub route: Option<Route>,
+    /// What the task may cost in USD, all runs together. `None` is no limit.
+    pub budget_usd: Option<f64>,
 }
 
 /// What the user sends to a running task.
@@ -208,10 +212,10 @@ impl Runner {
             Some(dir) => match Store::open(&dir.join(STATE_DB)) {
                 Ok(store) => {
                     if store.is_read_only() {
-                        store_warning = Some(
-                            "state.db was made by a newer Mandor; tasks are not recorded in it"
-                                .to_string(),
-                        );
+                        store_warning = Some(format!(
+                            "{}; tasks are not recorded in it",
+                            mandor_store::StoreError::ReadOnly
+                        ));
                     }
                     Some(StoreHandle(Arc::new(Mutex::new(store))))
                 }
@@ -294,6 +298,7 @@ impl Runner {
             apply: req.apply,
             timeouts: req.timeouts,
             prompt_version: PROMPT_VERSION.into(),
+            budget_usd: req.budget_usd,
         };
         let mut task = Task {
             spec,
@@ -408,7 +413,12 @@ impl Runner {
     /// Like [`Runner::execute`], and calls `on_event` with every normalized worker event
     /// as it arrives, so a window can show the task live. The events are the same ones
     /// written to `events.jsonl` (decoded) and folded into the result.
-    pub async fn execute_observed<C, E>(&self, task: Task, cancel: C, mut on_event: E) -> Finished
+    pub async fn execute_observed<C, E>(
+        &self,
+        mut task: Task,
+        cancel: C,
+        mut on_event: E,
+    ) -> Finished
     where
         C: Future<Output = ()>,
         E: FnMut(&mandor_core::AgentEvent) + Send,
@@ -429,38 +439,89 @@ impl Runner {
         };
         let mut cancel = safe::CancelSignal::new(both);
 
-        let mut record = RunRecord::default();
+        let data_dir = self.data_dir.clone().unwrap_or_default();
+        let run_dir = task.run_dir.clone().unwrap_or_default();
         let mut write = WriteSlot::default();
-        let outcome = match &task.prep_error {
-            Some(e) => Err(e.clone()),
-            None => {
-                self.run_worker(&task, &mut cancel, &mut record, &mut on_event, &mut write)
+        let mut ladder = ladder::Ladder::default();
+        let mut turn: Option<ladder::Turn> = None;
+        // One pass is one run. Only a task that `auto` routed can have more than one.
+        let mut run = loop {
+            let clock = Instant::now();
+            let mut meter = ladder::Meter::default();
+            let outcome = match &task.prep_error {
+                Some(e) => Err(e.clone()),
+                // Cancelled between two runs: the next worker is not started.
+                None if turn.is_some() && cancel.fired() => Err(MandorError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled before the next worker started",
+                )),
+                None => {
+                    self.run_worker(
+                        &task,
+                        turn.as_ref(),
+                        &mut cancel,
+                        &mut meter,
+                        &mut on_event,
+                        &mut write,
+                    )
                     .await
-            }
+                }
+            };
+            ladder.worked += meter.worked;
+            let mut result = build_result(&task, outcome, task.clock.elapsed());
+            // Before anything is written, so result.json, state.db and the usage report agree.
+            self.price_result(&task.spec, &mut result);
+            let checked = match &write.worktree {
+                Some(wt) => Some(
+                    safe::check(
+                        &self.host,
+                        &task.spec,
+                        &run_dir,
+                        wt,
+                        &mut result,
+                        &mut cancel,
+                    )
+                    .await,
+                ),
+                None => None,
+            };
+            let mut run = ladder::Run {
+                result,
+                record: meter.record,
+                checked,
+                duration: clock.elapsed(),
+            };
+            let Some((next, event)) = self
+                .follow_up(&mut task, &mut run, &mut ladder, &write, &mut cancel)
+                .await
+            else {
+                break run;
+            };
+            on_event(&event);
+            self.cancel_now(&task.spec.task_id, &mut cancel).await;
+            turn = Some(next);
         };
-        let mut result = build_result(&task, outcome, task.clock.elapsed());
-        // Before anything is written, so result.json, state.db and the usage report agree.
-        self.price_result(&task.spec, &mut result);
-        if let Some(wt) = write.worktree.take() {
-            let data_dir = self.data_dir.clone().unwrap_or_default();
-            let run_dir = task.run_dir.clone().unwrap_or_default();
-            let w = safe::finish(
-                &self.host,
+        if let Some(wt) = write.worktree.take()
+            && let Some(checked) = run.checked.take()
+        {
+            let mut w = safe::settle(
                 &data_dir,
                 &task.spec,
                 &run_dir,
                 &wt,
-                &mut result,
-                &mut cancel,
+                &mut run.result,
+                cancel.fired(),
+                checked,
             )
             .await;
-            let mut w = w;
             w.setup = write.setup.take();
-            result.write = Some(w);
+            run.result.write = Some(w);
             let elapsed = task.clock.elapsed();
-            result.finished_at = rfc3339_utc(unix(task.started + elapsed));
-            result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+            run.result.finished_at = rfc3339_utc(unix(task.started + elapsed));
+            run.result.duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         }
+        ladder.report(task.route.as_ref(), &task.spec, &mut run);
+        let ladder::Run { result, record, .. } = run;
         drop(write.gate.take());
         if let Some(dir) = &task.run_dir {
             // Best effort: the result is still returned if the file cannot be written.
@@ -494,11 +555,62 @@ impl Runner {
         }
     }
 
-    async fn run_worker<F, E>(
+    /// Finds the repository, takes the write gate, makes the worktree and runs the setup
+    /// command. Whatever was made stays in `write` when a later step fails, so the caller
+    /// cleans it up and reports it.
+    async fn prepare_write<F>(
         &self,
         task: &Task,
         cancel: &mut safe::CancelSignal<F>,
-        record: &mut RunRecord,
+        write: &mut WriteSlot,
+    ) -> Result<(), MandorError>
+    where
+        F: Future<Output = ()>,
+    {
+        let spec = &task.spec;
+        let host = &self.host;
+        let data_dir = self.data_dir.clone().unwrap_or_default();
+        let user_cwd = PathBuf::from(&spec.cwd);
+
+        let located = worktree::locate(host, &data_dir, &user_cwd).await?;
+        let scope = gate::repo_scope(&located.prefix, &spec.scope);
+        let gate = tokio::select! {
+            g = gate::acquire(located.repo_root.clone(), scope) => g,
+            () = &mut *cancel => {
+                return Err(MandorError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled while waiting for another task that writes the same files",
+                ));
+            }
+        };
+        write.gate = Some(gate);
+        let wt = worktree::create(located, &data_dir, &spec.task_id).await?;
+        if let Some(cmd) = &task.setup {
+            let run_dir = task.run_dir.clone().unwrap_or_default();
+            let outcome = safe::run_setup(host, cmd, &wt.worker_cwd(), &run_dir, cancel).await;
+            let passed = outcome.passed;
+            let detail = setup_failure(&outcome);
+            write.setup = Some(outcome);
+            // Whatever setup made, even when it failed, is not the worker's work.
+            let mut wt = wt;
+            let marked = worktree::mark_setup(&mut wt).await;
+            write.worktree = Some(wt);
+            if !passed {
+                return Err(MandorError::new(ErrorKind::SetupFailed, detail));
+            }
+            marked?;
+        } else {
+            write.worktree = Some(wt);
+        }
+        Ok(())
+    }
+
+    async fn run_worker<F, E>(
+        &self,
+        task: &Task,
+        turn: Option<&ladder::Turn>,
+        cancel: &mut safe::CancelSignal<F>,
+        meter: &mut ladder::Meter,
         on_event: &mut E,
         write: &mut WriteSlot,
     ) -> Result<RunOutput, MandorError>
@@ -524,11 +636,16 @@ impl Runner {
 
         let data_dir = self.data_dir.clone().unwrap_or_default();
         let run_dir = task.run_dir.clone().unwrap_or_default();
-        let user_cwd = PathBuf::from(&spec.cwd);
 
         // Tasks that write run in their own worktree. The checks above come first, so a
         // refused task never makes one.
         let mut worker_spec = spec.clone();
+        // A later run gets what is left of the task's time, not the whole limit again.
+        if let Some(turn) = turn {
+            worker_spec.timeouts.total_ms =
+                u64::try_from(turn.time.as_millis()).unwrap_or(u64::MAX);
+            worker_spec.budget_usd = turn.budget;
+        }
         if !spec.kind.is_read_only() {
             if !matches!(spec.cli, CliId::Claude | CliId::Codex) {
                 return Err(MandorError::new(
@@ -540,41 +657,27 @@ impl Runner {
                     ),
                 ));
             }
-            let located = worktree::locate(host, &data_dir, &user_cwd).await?;
-            let scope = gate::repo_scope(&located.prefix, &spec.scope);
-            let gate = tokio::select! {
-                g = gate::acquire(located.repo_root.clone(), scope) => g,
-                () = &mut *cancel => {
-                    return Err(MandorError::new(
-                        ErrorKind::Cancelled,
-                        "cancelled while waiting for another task that writes the same files",
-                    ));
-                }
-            };
-            write.gate = Some(gate);
-            let wt = worktree::create(located, &data_dir, &spec.task_id).await?;
-            worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
-            if let Some(cmd) = &task.setup {
-                let run_dir = task.run_dir.clone().unwrap_or_default();
-                let outcome = safe::run_setup(host, cmd, &wt.worker_cwd(), &run_dir, cancel).await;
-                let passed = outcome.passed;
-                let detail = setup_failure(&outcome);
-                write.setup = Some(outcome);
-                // Whatever setup made, even when it failed, is not the worker's work.
-                let mut wt = wt;
-                let marked = worktree::mark_setup(&mut wt).await;
-                write.worktree = Some(wt);
-                if !passed {
-                    return Err(MandorError::new(ErrorKind::SetupFailed, detail));
-                }
-                marked?;
-            } else {
-                write.worktree = Some(wt);
+            // The gate and the worktree belong to the task, not to one run. Asking for the
+            // gate a second time would wait forever on the task's own hold.
+            if write.worktree.is_none()
+                && let Err(e) = self.prepare_write(task, cancel, write).await
+            {
+                write.unprepared = true;
+                return Err(e);
+            }
+            if let Some(wt) = &write.worktree {
+                worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
             }
         }
         let spec = &worker_spec;
 
-        let prompt = prompt::render(spec);
+        let prompt = prompt::render(spec, turn.map(|t| &t.earlier));
+        // Looked up once, before the worker starts. A config.toml that cannot be read means
+        // no live cost, not a failed run.
+        let price = match spec.budget_usd {
+            Some(_) => self.price_of(spec).ok().flatten(),
+            None => None,
+        };
         let live_input = task.live_input.lock().ok().and_then(|mut slot| slot.take());
         let ctx = BuildCtx::new(host, &data_dir).interactive(live_input.is_some());
         let spawn = adapter.build(spec, &prompt, &ctx)?;
@@ -661,6 +764,8 @@ impl Runner {
         });
         let mut decoded = Decoded::default();
         let mut write_failed = false;
+        let budget_stop = Arc::new(Notify::new());
+        let fire_budget = budget_stop.clone();
         let on_line = |line: &[u8], _cut: bool| {
             if events
                 .write_all(line)
@@ -675,6 +780,10 @@ impl Runner {
             for event in d.feed(line) {
                 decoded.apply(&event);
                 on_event(&event);
+            }
+            // After the whole line: its usage may come with the final answer.
+            if ladder::over_budget(spec, price, &decoded) {
+                fire_budget.notify_one();
             }
             for out in d.take_writes() {
                 let _ = input_tx.send(out);
@@ -699,13 +808,16 @@ impl Runner {
             },
             shell_command: None,
         };
-        record.started_at = Some(rfc3339_utc(now_unix()));
+        meter.record.started_at = Some(rfc3339_utc(now_unix()));
         let input = mandor_proc::Input {
             rx: input_rx,
             hold_idle: hold_idle.clone(),
+            budget: budget_stop,
         };
+        let clock = Instant::now();
         let outcome =
             mandor_proc::run_with_input(proc_spec, on_line, stderr_log, &mut *cancel, input).await;
+        meter.worked = clock.elapsed();
         if let Some(t) = answer_task {
             t.abort();
         }
@@ -715,13 +827,14 @@ impl Runner {
                 format!("cannot start {}: {e}", spec.cli.display_name()),
             )
         })?;
-        record.worker_pid = outcome.pid;
-        record.hard_killed = outcome.hard_killed;
-        record.stop = Some(match outcome.stop {
+        meter.record.worker_pid = outcome.pid;
+        meter.record.hard_killed = outcome.hard_killed;
+        meter.record.stop = Some(match outcome.stop {
             Stop::Exited => "exited",
             Stop::TimeoutTotal => "timeout_total",
             Stop::TimeoutIdle => "timeout_idle",
             Stop::Cancelled => "cancelled",
+            Stop::Budget => "budget",
         });
         if events.flush().is_err() || write_failed {
             return Err(io_err(
@@ -750,6 +863,7 @@ impl Runner {
                 Stop::TimeoutTotal => StopReason::TimeoutTotal,
                 Stop::TimeoutIdle => StopReason::TimeoutIdle,
                 Stop::Cancelled => StopReason::Cancelled,
+                Stop::Budget => StopReason::Budget,
             },
             warnings,
         })
@@ -903,6 +1017,8 @@ struct WriteSlot {
     worktree: Option<worktree::Worktree>,
     gate: Option<gate::GateGuard>,
     setup: Option<mandor_core::write::AcceptOutcome>,
+    /// The worktree could not be made ready, so no other worker is tried either.
+    unprepared: bool,
 }
 
 /// One line for a setup command that did not pass, for the task's error.
@@ -960,6 +1076,8 @@ fn build_result(
         duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         write: None,
         route: task.route.clone(),
+        attempts: vec![],
+        total_cost_usd: None,
     };
     match outcome {
         Err(e) => {
@@ -1131,6 +1249,7 @@ mod tests {
             apply: ApplyMode::Auto,
             setup: None,
             route: None,
+            budget_usd: None,
         }
     }
 

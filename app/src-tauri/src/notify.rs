@@ -298,6 +298,8 @@ mod tests {
             duration_ms: 0,
             write: state.map(outcome),
             route: None,
+            attempts: vec![],
+            total_cost_usd: None,
         }
     }
 

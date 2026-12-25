@@ -150,7 +150,7 @@ impl Default for Timeouts {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSpec {
     pub schema: String,
@@ -170,6 +170,9 @@ pub struct TaskSpec {
     pub apply: ApplyMode,
     pub timeouts: Timeouts,
     pub prompt_version: String,
+    /// What the task may cost in USD, all runs together. `None` is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
 
 impl TaskSpec {
@@ -206,6 +209,12 @@ impl TaskSpec {
                 "time limits must be greater than zero",
             ));
         }
+        if self.budget_usd.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
+            return Err(MandorError::new(
+                ErrorKind::Usage,
+                "budget must be more than 0",
+            ));
+        }
         Ok(())
     }
 }
@@ -227,6 +236,7 @@ pub fn test_spec(cli: CliId, kind: TaskKind) -> TaskSpec {
         apply: ApplyMode::Auto,
         timeouts: Timeouts::default(),
         prompt_version: crate::prompt::PROMPT_VERSION.into(),
+        budget_usd: None,
     }
 }
 
@@ -298,6 +308,21 @@ mod tests {
             apply: ApplyMode::Auto,
             timeouts: Timeouts::default(),
             prompt_version: "mandor.prompt/v0".into(),
+            budget_usd: None,
+        }
+    }
+
+    #[test]
+    fn a_budget_must_be_finite_and_above_zero() {
+        let with = |budget| TaskSpec {
+            budget_usd: Some(budget),
+            ..spec()
+        };
+        assert!(with(0.000_001).validate().is_ok());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let e = with(bad).validate().expect_err("refused");
+            assert_eq!(e.kind, ErrorKind::Usage);
+            assert_eq!(e.message, "budget must be more than 0");
         }
     }
 

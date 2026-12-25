@@ -21,7 +21,7 @@ where the provider's terms allow it (see [ToS policy](#tos-policy)).
 | --- | --- |
 | Now | v0.4.0: the main agent (Claude Code or Codex) in a terminal inside the window, typed in by you. v0.3: safe writes (Tulis aman), a three-column window, approval cards for Codex, `mandor.json`, and update notices |
 | Earlier | v0.3.1 (new updater key); v0.2.1 (the first Windows app, read-only tasks); v0.1.0, published under the earlier name Dalang CLI (`dalang`) |
-| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Pemakaian page). The second part is finished too: the worker catalog and the automatic choice of a worker (`--cli auto`, see [Worker catalog](#worker-catalog)). See [Roadmap](#roadmap) |
+| Next | The rest of v0.4 is finished but not released yet: `mandor mcp` forwards to the app on Windows (see [Forwarding to the app](#forwarding-to-the-app-windows)), and Windows notifications (see [Desktop app](#desktop-app)). The first part of v0.5 is finished too: tokens and cost per model, day and task (`mandor usage` and the Pemakaian page). The second part is finished too: the worker catalog and the automatic choice of a worker (`--cli auto`, see [Worker catalog](#worker-catalog)). The escalation ladder and budgets are finished too (see [Budget](#budget)). See [Roadmap](#roadmap) |
 
 This project was called **Dalang CLI** up to v0.1.0, then briefly **Sasori CLI** (never
 released). See [Moving from Dalang or Sasori](#moving-from-dalang-or-sasori).
@@ -197,6 +197,7 @@ mandor undo <task_id>      # take it back out
 | `--timeout` | `900` | Total limit in seconds |
 | `--idle-timeout` | `120` | Seconds without output before the worker is stopped |
 | `--grace` | `10` | Seconds between the soft stop and the hard kill |
+| `--budget` | none | USD this task may cost, for `auto` and named workers (see [Budget](#budget)) |
 
 The goal can also come from stdin (`echo "..." | mandor run --cli codex`).
 
@@ -231,6 +232,10 @@ The catalog is in `config.toml`. The file is optional. Mandor reads it from:
 - When `MANDOR_DATA_DIR` is set: `config.toml` in that folder.
 
 ```toml
+# Optional: the most runs one task may make (1 to 6, default 6; 1 turns the ladder off).
+[router]
+max_runs = 6
+
 # Optional: the lowest tier per kind of task.
 [router.min_tier]
 review = 1
@@ -296,6 +301,73 @@ CLI that reports no cost (Codex). Prices are USD per 1M tokens: `input`, `output
 `mandor config check` shows the catalog in use and where each value comes from. `--json`
 prints the same for scripts.
 
+### When a run does not pass
+
+Only a task that `auto` routed tries again by itself. A named worker (`--cli codex`) gets one
+run, as before. After a failed run, the next one depends on the error:
+
+- `accept_failed` or `out_of_scope`: the same worker once more. If that fails too, the next
+  worker is one tier higher.
+- `worker_error`, `worker_exit`, `empty_output`, `worker_blocked` or `timeout_idle`: the next
+  worker is one tier higher.
+- `subscription_busy`, `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled` or
+  `tos_denied`: the next worker is on the same tier or a higher one, because the failed one never got to work.
+- Any other error, `timeout_total` and `budget_exceeded` included: the task ends.
+
+A worker that already ran in the task is not chosen again. When no worker is left, the task
+ends with the error of its last run.
+
+After `worker_error`, `worker_exit` or `empty_output`, workers on another CLI are tried first.
+The same CLI gets its turn only when none of them qualifies. A bad key or an outage on one CLI
+does not use up the other CLIs.
+
+The next worker is told what went wrong: the error message and, for a failed check, the last
+lines of its output, marked as data. When the same worker runs again, it keeps the files it
+changed. Another worker starts from the clean worktree; what the setup command made stays.
+
+Nothing is applied between runs. Only the last run's changes can be applied, and only after it
+passed. The time limit (`--timeout`) is for the whole task, not for each run. No run starts
+with less than 30 seconds left.
+
+`[router] max_runs` in `config.toml` is the most runs one task may make: a number from 1 to 6,
+default 6. `max_runs = 1` turns the ladder off.
+
+In the router's history, a task counts once for each worker that ran in it. When one worker
+fails and the next one passes, the first has a failure and the second a pass. Several runs of
+one worker in a task count as one, and the last run decides. A later run that runs out of time
+is not counted, because it got only what was left of the task's time.
+
+When the subscription of a CLI is busy, the task can move to an API key worker of the catalog.
+To keep a task off API keys, leave those workers out of `config.toml`.
+
+### Budget
+
+`mandor run --budget <USD>` and `budget_usd` over MCP limit what one task may cost. They apply
+to `auto` and to a named worker. All runs of a task share the one budget.
+
+Mandor applies it like this:
+
+- Claude Code gets what is left as `--max-budget-usd`, so the CLI stops itself.
+- For the other CLIs, Mandor adds up the cost of the usage the CLI reports while it runs, and
+  stops the worker once the total is over the budget. When a CLI reports no cost, the tokens
+  are priced with the `price` of the worker in `config.toml`.
+- A run that has given its final answer is never stopped or failed for its cost, even when it
+  is above the budget.
+- Between runs, no new run starts when nothing is left, or when the cost of a run is unknown.
+- A run on a subscription costs 0. So does a run whose worker never started.
+
+When the budget stops a worker, the task ends with `budget_exceeded` (exit code 1). The changes
+made before the stop are held, like those of any failed worker.
+
+The budget cannot do everything:
+
+- The cost is seen only after a step is paid for, so a task can end above its budget.
+- `codex exec` and Antigravity report usage only at the end. There the budget only decides
+  whether another run starts.
+- A worker with no known cost is not stopped while it runs, and no other run follows it. The
+  built-in catalog has no prices, so a Codex run with an API key and no `price` line is such a
+  worker.
+
 ## Use it from your main CLI (MCP)
 
 ```sh
@@ -315,12 +387,16 @@ never sent through MCP and never shown by `mandor_workers`. A task forwarded to 
 | Tool | Input | Notes |
 | --- | --- | --- |
 | `mandor_workers` | none | Call once per session |
-| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
+| `mandor_delegate` | `goal`, `kind`, optional `worker` (default `auto`), optional `model`, `auth`, `cwd`, `wait_secs` (default 120), `timeout_secs`, `idle_timeout_secs`, `budget_usd`, and for `edit`/`test` `scope` and `apply` | Returns the result, or a task id when it takes longer than `wait_secs` |
 | `mandor_fanout` | `tasks` (2 to 4 `mandor_delegate` inputs), optional `wait_secs` | Starts them together; tasks that write in one folder must have scopes that do not overlap |
 | `mandor_apply` | `task_id`, optional `force` | Applies changes that wait |
 | `mandor_discard` | `task_id` | Throws away changes that wait |
 | `mandor_result` | `task_id`, optional `wait_secs` | Works for tasks of other Mandor processes too |
 | `mandor_cancel` | `task_id` | Soft stop, then the whole process tree is killed |
+
+With `auto`, a task can run more than once (see [When a run does not pass](#when-a-run-does-not-pass)).
+The result lists every run in `attempts`, so the main CLI should not send the same task again at
+once.
 
 At most 4 tasks run at once per server, 2 per CLI with an API key and 1 per CLI with a
 subscription; the rest wait as `queued`. The worker's summary comes back fenced and marked
@@ -420,10 +496,11 @@ on macOS, `~/.local/share/mandor` on Linux):
 | `prompt.txt` | The prompt sent on stdin (`mandor.prompt/v0`) |
 | `events.jsonl` | The CLI's stdout as is |
 | `stderr.log` | The CLI's stderr |
-| `result.json` | The normalized result (`mandor.result/v0`) |
+| `result.json` | The normalized result (`mandor.result/v0`). With several runs, `attempts` has one entry per run, and `total_cost_usd` is the sum, present only when every run's cost is known |
 | `changes.patch` | Tasks that write: the worker's changes as a binary git patch |
 | `write.json` | Tasks that write: changed files, scope check, accept check, and whether the changes are applied, waiting, undone or discarded (`mandor.write/v0`) |
 | `accept.log`, `accept.stderr.log` | Output of the accept command |
+| `run-<n>/` | Tasks with several runs: `spec.json`, `prompt.txt`, `events.jsonl`, `stderr.log`, `changes.patch`, `accept.log` and `accept.stderr.log` of run `<n>`, kept when the next run starts |
 
 `state.db` (SQLite, in the same data folder) indexes every task (`tasks`), its worker run
 (`runs`) and its tokens (`usage`, one row per model when the CLI reports it, Claude Code,
@@ -453,7 +530,7 @@ example), the patch may not fit your folder and waits as a `conflict`.
 | Code | Meaning | `error.kind` |
 | --- | --- | --- |
 | 0 | Done | |
-| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope`, `setup_failed` |
+| 1 | The worker ran but failed, or its changes were held | `worker_error`, `worker_exit`, `empty_output`, `worker_blocked`, `accept_failed`, `out_of_scope`, `setup_failed`, `budget_exceeded` |
 | 2 | Bad flags, input or config | `usage`, `config` |
 | 3 | Refused by a Mandor rule | `tos_denied`, `subscription_busy`, `recursion` |
 | 4 | Worker not available | `cli_not_found`, `auth_missing`, `spawn_failed`, `adapter_disabled`, `no_worker` |
@@ -565,7 +642,7 @@ Windows setup program on every pull request (see Testing). The design in short:
 | v0.2 | Rename to Mandor Dev (this change) and the Windows app: read-only tasks from the window, first-run CLI detection, teams with read-only roles, project folders, tray, unsigned NSIS setup |
 | v0.3 | Safe writes: worktrees, path scope, accept or apply with undo, fan-out, write modes, diffs in the conversation, three-column window, approval cards, `mandor.json`, update notices |
 | v0.4 | Main CLI inside Mandor: the team's main agent in the window, an embedded terminal for Claude Code and Codex (0.4.0), `mandor mcp` forwarding to the app on Windows (unreleased), notifications (unreleased) |
-| v0.5 | Router and cost: tokens per model and a Usage page (done, unreleased); worker catalog and automatic choice (done, unreleased); escalation ladder and budgets (still to come) |
+| v0.5 | Router and cost: tokens per model and a Usage page (done, unreleased); worker catalog and automatic choice (done, unreleased); escalation ladder and budgets (done, unreleased) |
 | v1.0 | Signed setup program, winget, auto-start, MCP Tasks, documentation. App for macOS and Linux after v1.0; the CLI stays cross-platform throughout |
 
 ## Release binaries

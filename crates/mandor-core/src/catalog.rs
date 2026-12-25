@@ -86,6 +86,8 @@ pub struct Catalog {
     pub workers_source: ValueSource,
     /// One entry per kind, in [`TaskKind::ALL`] order.
     pub min_tiers: Vec<KindTier>,
+    /// The most runs one task may have, from `[router] max_runs`; 1 turns the ladder off.
+    pub max_runs: u8,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +104,7 @@ struct RawFile {
 struct RawRouter {
     #[serde(default)]
     min_tier: RawMinTier,
+    max_runs: Option<u8>,
 }
 
 #[derive(Deserialize, Default)]
@@ -140,6 +143,7 @@ impl Catalog {
                     source: ValueSource::BuiltIn,
                 })
                 .collect(),
+            max_runs: crate::ladder::MAX_RUNS,
         }
     }
 
@@ -179,10 +183,16 @@ impl Catalog {
             min_tiers.push(entry);
         }
 
+        let max_runs = raw.router.max_runs.unwrap_or(crate::ladder::MAX_RUNS);
+        if !(1..=crate::ladder::MAX_RUNS).contains(&max_runs) {
+            return Err(config("router.max_runs must be 1 to 6"));
+        }
+
         Ok(Self {
             workers,
             workers_source,
             min_tiers,
+            max_runs,
         })
     }
 
@@ -615,6 +625,18 @@ price = { input = 1.25, output = 10.0, cached_input = 0.125 }
             })
             .collect();
         assert!(refused(&many).contains("1 to 32"));
+    }
+
+    #[test]
+    fn max_runs_defaults_to_six_and_must_be_one_to_six() {
+        assert_eq!(Catalog::built_in().max_runs, 6);
+        assert_eq!(Catalog::parse("").expect("empty").max_runs, 6);
+        let one = Catalog::parse("[router]\nmax_runs = 1\n").expect("one");
+        assert_eq!(one.max_runs, 1);
+        let six = Catalog::parse("[router]\nmax_runs = 6\n").expect("six");
+        assert_eq!(six.max_runs, 6);
+        assert!(refused("[router]\nmax_runs = 0\n").contains("router.max_runs must be 1 to 6"));
+        assert!(refused("[router]\nmax_runs = 7\n").contains("router.max_runs must be 1 to 6"));
     }
 
     #[test]

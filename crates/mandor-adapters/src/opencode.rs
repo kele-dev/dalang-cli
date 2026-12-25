@@ -195,8 +195,11 @@ impl Decoder for OpencodeDecoder {
                         cumulative: false,
                     });
                 }
-                // The last step's text is the answer; a later step replaces it.
-                if !self.text.trim().is_empty() {
+                // The last step's text is the answer. A step that ends in tool calls is not the
+                // end: calling its text final would make a running worker look finished.
+                if str_field(part, "reason").as_deref() != Some("tool-calls")
+                    && !self.text.trim().is_empty()
+                {
                     out.push(AgentEvent::Final {
                         text: self.text.clone(),
                         is_error: false,
@@ -300,6 +303,29 @@ mod tests {
                 .unwrap_err()
                 .kind,
             ErrorKind::AuthMissing
+        );
+    }
+
+    #[test]
+    fn a_step_that_calls_tools_is_not_the_final_answer() {
+        let mut d = OpencodeDecoder::default();
+        d.feed(br#"{"type":"text","part":{"messageID":"m1","text":"Let me look."}}"#);
+        let step = d.feed(
+            br#"{"type":"step_finish","part":{"reason":"tool-calls","cost":0.01,"tokens":{"input":5,"output":2}}}"#,
+        );
+        assert!(
+            matches!(step.as_slice(), [AgentEvent::Usage { .. }]),
+            "{step:?}"
+        );
+        d.feed(br#"{"type":"text","part":{"messageID":"m2","text":"Found it."}}"#);
+        let last = d.feed(
+            br#"{"type":"step_finish","part":{"reason":"stop","cost":0.01,"tokens":{"input":5,"output":2}}}"#,
+        );
+        assert!(
+            last.iter().any(
+                |e| matches!(e, AgentEvent::Final { text, is_error: false } if text == "Found it.")
+            ),
+            "{last:?}"
         );
     }
 

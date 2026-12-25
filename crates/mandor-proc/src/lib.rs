@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, sleep_until, timeout};
 
 /// Default cap for one stdout line: longer lines are cut and the rest is skipped.
@@ -75,6 +75,8 @@ pub enum Stop {
     TimeoutTotal,
     TimeoutIdle,
     Cancelled,
+    /// The caller said the worker has cost what it may.
+    Budget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +126,9 @@ pub struct Input {
     /// While true, the idle limit does not run: the worker is waiting for the user (an
     /// approval), not stuck. The total limit still applies.
     pub hold_idle: Arc<AtomicBool>,
+    /// `notify_one` stops the worker the way a time limit does. Output that is waiting and
+    /// an exit that already happened are taken first.
+    pub budget: Arc<Notify>,
 }
 
 impl Input {
@@ -133,6 +138,7 @@ impl Input {
         Self {
             rx,
             hold_idle: Arc::new(AtomicBool::new(false)),
+            budget: Arc::new(Notify::new()),
         }
     }
 }
@@ -154,6 +160,7 @@ where
     let Input {
         rx: mut input,
         hold_idle,
+        budget,
     } = input;
     let mut child = spawn_retrying(&spec).await?;
     let pid = child.id();
@@ -218,6 +225,8 @@ where
     let mut stdout_open = true;
     let mut status: Option<ExitStatus> = None;
     tokio::pin!(cancel);
+    let over_budget = budget.notified();
+    tokio::pin!(over_budget);
 
     let stop = loop {
         tokio::select! {
@@ -231,6 +240,7 @@ where
                 status = Some(res?);
                 break Stop::Exited;
             }
+            _ = &mut over_budget => break Stop::Budget,
             _ = sleep_until(total_deadline) => break Stop::TimeoutTotal,
             _ = idle_tick.tick() => {
                 if hold_idle.load(Ordering::Relaxed) {

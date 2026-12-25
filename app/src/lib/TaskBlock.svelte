@@ -51,6 +51,8 @@
         };
       case "approval_resolved":
         return { icon: "?", text: `izin: ${DECISION[e.decision ?? "none"]}`, full: false };
+      case "next_run":
+        return { icon: "↻", text: `Percobaan ${e.number}: ${e.worker}. ${e.reason}`, full: false };
       case "started":
         return e.model ? { icon: "○", text: `mulai, model ${e.model}`, full: false } : null;
       default:
@@ -96,6 +98,7 @@
     accept_failed: "Cek gagal, jadi perubahannya ditahan. Lihat keluaran ceknya di bawah.",
     setup_failed: "Perintah persiapan (/setup) gagal, jadi agen tidak dijalankan. Lihat keluarannya di bawah.",
     out_of_scope: "Pekerja mengubah file di luar scope, jadi perubahannya ditahan.",
+    budget_exceeded: "Anggaran tugas ini habis, jadi pekerja dihentikan. Perubahannya ditahan.",
   };
   function errorLine(e: { kind: string; message: string }): string {
     const plain = ERRORS[e.kind];
@@ -187,7 +190,7 @@
     {#each result.warnings as w (w)}<div class="warn">⚠ {w}</div>{/each}
     {#if write}<Changes taskId={entry.task_id} {write} />{/if}
     <div class="muted meta">
-      {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()} · {tokens()}{/if}
+      {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()} · {tokens()}{/if}{#if result.attempts?.length} · {result.attempts.length} percobaan{/if}{#if result.total_cost_usd != null} · total USD {result.total_cost_usd.toFixed(4)}{/if}
     </div>
   {/if}
 </div>

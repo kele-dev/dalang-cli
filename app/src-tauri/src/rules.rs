@@ -333,6 +333,7 @@ mod tests {
             apply: ApplyMode::Auto,
             setup: Some("client setup".into()),
             route: None,
+            budget_usd: None,
         }
     }
 

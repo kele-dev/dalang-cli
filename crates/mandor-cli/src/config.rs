@@ -63,6 +63,7 @@ fn check_config(json: bool, host: HostEnv, stdout: &mut dyn Write, stderr: &mut 
             "workers_source": catalog.workers_source,
             "workers": catalog.workers,
             "min_tiers": catalog.min_tiers,
+            "max_runs": catalog.max_runs,
             "uncovered": catalog.uncovered(),
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) {
@@ -136,6 +137,7 @@ pub(crate) fn render(path: Option<&Path>, found: bool, catalog: &Catalog) -> Str
         tiers.join(", "),
         if all_built_in { " (all built in)" } else { "" }
     ));
+    lines.push(runs_text(catalog.max_runs));
     for kind in catalog.uncovered() {
         let article = if matches!(kind, TaskKind::Edit | TaskKind::Explore) {
             "an"
@@ -147,6 +149,15 @@ pub(crate) fn render(path: Option<&Path>, found: bool, catalog: &Catalog) -> Str
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+/// The line about the runs of one task. With 1 the ladder is off, which is worth saying.
+fn runs_text(max_runs: u8) -> String {
+    if max_runs == 1 {
+        "Runs per task: 1 (auto does not try again)".to_string()
+    } else {
+        format!("Runs per task: at most {max_runs}")
+    }
 }
 
 /// Kinds as a comma-separated list, in the order given.
@@ -183,6 +194,7 @@ codex             2  codex   default  api_key  explore, test, edit, review, rese
 claude-opus       3  claude  opus     api_key  explore, test, edit, review, research  -
 
 Lowest tier per kind: explore 1, test 1, edit 1, review 2, research 2 (all built in)
+Runs per task: at most 6
 ";
         assert_eq!(text, expected);
     }
@@ -217,6 +229,7 @@ codex-chatgpt     1  codex  default  subscription  explore, edit, test  -
 codex-api         2  codex  gpt-5    api_key       review, research     $1.25 in, $10 out, $0.125 cached
 
 Lowest tier per kind: explore 1, test 1, edit 1, review 1 (config.toml), research 2
+Runs per task: at most 6
 ";
         assert_eq!(rendered, expected);
     }

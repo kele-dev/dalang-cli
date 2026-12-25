@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use mandor_adapters::HostEnv;
-use mandor_core::{AuthMode, ErrorKind, MandorError, TaskKind, Timeouts, WorkerResult};
+use mandor_core::{AgentEvent, AuthMode, ErrorKind, MandorError, TaskKind, Timeouts, WorkerResult};
 use mandor_runner::{Runner, TaskRequest};
 use mandor_store::Origin;
 
@@ -83,6 +83,7 @@ pub(crate) async fn cmd_run(
         apply: args.apply.into(),
         setup: args.setup.clone(),
         route,
+        budget_usd: args.budget,
     });
 
     let cancel = async {
@@ -90,7 +91,38 @@ pub(crate) async fn cmd_run(
             std::future::pending::<()>().await;
         }
     };
-    let finished = runner.execute(task, cancel).await;
+    // The closure must be Send and stderr is not, so the lines go through a channel and
+    // are printed while the task runs.
+    let (lines_tx, mut lines_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let on_event = move |event: &AgentEvent| {
+        if let AgentEvent::NextRun {
+            number,
+            worker,
+            cli,
+            model,
+            auth,
+            reason,
+        } = event
+        {
+            let _ = lines_tx.send(format!(
+                "mandor: run {number}: {worker} ({cli}, {}, {auth}): {reason}",
+                model.as_deref().unwrap_or("default model")
+            ));
+        }
+    };
+    let running = runner.execute_observed(task, cancel, on_event);
+    tokio::pin!(running);
+    let finished = loop {
+        tokio::select! {
+            finished = &mut running => break finished,
+            Some(line) = lines_rx.recv() => {
+                let _ = writeln!(stderr, "{line}");
+            }
+        }
+    };
+    while let Ok(line) = lines_rx.try_recv() {
+        let _ = writeln!(stderr, "{line}");
+    }
     report(
         &finished.result,
         finished.run_dir.as_deref(),
@@ -160,6 +192,13 @@ pub(crate) fn report(
         ),
     };
     let _ = writeln!(stderr, "{line}");
+    if !r.attempts.is_empty() {
+        let cost = match r.total_cost_usd {
+            Some(c) => format!("${c:.4} in all"),
+            None => "cost unknown".to_string(),
+        };
+        let _ = writeln!(stderr, "runs: {}, {cost}", r.attempts.len());
+    }
 }
 
 fn secs_to_ms(secs: f64) -> u64 {

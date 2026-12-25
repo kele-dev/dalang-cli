@@ -9,6 +9,7 @@ pub mod date;
 pub mod error;
 pub mod event;
 pub mod id;
+pub mod ladder;
 pub mod policy;
 pub mod project_file;
 pub mod prompt;

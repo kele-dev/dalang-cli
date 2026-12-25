@@ -91,6 +91,11 @@ impl Adapter for ClaudeAdapter {
             args.push("--model".into());
             args.push(model.clone());
         }
+        if let Some(left) = spec.budget_usd {
+            // `{}` of an f64 never uses an exponent, which the CLI might not read.
+            args.push("--max-budget-usd".into());
+            args.push(format!("{left}"));
+        }
 
         Ok(SpawnSpec {
             program: self.program(),
@@ -274,6 +279,9 @@ fn decode_result(v: &Value) -> Vec<AgentEvent> {
             String::new()
         }
     });
+    if subtype == "error_max_budget_usd" {
+        out.push(AgentEvent::BudgetReached);
+    }
     if is_error {
         out.push(AgentEvent::Error {
             message: short(&text),
@@ -381,6 +389,36 @@ mod tests {
             assert!(!sp.args.iter().any(|a| a == "--disallowedTools"));
             assert!(sp.args.contains(&"--bare".to_string()));
         }
+    }
+
+    #[test]
+    fn a_budget_is_passed_as_a_plain_decimal() {
+        let host = HostEnv::from_pairs([("ANTHROPIC_API_KEY", "k")]);
+        let build = |budget| {
+            let mut s = spec();
+            s.budget_usd = budget;
+            ClaudeAdapter
+                .build(&s, "p", &BuildCtx::new(&host, std::path::Path::new(".")))
+                .expect("build")
+                .args
+        };
+        assert!(!build(None).iter().any(|a| a == "--max-budget-usd"));
+        for (budget, text) in [(5.0, "5"), (0.25, "0.25"), (0.000_000_1, "0.0000001")] {
+            let args = build(Some(budget));
+            assert!(
+                args.windows(2).any(|w| w == ["--max-budget-usd", text]),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_a_reached_budget() {
+        let mut d = ClaudeDecoder;
+        let ev = d.feed(
+            br#"{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":0.5}"#,
+        );
+        assert!(ev.contains(&AgentEvent::BudgetReached), "{ev:?}");
     }
 
     #[test]

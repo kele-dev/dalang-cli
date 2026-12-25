@@ -299,6 +299,39 @@ pub(crate) async fn mark_setup(wt: &mut Worktree) -> Result<(), MandorError> {
     Ok(())
 }
 
+/// The tree of what is staged, which after [`collect`] is the worktree as it is.
+pub(crate) async fn write_tree(wt: &Worktree) -> Result<String, MandorError> {
+    let tree = wt
+        .git
+        .must(&wt.path, &["write-tree"], "record the worker's changes")
+        .await?;
+    Ok(text(&tree).trim().to_string())
+}
+
+/// Puts the worktree back to `tree` (a tree or a commit) for another run. Ignored files
+/// stay, so installed packages survive.
+pub(crate) async fn reset(wt: &Worktree, tree: &str) -> Result<(), MandorError> {
+    let g = &wt.git;
+    // A worker may have committed, or switched to a branch of the user's repository.
+    // `--no-deref` moves only this worktree's HEAD, never that branch.
+    g.must(
+        &wt.path,
+        &["update-ref", "--no-deref", "HEAD", &wt.base],
+        "reset the worktree",
+    )
+    .await?;
+    g.must(
+        &wt.path,
+        &["read-tree", "--reset", "-u", tree],
+        "reset the worktree",
+    )
+    .await?;
+    // Twice `f`, so a nested repository a worker left behind goes too.
+    g.must(&wt.path, &["clean", "-ffd"], "reset the worktree")
+        .await?;
+    Ok(())
+}
+
 /// The last 8 characters of the task id (the random part), lower case, to keep Windows
 /// paths short.
 fn short_id(task_id: &str) -> String {
@@ -538,5 +571,138 @@ mod tests {
         assert_eq!(at_root.prefix, "");
         let in_sub = locate(&host, data.path(), &sub).await.unwrap();
         assert_eq!(in_sub.prefix, "sub/");
+    }
+
+    /// A worktree of a new repository with one commit.
+    async fn a_worktree(data: &Path, repo: &Path) -> Worktree {
+        git_in(repo, &["init"]);
+        git_in(repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(repo.join("changed.txt"), "before\n").unwrap();
+        std::fs::write(repo.join("deleted.txt"), "keep\n").unwrap();
+        commit_all(repo);
+        let host = HostEnv::from_process();
+        let located = locate(&host, data, repo).await.unwrap();
+        create(located, data, "01JG7Q2M8Z3V5W9K4T6R1B0CDE")
+            .await
+            .unwrap()
+    }
+
+    fn commit_all(dir: &Path) {
+        git_in(dir, &["add", "-A"]);
+        git_in(
+            dir,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "first",
+            ],
+        );
+    }
+
+    /// What a worker may leave behind, collected the way a run's changes are.
+    async fn work_in(wt: &Worktree) {
+        let p = &wt.path;
+        std::fs::write(p.join("changed.txt"), "after\n").unwrap();
+        std::fs::remove_file(p.join("deleted.txt")).unwrap();
+        std::fs::write(p.join("new.txt"), "new\n").unwrap();
+        std::fs::create_dir(p.join("folder")).unwrap();
+        std::fs::write(p.join("folder").join("a.txt"), "a\n").unwrap();
+        let nested = p.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        git_in(&nested, &["init"]);
+        std::fs::write(nested.join("b.txt"), "b\n").unwrap();
+        commit_all(&nested);
+        std::fs::write(p.join("ignored.txt"), "installed\n").unwrap();
+        collect(wt).await.unwrap();
+    }
+
+    fn assert_work_is_gone(wt: &Worktree) {
+        let p = &wt.path;
+        let read = |name: &str| std::fs::read_to_string(p.join(name)).unwrap();
+        assert_eq!(read("changed.txt"), "before\n");
+        assert_eq!(read("deleted.txt"), "keep\n");
+        assert_eq!(read("ignored.txt"), "installed\n");
+        assert!(!p.join("new.txt").exists());
+        assert!(!p.join("folder").exists());
+        assert!(!p.join("nested").exists());
+    }
+
+    #[tokio::test]
+    async fn reset_to_the_base_commit_keeps_only_ignored_files() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let wt = a_worktree(data.path(), repo.path()).await;
+        work_in(&wt).await;
+        reset(&wt, &wt.diff_base).await.unwrap();
+        assert_work_is_gone(&wt);
+        assert!(collect(&wt).await.unwrap().1.is_empty());
+        remove(&wt).await;
+    }
+
+    /// What `rev` names in the worktree.
+    async fn rev(wt: &Worktree, rev: &str) -> String {
+        let out = wt
+            .git
+            .must(&wt.path, &["rev-parse", rev], "read a ref")
+            .await
+            .unwrap();
+        text(&out).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn reset_takes_back_a_commit_of_the_worker() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let wt = a_worktree(data.path(), repo.path()).await;
+        work_in(&wt).await;
+        commit_all(&wt.path);
+        assert_ne!(rev(&wt, "HEAD").await, wt.base);
+        reset(&wt, &wt.diff_base).await.unwrap();
+        assert_eq!(rev(&wt, "HEAD").await, wt.base);
+        assert_work_is_gone(&wt);
+        assert!(collect(&wt).await.unwrap().1.is_empty());
+        remove(&wt).await;
+    }
+
+    #[tokio::test]
+    async fn reset_leaves_a_branch_the_worker_switched_to() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let wt = a_worktree(data.path(), repo.path()).await;
+        git_in(&wt.path, &["switch", "-q", "-c", "other"]);
+        work_in(&wt).await;
+        commit_all(&wt.path);
+        let committed = rev(&wt, "other").await;
+        reset(&wt, &wt.diff_base).await.unwrap();
+        assert_eq!(rev(&wt, "HEAD").await, wt.base);
+        assert_eq!(rev(&wt, "other").await, committed);
+        assert_work_is_gone(&wt);
+        assert!(collect(&wt).await.unwrap().1.is_empty());
+        remove(&wt).await;
+    }
+
+    #[tokio::test]
+    async fn reset_to_the_setup_tree_keeps_what_setup_made() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let mut wt = a_worktree(data.path(), repo.path()).await;
+        std::fs::write(wt.path.join("setup.txt"), "setup\n").unwrap();
+        mark_setup(&mut wt).await.unwrap();
+        work_in(&wt).await;
+        std::fs::remove_file(wt.path.join("setup.txt")).unwrap();
+        reset(&wt, &wt.diff_base).await.unwrap();
+        assert_work_is_gone(&wt);
+        assert_eq!(
+            std::fs::read_to_string(wt.path.join("setup.txt")).unwrap(),
+            "setup\n"
+        );
+        assert!(collect(&wt).await.unwrap().1.is_empty());
+        remove(&wt).await;
     }
 }

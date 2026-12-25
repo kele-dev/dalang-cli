@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::spec::{AuthMode, CliId};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileChangeKind {
@@ -132,6 +134,8 @@ pub enum AgentEvent {
     Error {
         message: String,
     },
+    /// The CLI itself stopped because it reached the budget it was given.
+    BudgetReached,
     /// The worker waits for the user's permission (only when someone can answer: tasks
     /// from the app on a session protocol).
     ApprovalRequest {
@@ -152,6 +156,18 @@ pub enum AgentEvent {
         text: String,
         accepted: bool,
         message: Option<String>,
+    },
+    /// Mandor starts another run of the task, on the worker named here. It comes from
+    /// Mandor, not from a worker.
+    NextRun {
+        number: u32,
+        /// Id in the catalog.
+        worker: String,
+        cli: CliId,
+        model: Option<String>,
+        auth: AuthMode,
+        /// The last run's error message, on one line.
+        reason: String,
     },
     Other {
         raw_type: String,

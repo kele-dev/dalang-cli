@@ -19,6 +19,8 @@ pub struct Decoded {
     pub usage_by_model: Vec<ModelUsage>,
     pub files: Vec<String>,
     pub events: u64,
+    /// The CLI said it reached the budget it was given.
+    pub budget_reached: bool,
 }
 
 impl Decoded {
@@ -55,6 +57,7 @@ impl Decoded {
                 self.final_is_error = *is_error;
             }
             AgentEvent::Error { message } => self.errors.push(message.clone()),
+            AgentEvent::BudgetReached => self.budget_reached = true,
             AgentEvent::Message { .. }
             | AgentEvent::Reasoning { .. }
             | AgentEvent::ToolCall { .. }
@@ -62,6 +65,8 @@ impl Decoded {
             | AgentEvent::ApprovalRequest { .. }
             | AgentEvent::ApprovalResolved { .. }
             | AgentEvent::Steered { .. }
+            // Mandor's own note between two runs; nothing the worker did.
+            | AgentEvent::NextRun { .. }
             | AgentEvent::Other { .. } => {}
         }
     }
@@ -74,6 +79,8 @@ pub enum StopReason {
     TimeoutTotal,
     TimeoutIdle,
     Cancelled,
+    /// Mandor stopped the worker because its cost went over what was left of the budget.
+    Budget,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +113,12 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
     }
 
     let last_error = d.errors.last().cloned();
+    let over_budget = || {
+        MandorError::new(
+            ErrorKind::BudgetExceeded,
+            "the task reached its budget and was stopped",
+        )
+    };
     let error = match stop {
         StopReason::TimeoutTotal => Some(MandorError::new(
             ErrorKind::TimeoutTotal,
@@ -119,6 +132,11 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
             ErrorKind::Cancelled,
             "cancelled; the worker and its child processes were stopped",
         )),
+        // An answer that arrived while Mandor was stopping the worker counts: a finished run
+        // is never failed for its cost.
+        StopReason::Budget if d.final_text.is_none() => Some(over_budget()),
+        // Before the exit code: a CLI that stops at its own budget may exit with an error.
+        StopReason::Exited if d.budget_reached => Some(over_budget()),
         StopReason::Exited if exit.code != Some(0) => {
             let how = match (exit.code, exit.signal) {
                 (Some(c), _) => format!("exited with code {c}"),
@@ -131,7 +149,8 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
                 format!("the worker {how}{detail}"),
             ))
         }
-        StopReason::Exited => match (&d.final_text, d.final_is_error) {
+        // The exit code of a worker that Mandor stopped says nothing about its answer.
+        StopReason::Exited | StopReason::Budget => match (&d.final_text, d.final_is_error) {
             (None, _) => Some(match last_error {
                 Some(e) => MandorError::new(ErrorKind::WorkerError, e),
                 None => MandorError::new(
@@ -249,6 +268,41 @@ mod tests {
             let c = classify(&with_final(DONE), ok_exit(), stop);
             assert_eq!(c.error.map(|e| e.kind), Some(kind));
         }
+    }
+
+    #[test]
+    fn a_budget_stop_and_a_budget_the_cli_reached_are_budget_exceeded() {
+        let exit_1 = ExitInfo {
+            code: Some(1),
+            signal: None,
+        };
+        let kind = |d: &Decoded, exit, stop| classify(d, exit, stop).error.map(|e| e.kind);
+        let exceeded = Some(ErrorKind::BudgetExceeded);
+
+        let stopped = Decoded::default();
+        assert_eq!(kind(&stopped, exit_1, StopReason::Budget), exceeded);
+
+        let mut reached = with_final("Claude Code ended with error_max_budget_usd");
+        reached.final_is_error = true;
+        reached.apply(&AgentEvent::BudgetReached);
+        for exit in [ok_exit(), exit_1] {
+            assert_eq!(kind(&reached, exit, StopReason::Exited), exceeded);
+        }
+        // Mandor's own stops still come first.
+        assert_eq!(
+            kind(&reached, exit_1, StopReason::TimeoutTotal),
+            Some(ErrorKind::TimeoutTotal)
+        );
+    }
+
+    #[test]
+    fn a_budget_stop_after_the_answer_changes_nothing() {
+        let killed = ExitInfo {
+            code: Some(1),
+            signal: None,
+        };
+        let c = classify(&with_final(DONE), killed, StopReason::Budget);
+        assert_eq!(c.error, None);
     }
 
     #[test]

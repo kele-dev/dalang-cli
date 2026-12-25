@@ -418,6 +418,8 @@ class AppStore {
     for (const e of t.steps) {
       if (e.type === "approval_request") open.set(e.approval_id, e);
       else if (e.type === "approval_resolved") open.delete(e.approval_id);
+      // The worker that asked is gone when the next run starts, so its requests go with it.
+      else if (e.type === "next_run") open.clear();
     }
     return [...open.values()];
   }

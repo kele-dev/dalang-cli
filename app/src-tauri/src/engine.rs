@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use mandor_adapters::HostEnv;
 use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
-use mandor_core::{AgentEvent, ApplyMode, ApprovalAnswer, Timeouts, WorkerResult, Ymd};
+use mandor_core::{
+    AgentEvent, ApplyMode, ApprovalAnswer, AuthMode, CliId, Timeouts, WorkerResult, Ymd,
+};
 use mandor_runner::{LiveInput, Runner, TaskRequest};
 use mandor_store::Origin;
 use serde::Serialize;
@@ -63,6 +65,16 @@ pub(crate) struct TaskInfo {
     pub result: Option<WorkerResult>,
     /// Who started the task: `"app"` (the window) or `"mcp"` (the `mandor` CLI through the pipe).
     pub origin: &'static str,
+}
+
+impl TaskInfo {
+    /// A new run starts: the window shows the worker that has the task now.
+    fn take_next_run(&mut self, cli: CliId, model: Option<String>, auth: AuthMode) {
+        self.cli = cli.as_str().to_string();
+        self.cli_name = cli.display_name();
+        self.auth = auth.as_str().to_string();
+        self.model = model;
+    }
 }
 
 /// How a task that writes should run, from the folder's settings and the message.
@@ -268,6 +280,15 @@ impl Engine {
 
     /// One event of the worker, for the window.
     pub fn step(&self, app: &AppHandle, task_id: &str, event: &AgentEvent) {
+        if let AgentEvent::NextRun {
+            cli, model, auth, ..
+        } = event
+        {
+            let info = self.update(task_id, |i| i.take_next_run(*cli, model.clone(), *auth));
+            if let Some(i) = &info {
+                let _ = app.emit(EVENT_TASK, i);
+            }
+        }
         let _ = app.emit(EVENT_STEP, StepEvent { task_id, event });
         if let AgentEvent::ApprovalRequest { kind, .. } = event {
             let info = {
@@ -417,6 +438,7 @@ impl Engine {
             apply: apply.unwrap_or_default(),
             setup,
             route: None,
+            budget_usd: None,
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),
@@ -592,6 +614,34 @@ mod tests {
             .await
             .expect("the task must start after resume")
             .expect("the waiter must not panic");
+    }
+
+    #[test]
+    fn next_run_moves_the_live_task_to_its_new_worker() {
+        let mut info = TaskInfo {
+            task_id: "t1".into(),
+            project: String::new(),
+            team_id: String::new(),
+            agent: "reviewer".into(),
+            cli: "claude".into(),
+            cli_name: "Claude Code",
+            auth: "api_key".into(),
+            model: Some("haiku".into()),
+            kind: "review".into(),
+            goal: String::new(),
+            scope: vec![],
+            apply: None,
+            accept: None,
+            phase: Phase::Running,
+            result: None,
+            origin: "app",
+        };
+        info.take_next_run(CliId::Codex, Some("gpt-5".into()), AuthMode::Subscription);
+        assert_eq!(info.cli, "codex");
+        assert_eq!(info.cli_name, CliId::Codex.display_name());
+        assert_eq!(info.auth, "subscription");
+        assert_eq!(info.model.as_deref(), Some("gpt-5"));
+        assert_eq!(info.agent, "reviewer", "the @ name stays with the task");
     }
 
     #[test]

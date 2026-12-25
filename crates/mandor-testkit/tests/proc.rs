@@ -325,6 +325,7 @@ async fn input_reaches_a_kept_open_stdin_while_the_worker_runs() {
         mandor_proc::Input {
             rx,
             hold_idle: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            budget: Default::default(),
         },
     )
     .await
@@ -360,6 +361,7 @@ async fn holding_idle_keeps_a_silent_worker_alive_until_released() {
         mandor_proc::Input {
             rx,
             hold_idle: hold,
+            budget: Default::default(),
         },
     )
     .await
@@ -377,4 +379,24 @@ async fn holding_idle_keeps_a_silent_worker_alive_until_released() {
 fn own_process_is_alive() {
     assert!(mandor_proc::process_alive(std::process::id()));
     assert!(!mandor_proc::process_alive(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_budget_signal_stops_a_worker() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let input = mandor_proc::Input::none();
+    let budget = input.budget.clone();
+    let outcome = mandor_proc::run_with_input(
+        spec(&["chatty"], limits(30_000, 10_000, 500), tmp.path()),
+        |_, _| {
+            budget.notify_one();
+            false
+        },
+        tokio::io::sink(),
+        never(),
+        input,
+    )
+    .await
+    .expect("spawn");
+    assert_eq!(outcome.stop, Stop::Budget, "{outcome:?}");
 }

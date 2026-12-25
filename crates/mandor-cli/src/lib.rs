@@ -123,6 +123,10 @@ pub(crate) struct RunArgs {
     /// Seconds between the soft stop and the hard kill.
     #[arg(long, default_value_t = 10.0, value_parser = positive_secs)]
     pub grace: f64,
+
+    /// Most this task may cost, in USD, over all its runs. Cost is seen only after it is spent, so a task can end above it.
+    #[arg(long, value_name = "USD")]
+    pub budget: Option<f64>,
 }
 
 #[derive(Debug, Args)]

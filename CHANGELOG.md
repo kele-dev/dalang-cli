@@ -4,6 +4,19 @@
 
 ### Added
 
+- An escalation ladder for `auto`: when a run fails, Mandor tries again by itself, on the same
+  worker with the error message, on a worker one tier higher, or on another CLI after a CLI
+  error. A named worker still gets one run. `[router] max_runs` in `config.toml` sets the most
+  runs (1 to 6, default 6; 1 turns the ladder off).
+- `--budget <USD>` for `mandor run` and `budget_usd` over MCP limit what one task may cost,
+  across all its runs. Claude Code gets `--max-budget-usd`; other CLIs are stopped when their
+  reported usage passes the budget. New error kind `budget_exceeded` (exit code 1).
+- Tasks with several runs keep the files of each run in `run-<n>/`. `result.json` has
+  `attempts` (one entry per run) and `total_cost_usd` when every run's cost is known.
+- The window shows each new run as a step and the worker that has the task now. A finished
+  task shows its run count and total cost.
+- `state.db`: five nullable columns in `runs` for the runs of a task, added on first start.
+  The version stays at 1, so older versions keep working with the file.
 - `mandor mcp` forwards tool calls to the running app on Windows. While the app runs, each
   tool call runs in the app: the task shows live in the window as `<cli> lewat MCP` (in the
   **Pekerja** tab, and in the conversation when its folder is in the folder list), can be

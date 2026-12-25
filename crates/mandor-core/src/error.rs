@@ -59,10 +59,12 @@ pub enum ErrorKind {
     SetupFailed,
     /// No worker of the catalog can take the task.
     NoWorker,
+    /// The run's cost went over the budget, or no run may start with what is left.
+    BudgetExceeded,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 23] = [
+    pub const ALL: [ErrorKind; 24] = [
         ErrorKind::WorkerError,
         ErrorKind::WorkerExit,
         ErrorKind::EmptyOutput,
@@ -86,6 +88,7 @@ impl ErrorKind {
         ErrorKind::OutOfScope,
         ErrorKind::SetupFailed,
         ErrorKind::NoWorker,
+        ErrorKind::BudgetExceeded,
     ];
 
     /// The one place where error kinds become exit codes.
@@ -97,7 +100,8 @@ impl ErrorKind {
             | ErrorKind::WorkerBlocked
             | ErrorKind::AcceptFailed
             | ErrorKind::OutOfScope
-            | ErrorKind::SetupFailed => 1,
+            | ErrorKind::SetupFailed
+            | ErrorKind::BudgetExceeded => 1,
             ErrorKind::Usage | ErrorKind::Config => 2,
             ErrorKind::TosDenied | ErrorKind::SubscriptionBusy | ErrorKind::Recursion => 3,
             ErrorKind::CliNotFound
@@ -131,6 +135,7 @@ impl ErrorKind {
             | ErrorKind::AcceptFailed
             | ErrorKind::OutOfScope
             | ErrorKind::SetupFailed
+            | ErrorKind::BudgetExceeded
             | ErrorKind::Usage
             | ErrorKind::Config
             | ErrorKind::Io
@@ -165,6 +170,7 @@ impl ErrorKind {
             | ErrorKind::AdapterDisabled
             | ErrorKind::Orphaned
             | ErrorKind::SetupFailed
+            | ErrorKind::BudgetExceeded
             | ErrorKind::NoWorker => false,
         }
     }
@@ -195,6 +201,7 @@ impl ErrorKind {
             ErrorKind::OutOfScope => "out_of_scope",
             ErrorKind::SetupFailed => "setup_failed",
             ErrorKind::NoWorker => "no_worker",
+            ErrorKind::BudgetExceeded => "budget_exceeded",
         }
     }
 }
@@ -263,6 +270,7 @@ mod tests {
             (OutOfScope, 1),
             (SetupFailed, 1),
             (NoWorker, 4),
+            (BudgetExceeded, 1),
         ];
         assert_eq!(expected.len(), ErrorKind::ALL.len());
         for (kind, code) in expected {

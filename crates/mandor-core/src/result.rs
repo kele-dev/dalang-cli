@@ -54,6 +54,23 @@ pub struct ExitInfo {
     pub signal: Option<i32>,
 }
 
+/// One run of a task that needed more than one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub number: u32,
+    /// Id in the catalog.
+    pub worker: String,
+    pub tier: u8,
+    pub cli: CliId,
+    /// The model asked for.
+    pub model: Option<String>,
+    pub auth_mode: AuthMode,
+    pub error: Option<ErrorInfo>,
+    pub usage: Usage,
+    /// This run alone, with its accept check.
+    pub duration_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkerResult {
     pub schema: String,
@@ -86,6 +103,13 @@ pub struct WorkerResult {
     /// Why `auto` took this worker; `None` when the caller named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
+    /// Every run in order, the last one included; empty when there was one run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<Attempt>,
+    /// The cost of all runs. Only set when `attempts` is not empty and every run's cost is
+    /// known, because a sum with a missing part would look complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
 }
 
 impl WorkerResult {
@@ -95,5 +119,44 @@ impl WorkerResult {
             Some(e) => e.kind.exit_code(),
             None => crate::error::EXIT_OK,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_without_a_ladder_has_no_new_fields_and_loads() {
+        let r = WorkerResult {
+            schema: RESULT_SCHEMA.into(),
+            task_id: "01TEST".into(),
+            cli: CliId::Claude,
+            model: None,
+            auth_mode: AuthMode::ApiKey,
+            status: RunStatus::Ok,
+            error: None,
+            summary: String::new(),
+            summary_source: SummarySource::None,
+            final_text: None,
+            session_id: None,
+            files_changed: vec![],
+            warnings: vec![],
+            usage: Usage::default(),
+            usage_by_model: vec![],
+            exit: None,
+            started_at: String::new(),
+            finished_at: String::new(),
+            duration_ms: 0,
+            write: None,
+            route: None,
+            attempts: vec![],
+            total_cost_usd: None,
+        };
+        let json = serde_json::to_string(&r).expect("serialize");
+        assert!(!json.contains("attempts"), "{json}");
+        assert!(!json.contains("total_cost_usd"), "{json}");
+        let back: WorkerResult = serde_json::from_str(&json).expect("load");
+        assert_eq!(back, r);
     }
 }

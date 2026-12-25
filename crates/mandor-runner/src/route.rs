@@ -7,7 +7,7 @@ use std::io::ErrorKind as IoKind;
 use std::path::{Path, PathBuf};
 
 use mandor_adapters::{BuildCtx, adapter_for, experimental_enabled};
-use mandor_core::catalog::{CONFIG_FILE, Catalog, CatalogWorker};
+use mandor_core::catalog::{CONFIG_FILE, Catalog, CatalogWorker, Price};
 use mandor_core::policy;
 use mandor_core::prompt::PROMPT_VERSION;
 use mandor_core::router::{self, Candidate, HISTORY_DAYS, History, Route};
@@ -68,24 +68,84 @@ impl Runner {
             return Err(recursion_error());
         }
         let catalog = self.catalog()?;
+        let min_tier = catalog.min_tier(kind);
+        self.pick(&catalog, kind, min_tier, &[], None, allow_experimental)
+    }
+
+    /// The worker that takes over a task, of at least `min_tier` and none of `used`. With
+    /// `other_than`, the workers on other CLIs are asked first. Reads files and
+    /// `state.db`, like [`Runner::route`].
+    pub(crate) fn next_worker(
+        &self,
+        kind: TaskKind,
+        min_tier: u8,
+        used: &[String],
+        other_than: Option<CliId>,
+        allow_experimental: bool,
+    ) -> Result<Routed, MandorError> {
+        let catalog = self.catalog()?;
+        let min_tier = min_tier.max(catalog.min_tier(kind));
+        self.pick(
+            &catalog,
+            kind,
+            min_tier,
+            used,
+            other_than,
+            allow_experimental,
+        )
+    }
+
+    fn pick(
+        &self,
+        catalog: &Catalog,
+        kind: TaskKind,
+        min_tier: u8,
+        used: &[String],
+        other_than: Option<CliId>,
+        allow_experimental: bool,
+    ) -> Result<Routed, MandorError> {
         let rows = self.history_rows(kind);
         let candidates: Vec<Candidate<'_>> = catalog
             .workers
             .iter()
+            .filter(|worker| !used.contains(&worker.id))
             .map(|worker| Candidate {
                 worker,
                 blocked: self.blocked(worker, kind, allow_experimental),
                 history: history_of(worker, &rows),
             })
             .collect();
-        let (index, route) = router::choose(kind, catalog.min_tier(kind), &candidates)?;
-        let worker = candidates[index].worker;
+        let elsewhere: Vec<Candidate<'_>> = candidates
+            .iter()
+            .filter(|c| other_than.is_some_and(|cli| c.worker.cli != cli))
+            .cloned()
+            .collect();
+        let (worker, route) = match router::choose(kind, min_tier, &elsewhere) {
+            Ok((index, route)) => (elsewhere[index].worker, route),
+            Err(_) => {
+                let (index, route) = router::choose(kind, min_tier, &candidates)?;
+                (candidates[index].worker, route)
+            }
+        };
         Ok(Routed {
             cli: worker.cli,
             model: worker.model.clone(),
             auth: worker.auth,
             route,
         })
+    }
+
+    /// The catalog price of the worker that `spec` asks for, when it is paid per token.
+    pub(crate) fn price_of(&self, spec: &TaskSpec) -> Result<Option<Price>, MandorError> {
+        if spec.auth != AuthMode::ApiKey {
+            return Ok(None);
+        }
+        Ok(self
+            .catalog()?
+            .workers
+            .iter()
+            .find(|w| w.cli == spec.cli && w.auth == AuthMode::ApiKey && w.model == spec.model)
+            .and_then(|w| w.price))
     }
 
     /// Gives a run whose CLI reported tokens but no cost the price of its worker in the
@@ -102,8 +162,8 @@ impl Runner {
         if tokens.total().is_none() {
             return;
         }
-        let catalog = match self.catalog() {
-            Ok(catalog) => catalog,
+        let price = match self.price_of(spec) {
+            Ok(price) => price,
             Err(e) => {
                 // The work is done; a broken file must not turn it into a failure.
                 result
@@ -112,13 +172,7 @@ impl Runner {
                 return;
             }
         };
-        let cost = catalog
-            .workers
-            .iter()
-            .find(|w| w.cli == spec.cli && w.auth == AuthMode::ApiKey && w.model == spec.model)
-            .and_then(|w| w.price)
-            .and_then(|price| price.cost(&tokens));
-        if let Some(cost) = cost {
+        if let Some(cost) = price.and_then(|price| price.cost(&tokens)) {
             result.usage.cost_usd = Some(cost);
             result.usage.cost_source = CostSource::Catalog;
         }
@@ -172,6 +226,7 @@ impl Runner {
             apply: ApplyMode::default(),
             timeouts: Timeouts::default(),
             prompt_version: PROMPT_VERSION.into(),
+            budget_usd: None,
         };
         let data_dir = self.data_dir.clone().unwrap_or_default();
         adapter.build(&probe, "", &BuildCtx::new(host, &data_dir))?;
@@ -257,6 +312,7 @@ mod tests {
             apply: ApplyMode::Auto,
             setup: None,
             route: None,
+            budget_usd: None,
         }
     }
 

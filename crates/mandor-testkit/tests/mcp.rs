@@ -551,3 +551,78 @@ async fn workers_tool_reports_the_catalog_for_auto() {
         structured(&r)
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegate_without_worker_shows_every_run() {
+    let env = Env::new();
+    std::fs::write(
+        env._data.path().join(mandor_core::catalog::CONFIG_FILE),
+        r#"
+[router.min_tier]
+explore = 1
+
+[[workers]]
+id = "claude-cheap"
+cli = "claude"
+model = "haiku"
+tier = 1
+good_at = ["explore"]
+
+[[workers]]
+id = "codex-strong"
+cli = "codex"
+tier = 2
+good_at = ["explore"]
+"#,
+    )
+    .expect("write config.toml");
+    env.install("claude", None, 1, false);
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Explain the auth module", "kind": "explore" }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let v = structured(&r);
+    assert_eq!(v["status"], "ok", "{v}");
+    let attempts = v["result"]["attempts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(attempts.len(), 2, "{v}");
+    assert_eq!(attempts[0]["worker"], "claude-cheap", "{v}");
+    assert_eq!(attempts[0]["error"]["kind"], "worker_exit", "{v}");
+    assert_eq!(attempts[1]["worker"], "codex-strong", "{v}");
+    assert!(attempts[1]["error"].is_null(), "{v}");
+    let t = text(&r);
+    assert!(
+        t.contains("Run 1: claude-cheap (tier 1): worker_exit."),
+        "{t}"
+    );
+    assert!(t.contains("Run 2: codex-strong (tier 2): ok."), "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_budget_of_zero_is_a_usage_error_and_starts_no_task() {
+    let env = Env::new();
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let r = call(
+        &client,
+        "mandor_delegate",
+        json!({ "goal": "Explain the auth module", "kind": "explore", "worker": "claude", "budget_usd": 0 }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert_eq!(structured(&r)["error"]["kind"], "usage", "{}", text(&r));
+    assert!(
+        text(&r).contains("budget must be more than 0"),
+        "{}",
+        text(&r)
+    );
+    // The fake CLI writes this on every start.
+    assert!(!env.bin.path().join("claude.record.json").exists());
+}

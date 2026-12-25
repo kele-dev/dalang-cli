@@ -13,7 +13,9 @@ use std::time::Duration;
 
 use mandor_core::event::{CostSource, Usage};
 use mandor_core::{AuthMode, CliId, ErrorKind, RunStatus, TaskKind, WorkerResult};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 /// Schema version stored in `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i32 = 1;
@@ -29,7 +31,7 @@ pub const ORPHAN_GRACE_SECS: i64 = 3600;
 pub enum StoreError {
     #[error("state.db: {0}")]
     Sql(#[from] rusqlite::Error),
-    #[error("state.db is read-only (made by a newer Mandor)")]
+    #[error("state.db is read-only (made by a newer Mandor, or the file cannot be written)")]
     ReadOnly,
 }
 
@@ -124,7 +126,7 @@ pub struct NewTask<'a> {
 pub struct RunRecord {
     pub worker_pid: Option<u32>,
     pub started_at: Option<String>,
-    /// exited, timeout_total, timeout_idle or cancelled; `None` when no process started.
+    /// exited, timeout_total, timeout_idle, cancelled or budget; `None` when no process started.
     pub stop: Option<&'static str>,
     pub hard_killed: bool,
 }
@@ -305,10 +307,43 @@ impl Store {
             tx.execute_batch("PRAGMA user_version = 1")?;
             tx.commit()?;
         }
+        self.add_missing_run_columns()
+    }
+
+    /// Adds the columns that a run of the ladder needs, when the file lacks them. The schema
+    /// version stays 1 so that a released Mandor, which names its columns, keeps working on
+    /// the file.
+    fn add_missing_run_columns(&mut self) -> Result<()> {
+        // Most opens find nothing to add, and then no write transaction is opened.
+        if missing_run_columns(&self.conn)?.is_empty() {
+            return Ok(());
+        }
+        match self.add_run_columns() {
+            // A file that cannot be written is still read, as before the ladder.
+            Err(StoreError::Sql(rusqlite::Error::SqliteFailure(e, _)))
+                if e.code == rusqlite::ErrorCode::ReadOnly =>
+            {
+                self.read_only = true;
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
+    fn add_run_columns(&mut self) -> Result<()> {
+        // The write lock is taken first, and the list is read again inside it, because another
+        // process may have added the columns since the check above.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (name, sql_type) in missing_run_columns(&tx)? {
+            tx.execute_batch(&format!("ALTER TABLE runs ADD COLUMN {name} {sql_type}"))?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    /// True when the file was made by a newer Mandor and is not written to.
+    /// True when the file is not written to: a newer Mandor made it, or it cannot be written.
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -400,62 +435,40 @@ impl Store {
             ],
         )?;
 
-        if run.stop.is_some() {
-            tx.execute(
-                "INSERT INTO runs (task_id, attempt, worker_pid, started_at, finished_at, stop,
-                    exit_code, signal, hard_killed)
-                 VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    r.task_id,
-                    run.worker_pid,
-                    run.started_at.as_deref().unwrap_or(&r.started_at),
-                    r.finished_at,
-                    run.stop,
-                    r.exit.and_then(|e| e.code),
-                    r.exit.and_then(|e| e.signal),
-                    run.hard_killed,
-                ],
-            )?;
-            let run_id = tx.last_insert_rowid();
-
-            let mut rows: Vec<(Option<&str>, &Usage)> = r
-                .usage_by_model
-                .iter()
-                .map(|m| (Some(m.model.as_str()), &m.usage))
-                .collect();
-            if rows.is_empty() {
-                rows.push((r.model.as_deref(), &r.usage));
-            }
-            for (model, u) in rows {
-                let cost_source = serde_json::to_value(u.cost_source)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "unknown".into());
-                tx.execute(
-                    "INSERT INTO usage (task_id, run_id, recorded_at, day, cli, model, auth_mode,
-                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                        reasoning_tokens, cost_usd, cost_source)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                    params![
-                        r.task_id,
-                        run_id,
-                        r.finished_at,
-                        day_of(&r.finished_at),
-                        r.cli.as_str(),
-                        model,
-                        r.auth_mode.as_str(),
-                        to_i64(u.input_tokens),
-                        to_i64(u.output_tokens),
-                        to_i64(u.cache_read_tokens),
-                        to_i64(u.cache_write_tokens),
-                        to_i64(u.reasoning_tokens),
-                        u.cost_usd,
-                        cost_source,
-                    ],
-                )?;
-            }
-        }
+        let attempt = u32::try_from(r.attempts.len()).unwrap_or(u32::MAX).max(1);
+        write_run(&tx, r, run, attempt)?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Writes the `runs` and `usage` rows of a run that another run follows. Nothing in `tasks`
+    /// changes; `next_worker` does that once the next worker is chosen.
+    pub fn add_run(&mut self, r: &WorkerResult, run: &RunRecord, attempt: u32) -> Result<()> {
+        self.writable()?;
+        // The write lock is taken at once: `write_run` reads first, and SQLite does not wait
+        // for another writer when a transaction that has read turns into a write.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        write_run(&tx, r, run, attempt)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Makes the task row show the worker that has the task now.
+    pub fn next_worker(
+        &self,
+        task_id: &str,
+        cli: CliId,
+        model: Option<&str>,
+        auth: AuthMode,
+        now: &str,
+    ) -> Result<()> {
+        self.writable()?;
+        self.conn.execute(
+            "UPDATE tasks SET cli = ?2, model = ?3, auth_mode = ?4, updated_at = ?5 WHERE task_id = ?1",
+            params![task_id, cli.as_str(), model, auth.as_str(), now],
+        )?;
         Ok(())
     }
 
@@ -663,7 +676,8 @@ impl Store {
     }
 
     /// The finished tasks of one kind that were created at or after `since_unix`, per CLI,
-    /// model and login. `ok` counts as passed; `failed` and `timeout` count as failed when
+    /// model and login. Several runs of one worker in one task count once: its last run decides
+    /// and their costs are added up. `ok` counts as passed; `failed` and `timeout` count as failed when
     /// the error says something about the worker. Other tasks are left out.
     pub fn worker_history(&self, kind: TaskKind, since_unix: i64) -> Result<Vec<HistoryRow>> {
         let against: Vec<String> = ErrorKind::ALL
@@ -672,8 +686,56 @@ impl Store {
             .filter(|k| k.counts_against_worker())
             .map(|k| format!("'{}'", k.as_str()))
             .collect();
-        let sql = format!(
-            "SELECT t.cli, t.model, t.auth_mode,
+        // Without the run columns (a read-only open of an older file) every run counts for
+        // its task's worker, as before.
+        let per_run = missing_run_columns(&self.conn)?.is_empty();
+        let sql = if per_run {
+            format!(
+                "WITH per_run AS (
+                    SELECT r.task_id, r.run_id, t.kind, t.created_unix,
+                        CASE WHEN r.cli IS NULL THEN t.cli ELSE r.cli END AS cli,
+                        CASE WHEN r.cli IS NULL THEN t.model ELSE r.model END AS model,
+                        CASE WHEN r.cli IS NULL THEN t.auth_mode ELSE r.auth_mode END AS auth_mode,
+                        CASE WHEN r.cli IS NULL THEN t.status ELSE r.status END AS status,
+                        CASE WHEN r.cli IS NULL THEN t.error_kind ELSE r.error_kind END AS error_kind,
+                        c.cost_usd
+                    FROM runs r JOIN tasks t ON t.task_id = r.task_id
+                    LEFT JOIN (
+                        SELECT run_id,
+                            CASE WHEN COUNT(*) = COUNT(cost_usd) THEN SUM(cost_usd) END AS cost_usd
+                        FROM usage WHERE run_id IS NOT NULL GROUP BY run_id
+                    ) c ON c.run_id = r.run_id
+                    -- A later run gets only the rest of the task's time, so running out of
+                    -- it says little about the worker.
+                    WHERE r.attempt = 1 OR r.error_kind IS NOT 'timeout_total'
+                 ),
+                 units AS (
+                    -- One row per task and worker. With a single MAX(), SQLite takes the other
+                    -- plain columns from that row, so the worker's last run decides.
+                    SELECT MAX(run_id) AS last_run, kind, created_unix, cli, model, auth_mode,
+                        status, error_kind,
+                        CASE WHEN COUNT(*) = COUNT(cost_usd) THEN SUM(cost_usd) END AS cost_usd
+                    FROM per_run GROUP BY task_id, cli, model, auth_mode
+                    UNION ALL
+                    SELECT NULL, t.kind, t.created_unix, t.cli, t.model, t.auth_mode,
+                        t.status, t.error_kind, NULL
+                    FROM tasks t
+                    WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.task_id = t.task_id)
+                 )
+                SELECT u.cli, u.model, u.auth_mode,
+                    SUM(CASE WHEN u.status = 'ok' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN u.status = 'ok' THEN 0 ELSE 1 END),
+                    SUM(u.cost_usd), COUNT(u.cost_usd)
+                 FROM units u
+                 WHERE u.kind = ?1 AND u.created_unix >= ?2
+                    AND (u.status = 'ok'
+                        OR (u.status IN ('failed', 'timeout') AND u.error_kind IN ({})))
+                 GROUP BY u.cli, u.model, u.auth_mode",
+                against.join(", ")
+            )
+        } else {
+            format!(
+                "SELECT t.cli, t.model, t.auth_mode,
                 SUM(CASE WHEN t.status = 'ok' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN t.status = 'ok' THEN 0 ELSE 1 END),
                 SUM(c.cost_usd), COUNT(c.cost_usd)
@@ -687,8 +749,9 @@ impl Store {
                 AND (t.status = 'ok'
                     OR (t.status IN ('failed', 'timeout') AND t.error_kind IN ({})))
              GROUP BY t.cli, t.model, t.auth_mode",
-            against.join(", ")
-        );
+                against.join(", ")
+            )
+        };
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt
             .query_map(params![kind.as_str(), since_unix], |r| {
@@ -705,6 +768,102 @@ impl Store {
             .collect::<std::result::Result<_, _>>()?;
         Ok(rows)
     }
+}
+
+/// The columns of `runs` that the ladder adds, with their types.
+const RUN_COLUMNS: [(&str, &str); 5] = [
+    ("cli", "TEXT"),
+    ("model", "TEXT"),
+    ("auth_mode", "TEXT"),
+    ("status", "TEXT"),
+    ("error_kind", "TEXT"),
+];
+
+/// The `RUN_COLUMNS` that `runs` lacks, in order.
+fn missing_run_columns(conn: &Connection) -> Result<Vec<(&'static str, &'static str)>> {
+    let mut stmt = conn.prepare("PRAGMA table_info(runs)")?;
+    let present: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(RUN_COLUMNS
+        .into_iter()
+        .filter(|(name, _)| !present.iter().any(|p| p == name))
+        .collect())
+}
+
+/// Writes the `runs` row of a run and one `usage` row per model (or one for the run when the
+/// CLI reports no per-model usage). The worker comes from the task row, which names the worker
+/// that has the task now. A run whose worker never started writes nothing.
+fn write_run(tx: &Transaction<'_>, r: &WorkerResult, run: &RunRecord, attempt: u32) -> Result<()> {
+    if run.stop.is_none() {
+        return Ok(());
+    }
+    let (cli, model, auth_mode): (String, Option<String>, String) = tx.query_row(
+        "SELECT cli, model, auth_mode FROM tasks WHERE task_id = ?1",
+        params![r.task_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    tx.execute(
+        "INSERT INTO runs (task_id, attempt, worker_pid, started_at, finished_at, stop,
+            exit_code, signal, hard_killed, cli, model, auth_mode, status, error_kind)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        params![
+            r.task_id,
+            i64::from(attempt),
+            run.worker_pid,
+            run.started_at.as_deref().unwrap_or(&r.started_at),
+            r.finished_at,
+            run.stop,
+            r.exit.and_then(|e| e.code),
+            r.exit.and_then(|e| e.signal),
+            run.hard_killed,
+            cli,
+            model,
+            auth_mode,
+            status_str(r.status),
+            r.error.as_ref().map(|e| e.kind.as_str()),
+        ],
+    )?;
+    let run_id = tx.last_insert_rowid();
+
+    let mut rows: Vec<(Option<&str>, &Usage)> = r
+        .usage_by_model
+        .iter()
+        .map(|m| (Some(m.model.as_str()), &m.usage))
+        .collect();
+    if rows.is_empty() {
+        // The usage report shows the model that ran, which the CLI reports.
+        rows.push((r.model.as_deref(), &r.usage));
+    }
+    for (row_model, u) in rows {
+        let cost_source = serde_json::to_value(u.cost_source)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+        tx.execute(
+            "INSERT INTO usage (task_id, run_id, recorded_at, day, cli, model, auth_mode,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                reasoning_tokens, cost_usd, cost_source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                r.task_id,
+                run_id,
+                r.finished_at,
+                day_of(&r.finished_at),
+                cli,
+                row_model,
+                auth_mode,
+                to_i64(u.input_tokens),
+                to_i64(u.output_tokens),
+                to_i64(u.cache_read_tokens),
+                to_i64(u.cache_write_tokens),
+                to_i64(u.reasoning_tokens),
+                u.cost_usd,
+                cost_source,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 fn to_i64(v: Option<u64>) -> Option<i64> {
@@ -779,6 +938,8 @@ mod tests {
             usage_by_model: vec![],
             write: None,
             route: None,
+            attempts: vec![],
+            total_cost_usd: None,
         }
     }
 
@@ -1206,5 +1367,369 @@ mod tests {
         assert_eq!(default.passed, 1);
         assert_eq!(default.cost_tasks, 1);
         assert!((default.cost_usd.expect("known cost") - 0.5).abs() < 1e-9);
+    }
+
+    /// The `runs` columns a released Mandor (v0.4.0) knows, which it names when it inserts.
+    const V0_4_RUN_INSERT: &str = "INSERT INTO runs (task_id, attempt, worker_pid, started_at,
+        finished_at, stop, exit_code, signal, hard_killed)
+        VALUES ('T1', 1, 7, '2026-12-21T10:00:01Z', '2026-12-21T10:01:00Z', 'exited', 0, NULL, 0)";
+
+    /// A file made by the first schema only, as before the ladder.
+    fn old_file(path: &Path) {
+        let c = Connection::open(path).expect("open");
+        c.execute_batch(MIGRATION_1).expect("schema 1");
+        c.execute_batch("PRAGMA user_version = 1").expect("version");
+    }
+
+    #[test]
+    fn old_file_gets_the_run_columns_once_and_v0_4_inserts_still_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        old_file(&path);
+        {
+            let s = Store::open(&path).expect("first open");
+            assert!(missing_run_columns(&s.conn).expect("list").is_empty());
+        }
+        let s = Store::open(&path).expect("second open");
+        assert!(!s.is_read_only());
+        assert!(missing_run_columns(&s.conn).expect("list").is_empty());
+        s.insert_task(&new_task("T1", 42)).expect("task");
+        s.conn.execute(V0_4_RUN_INSERT, []).expect("v0.4 insert");
+        let n: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM runs WHERE cli IS NULL", [], |r| {
+                r.get(0)
+            })
+            .expect("count");
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn a_read_only_store_without_the_columns_still_reads_history() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        {
+            let c = Connection::open(&path).expect("open");
+            c.execute_batch(MIGRATION_1).expect("schema 1");
+            c.execute_batch("PRAGMA user_version = 1").expect("version");
+            c.execute(
+                "INSERT INTO tasks (task_id, origin, created_at, created_unix, updated_at, kind,
+                    cli, auth_mode, cwd, goal_preview, status, error_kind, run_dir, timeout_ms)
+                 VALUES ('R1', 'mcp', '2026-12-21T10:00:00Z', 1000500, '2026-12-21T10:01:00Z',
+                    'review', 'codex', 'api_key', '/repo', 'g', 'failed', 'worker_error', '/r', 1000)",
+                [],
+            )
+            .expect("task");
+            c.execute(
+                "INSERT INTO runs (task_id, attempt, stop) VALUES ('R1', 1, 'exited')",
+                [],
+            )
+            .expect("run");
+        }
+        let s = Store::open_read_only(&path).expect("read only");
+        assert!(!missing_run_columns(&s.conn).expect("list").is_empty());
+        let rows = s.worker_history(TaskKind::Review, 0).expect("history");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cli, "codex");
+        assert_eq!(rows[0].failed, 1);
+    }
+
+    #[test]
+    fn a_task_that_moved_counts_each_run_for_its_own_worker() {
+        let mut s = Store::open_in_memory().expect("open");
+        let now = 1_000_500;
+        store_task(&s, "L1", TaskKind::Review, now, None);
+        let mut first = result("L1");
+        first.status = RunStatus::Failed;
+        first.error = Some(ErrorInfo {
+            kind: ErrorKind::WorkerError,
+            message: "failed".into(),
+        });
+        let run = RunRecord {
+            stop: Some("exited"),
+            ..RunRecord::default()
+        };
+        s.add_run(&first, &run, 1).expect("first run");
+        s.next_worker("L1", CliId::Claude, Some("sonnet"), AuthMode::ApiKey, NOW)
+            .expect("next worker");
+        let mut second = result("L1");
+        second.cli = CliId::Claude;
+        second.model = Some("sonnet".into());
+        s.finish(&second, &run).expect("second run");
+
+        let rows = s.worker_history(TaskKind::Review, now).expect("history");
+        assert_eq!(rows.len(), 2);
+        let codex = rows.iter().find(|r| r.cli == "codex").expect("codex row");
+        assert_eq!((codex.passed, codex.failed), (0, 1));
+        let claude = rows.iter().find(|r| r.cli == "claude").expect("claude row");
+        assert_eq!((claude.passed, claude.failed), (1, 0));
+        assert_eq!(claude.model.as_deref(), Some("sonnet"));
+    }
+
+    #[test]
+    fn a_run_without_the_columns_counts_for_the_tasks_worker() {
+        let mut s = Store::open_in_memory().expect("open");
+        let now = 1_000_500;
+        store_task(&s, "O1", TaskKind::Review, now, None);
+        finish_task(
+            &mut s,
+            "O1",
+            RunStatus::Failed,
+            Some(ErrorKind::WorkerError),
+            vec![],
+        );
+        s.conn
+            .execute(
+                "UPDATE runs SET cli = NULL, model = NULL, auth_mode = NULL, status = NULL,
+                    error_kind = NULL WHERE task_id = 'O1'",
+                [],
+            )
+            .expect("make the run look old");
+        let rows = s.worker_history(TaskKind::Review, now).expect("history");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].cli.as_str(), rows[0].failed), ("codex", 1));
+    }
+
+    #[test]
+    fn a_null_model_on_a_run_means_no_model_not_the_tasks() {
+        let mut s = Store::open_in_memory().expect("open");
+        let now = 1_000_500;
+        store_task(&s, "N1", TaskKind::Review, now, Some("gpt-5"));
+        let r = result("N1");
+        let run = RunRecord {
+            stop: Some("exited"),
+            ..RunRecord::default()
+        };
+        s.finish(&r, &run).expect("finish");
+        s.conn
+            .execute("UPDATE runs SET model = NULL WHERE task_id = 'N1'", [])
+            .expect("no model on the run");
+        let rows = s.worker_history(TaskKind::Review, now).expect("history");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model, None);
+        assert_eq!(rows[0].passed, 1);
+    }
+
+    #[test]
+    fn next_worker_changes_the_task_row() {
+        let s = Store::open_in_memory().expect("open");
+        store_task(&s, "W1", TaskKind::Review, 1_000_500, None);
+        let auth = AuthMode::Subscription;
+        s.next_worker("W1", CliId::Claude, Some("opus"), auth, NOW)
+            .expect("next worker");
+        let t = s.get_task("W1").expect("get").expect("row");
+        assert_eq!(t.cli, "claude");
+        assert_eq!(t.model.as_deref(), Some("opus"));
+        assert_eq!(t.auth_mode, AuthMode::Subscription.as_str());
+    }
+
+    #[test]
+    fn attempt_numbers_count_the_runs() {
+        use mandor_core::result::Attempt;
+        let mut s = Store::open_in_memory().expect("open");
+        store_task(&s, "A1", TaskKind::Review, 1_000_500, None);
+        let run = RunRecord {
+            stop: Some("exited"),
+            ..RunRecord::default()
+        };
+        let mut first = result("A1");
+        first.status = RunStatus::Failed;
+        first.error = Some(ErrorInfo {
+            kind: ErrorKind::AcceptFailed,
+            message: "failed".into(),
+        });
+        s.add_run(&first, &run, 1).expect("first run");
+        s.next_worker("A1", CliId::Codex, None, AuthMode::ApiKey, NOW)
+            .expect("next worker");
+        let mut second = result("A1");
+        second.attempts = vec![Attempt {
+            number: 1,
+            worker: "codex-api".into(),
+            tier: 1,
+            cli: CliId::Codex,
+            model: None,
+            auth_mode: AuthMode::ApiKey,
+            error: None,
+            usage: Usage::default(),
+            duration_ms: 0,
+        }];
+        second.attempts.push(Attempt {
+            number: 2,
+            ..second.attempts[0].clone()
+        });
+        s.finish(&second, &run).expect("second run");
+        let numbers: Vec<i64> = s
+            .conn
+            .prepare("SELECT attempt FROM runs WHERE task_id = 'A1' ORDER BY run_id")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<std::result::Result<_, _>>()
+            .expect("rows");
+        assert_eq!(numbers, vec![1, 2]);
+        // The task asked for no model; usage names the one the CLI reported.
+        let sql = "SELECT COUNT(*) FROM usage WHERE task_id = 'A1' AND model = 'gpt-x'";
+        let reported: i64 = s.conn.query_row(sql, [], |r| r.get(0)).expect("count");
+        assert_eq!(reported, 2);
+    }
+
+    const NOW: &str = "2026-12-21T10:02:00Z";
+
+    #[test]
+    fn a_later_run_that_ran_out_of_time_is_not_counted() {
+        let mut s = Store::open_in_memory().expect("open");
+        let now = 1_000_500;
+        let run = RunRecord {
+            stop: Some("timeout_total"),
+            ..RunRecord::default()
+        };
+        let ended = |id: &str, status, kind| {
+            let mut r = result(id);
+            r.status = status;
+            r.error = Some(ErrorInfo {
+                kind,
+                message: "failed".into(),
+            });
+            r
+        };
+        store_task(&s, "T1", TaskKind::Review, now, None);
+        let first = ended("T1", RunStatus::Failed, ErrorKind::WorkerError);
+        s.add_run(&first, &run, 1).expect("run 1");
+        s.next_worker("T1", CliId::Claude, Some("sonnet"), AuthMode::ApiKey, NOW)
+            .expect("next worker");
+        let late = ended("T1", RunStatus::Timeout, ErrorKind::TimeoutTotal);
+        s.add_run(&late, &run, 2).expect("run 2");
+        let rows = s.worker_history(TaskKind::Review, now).expect("history");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0].cli.as_str(), rows[0].failed), ("codex", 1));
+
+        // The first run had the whole time limit, so it counts.
+        store_task(&s, "T2", TaskKind::Edit, now, None);
+        let first = ended("T2", RunStatus::Timeout, ErrorKind::TimeoutTotal);
+        s.add_run(&first, &run, 1).expect("run");
+        let rows = s.worker_history(TaskKind::Edit, now).expect("history");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].failed, 1);
+    }
+
+    #[test]
+    fn add_run_waits_for_another_writer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let mut s = Store::open(&path).expect("open");
+        store_task(&s, "B1", TaskKind::Review, 1_000_500, None);
+        let (locked, wait) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            let c = Connection::open(&path).expect("second connection");
+            c.execute_batch("BEGIN IMMEDIATE").expect("lock");
+            locked.send(()).expect("send");
+            std::thread::sleep(Duration::from_millis(300));
+            c.execute_batch("COMMIT").expect("unlock");
+        });
+        wait.recv().expect("locked");
+        let run = RunRecord {
+            stop: Some("exited"),
+            ..RunRecord::default()
+        };
+        s.add_run(&result("B1"), &run, 1).expect("add");
+        other.join().expect("thread");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_is_still_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        old_file(&path);
+        {
+            // Every file Mandor made is in WAL mode already.
+            let c = Connection::open(&path).expect("open");
+            let _: String = c
+                .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+                .expect("wal");
+        }
+        let writable = std::fs::metadata(&path).expect("metadata").permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).expect("make read-only");
+
+        let opened = Store::open(&path).map(|s| {
+            (
+                s.is_read_only(),
+                s.worker_history(TaskKind::Review, 0).map(|rows| rows.len()),
+                s.get_task("none").map(|row| row.is_none()),
+                s.insert_task(&new_task("T1", 1)),
+            )
+        });
+        std::fs::set_permissions(&path, writable).expect("make writable again");
+
+        let (is_read_only, history, row, insert) = opened.expect("open");
+        assert!(is_read_only);
+        assert_eq!(history.expect("history"), 0);
+        assert!(row.expect("get"));
+        assert!(matches!(insert, Err(StoreError::ReadOnly)));
+    }
+
+    #[test]
+    fn several_runs_of_one_worker_count_as_one_task() {
+        let run = RunRecord {
+            stop: Some("exited"),
+            ..RunRecord::default()
+        };
+        let failed_check = |id: &str, cost: f64| {
+            let mut r = result(id);
+            r.status = RunStatus::Failed;
+            r.error = Some(ErrorInfo {
+                kind: ErrorKind::AcceptFailed,
+                message: "failed".into(),
+            });
+            r.usage_by_model = vec![model_usage("m", Some(cost))];
+            r
+        };
+        let passed = |id: &str, cost: f64| {
+            let mut r = result(id);
+            r.usage_by_model = vec![model_usage("m", Some(cost))];
+            r
+        };
+        let now = 1_000_500;
+
+        let mut s = Store::open_in_memory().expect("open");
+        store_task(&s, "P1", TaskKind::Review, now, None);
+        s.add_run(&failed_check("P1", 0.25), &run, 1)
+            .expect("run 1");
+        s.finish(&passed("P1", 0.5), &run).expect("run 2");
+        let rows = s.worker_history(TaskKind::Review, now).expect("history");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].passed, rows[0].failed), (1, 0));
+        assert_eq!((rows[0].cost_usd, rows[0].cost_tasks), (Some(0.75), 1));
+
+        let mut s = Store::open_in_memory().expect("open");
+        store_task(&s, "P2", TaskKind::Review, now, None);
+        s.add_run(&failed_check("P2", 0.25), &run, 1)
+            .expect("run 1");
+        s.add_run(&failed_check("P2", 0.25), &run, 2)
+            .expect("run 2");
+        s.next_worker("P2", CliId::Claude, Some("sonnet"), AuthMode::ApiKey, NOW)
+            .expect("next worker");
+        s.finish(&passed("P2", 1.0), &run).expect("run 3");
+        let rows = s.worker_history(TaskKind::Review, now).expect("history");
+        assert_eq!(rows.len(), 2);
+        let codex = rows.iter().find(|r| r.cli == "codex").expect("codex row");
+        assert_eq!((codex.passed, codex.failed), (0, 1));
+        assert_eq!((codex.cost_usd, codex.cost_tasks), (Some(0.5), 1));
+        let claude = rows.iter().find(|r| r.cli == "claude").expect("claude row");
+        assert_eq!((claude.passed, claude.failed), (1, 0));
+    }
+
+    #[test]
+    fn add_run_writes_nothing_when_the_worker_never_started() {
+        let mut s = Store::open_in_memory().expect("open");
+        store_task(&s, "S1", TaskKind::Review, 1_000_500, None);
+        s.add_run(&result("S1"), &RunRecord::default(), 1)
+            .expect("add");
+        let n: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(n, 0);
     }
 }

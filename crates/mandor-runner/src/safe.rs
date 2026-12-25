@@ -36,8 +36,8 @@ use crate::worktree::{self, Git, Worktree};
 pub const WRITE_FILE: &str = "write.json";
 /// The worker's changes as a binary git patch.
 pub const PATCH_FILE: &str = "changes.patch";
-const ACCEPT_LOG: &str = "accept.log";
-const ACCEPT_ERR_LOG: &str = "accept.stderr.log";
+pub(crate) const ACCEPT_LOG: &str = "accept.log";
+pub(crate) const ACCEPT_ERR_LOG: &str = "accept.stderr.log";
 const SETUP_LOG: &str = "setup.log";
 const SETUP_ERR_LOG: &str = "setup.stderr.log";
 
@@ -64,6 +64,22 @@ impl<F: Future<Output = ()>> CancelSignal<F> {
 
     pub fn fired(&self) -> bool {
         self.fired
+    }
+
+    /// Polls once without waiting, and says whether it has fired.
+    pub async fn poll_now(&mut self) -> bool {
+        std::future::poll_fn(|cx| {
+            let _ = Pin::new(&mut *self).poll(cx);
+            Poll::Ready(())
+        })
+        .await;
+        self.fired
+    }
+
+    /// Marks it fired, for a cancel request that was seen another way.
+    pub fn fire(&mut self) {
+        self.fired = true;
+        self.fut = None;
     }
 }
 
@@ -130,17 +146,27 @@ pub(crate) fn no_link_in_path(repo_root: &Path, rel: &str) -> bool {
     true
 }
 
-/// Collects, checks, cleans up and (maybe) applies. Changes `result` to report a held
-/// patch, and returns the record that was saved.
-pub(crate) async fn finish<F: Future<Output = ()>>(
+/// What [`check`] found out about a run, for [`settle`].
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub outcome: WriteOutcome,
+    /// The worker itself ended without an error. Noted before the checks set one, so a
+    /// failed check is not taken for a failed worker.
+    pub worker_ok: bool,
+    /// The worktree as the worker left it, without what the accept command wrote.
+    pub tree: Option<String>,
+}
+
+/// Collects the changes, saves the patch, checks the scope and runs the accept check, and
+/// sets the error of a failed check on `result`. The worktree stays.
+pub(crate) async fn check<F: Future<Output = ()>>(
     host: &HostEnv,
-    data_dir: &Path,
     spec: &TaskSpec,
     run_dir: &Path,
     wt: &Worktree,
     result: &mut WorkerResult,
     cancel: &mut CancelSignal<F>,
-) -> WriteOutcome {
+) -> Checked {
     let mut w = WriteOutcome {
         schema: WRITE_SCHEMA.into(),
         apply_mode: spec.apply,
@@ -159,6 +185,7 @@ pub(crate) async fn finish<F: Future<Output = ()>>(
 
     let collected = worktree::collect(wt).await;
     let worker_ok = result.error.is_none();
+    let mut tree = None;
     match collected {
         Err(e) => {
             w.note = Some(e.message.clone());
@@ -168,6 +195,9 @@ pub(crate) async fn finish<F: Future<Output = ()>>(
             ));
         }
         Ok((patch, changes)) => {
+            // Before the accept command, which may write files. Without a tree the task
+            // ends as it would anyway.
+            tree = worktree::write_tree(wt).await.ok();
             if let Err(e) = fs::write(run_dir.join(PATCH_FILE), &patch) {
                 w.note = Some(format!("cannot save the patch: {e}"));
             } else {
@@ -192,7 +222,6 @@ pub(crate) async fn finish<F: Future<Output = ()>>(
     {
         w.accept = Some(run_accept(host, cmd, &wt.worker_cwd(), run_dir, cancel).await);
     }
-    worktree::remove(wt).await;
 
     let out_of_scope: Vec<String> = w.out_of_scope().into_iter().map(String::from).collect();
     let accept_failed = w.accept.as_ref().is_some_and(|a| !a.passed);
@@ -221,10 +250,36 @@ pub(crate) async fn finish<F: Future<Output = ()>>(
         }
     }
 
+    Checked {
+        outcome: w,
+        worker_ok,
+        tree,
+    }
+}
+
+/// Removes the worktree, then holds the patch or applies it, and saves the record.
+pub(crate) async fn settle(
+    data_dir: &Path,
+    spec: &TaskSpec,
+    run_dir: &Path,
+    wt: &Worktree,
+    result: &mut WorkerResult,
+    cancelled: bool,
+    checked: Checked,
+) -> WriteOutcome {
+    let Checked {
+        outcome: mut w,
+        worker_ok,
+        ..
+    } = checked;
+    worktree::remove(wt).await;
+
+    let out_of_scope = !w.out_of_scope().is_empty();
+    let accept_failed = w.accept.as_ref().is_some_and(|a| !a.passed);
     if !w.files.is_empty() && w.note.is_none() {
-        let held = if !worker_ok || cancel.fired() {
+        let held = if !worker_ok || cancelled {
             Some(HoldReason::WorkerFailed)
-        } else if !out_of_scope.is_empty() {
+        } else if out_of_scope {
             Some(HoldReason::OutOfScope)
         } else if accept_failed {
             Some(HoldReason::AcceptFailed)
@@ -656,5 +711,63 @@ mod tests {
         let r = tokio::time::timeout(Duration::from_millis(20), &mut never).await;
         assert!(r.is_err());
         assert!(!never.fired());
+    }
+
+    #[tokio::test]
+    async fn the_checked_tree_leaves_out_what_the_accept_command_wrote() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let run_dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .status()
+                .expect("git on PATH");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init"]);
+        fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "first"]);
+
+        let host = HostEnv::from_process();
+        let located = worktree::locate(&host, data.path(), repo.path())
+            .await
+            .unwrap();
+        let wt = worktree::create(located, data.path(), "01JG7Q2M8Z3V5W9K4T6R1B0CDE")
+            .await
+            .unwrap();
+        fs::write(wt.path.join("worker.txt"), "work\n").unwrap();
+
+        let mut spec = mandor_core::spec::test_spec(mandor_core::CliId::Claude, TaskKind::Edit);
+        spec.accept = Some("echo made>made.txt&& echo more>>a.txt".into());
+        let mut result: WorkerResult = serde_json::from_value(serde_json::json!({
+            "schema": "", "task_id": spec.task_id, "cli": spec.cli, "model": null,
+            "auth_mode": spec.auth, "status": "ok", "error": null, "summary": "",
+            "summary_source": "none", "final_text": null, "session_id": null,
+            "files_changed": [], "usage": mandor_core::event::Usage::default(),
+            "exit": null, "started_at": "", "finished_at": "", "duration_ms": 0
+        }))
+        .unwrap();
+        let mut cancel = CancelSignal::new(std::future::pending::<()>());
+        let checked = check(&host, &spec, run_dir.path(), &wt, &mut result, &mut cancel).await;
+        assert!(checked.outcome.accept.as_ref().is_some_and(|a| a.passed));
+        assert!(wt.path.join("made.txt").exists());
+
+        worktree::reset(&wt, checked.tree.as_deref().unwrap())
+            .await
+            .unwrap();
+        let changed: Vec<String> = worktree::collect(&wt)
+            .await
+            .unwrap()
+            .1
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(changed, ["worker.txt"]);
+        worktree::remove(&wt).await;
     }
 }

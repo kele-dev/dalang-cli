@@ -185,6 +185,10 @@ fn build(store: &Store, period: UsagePeriod, now: i64) -> Result<UsageReport, Ma
                 models: BTreeSet::new(),
                 acc: Acc::default(),
             });
+        // Rows come oldest first, so the task ends up with the worker that has it at the end,
+        // as `mandor result` shows it. The day stays that of the first run.
+        task.cli = cli;
+        task.auth_mode.clone_from(&row.auth_mode);
         task.acc.add(cli, row);
         if let Some(model) = &row.model {
             task.models.insert(model.clone());
@@ -447,6 +451,8 @@ mod tests {
             duration_ms: 0,
             write: None,
             route: None,
+            attempts: vec![],
+            total_cost_usd: None,
         }
     }
 
@@ -614,6 +620,68 @@ mod tests {
         );
         assert_eq!(report.tasks[0].goal, "goal of task-b");
         assert!(!report.tasks[0].state.is_empty());
+    }
+
+    #[test]
+    fn a_task_that_moved_is_labelled_with_its_last_worker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tokens = || tok(Some(10), Some(5), None, None, None, None);
+        let first = run(
+            "task-m",
+            CliId::Claude,
+            AuthMode::ApiKey,
+            "2026-12-20",
+            vec![("claude-haiku-4-5", tokens())],
+        );
+        let second = run(
+            "task-m",
+            CliId::Codex,
+            AuthMode::Subscription,
+            "2026-12-21",
+            vec![("gpt-x", tokens())],
+        );
+        {
+            let mut store = Store::open(&dir.path().join(STATE_DB)).expect("open");
+            store
+                .insert_task(&NewTask {
+                    task_id: "task-m",
+                    origin: Origin::Run,
+                    created_at: &first.started_at,
+                    created_unix: 0,
+                    kind: TaskKind::Review,
+                    cli: first.cli,
+                    model: None,
+                    auth_mode: first.auth_mode,
+                    cwd: "/repo",
+                    goal: "goal",
+                    run_dir: "/data/runs",
+                    owner_pid: std::process::id(),
+                    timeout_ms: 900_000,
+                })
+                .expect("insert");
+            let record = RunRecord {
+                stop: Some("exited"),
+                ..RunRecord::default()
+            };
+            store.add_run(&first, &record, 1).expect("first run");
+            store
+                .next_worker(
+                    "task-m",
+                    second.cli,
+                    None,
+                    second.auth_mode,
+                    &second.started_at,
+                )
+                .expect("next worker");
+            store.finish(&second, &record).expect("second run");
+        }
+        let report = runner_for(dir.path())
+            .usage_report(UsagePeriod::All)
+            .expect("report");
+        let task = &report.tasks[0];
+        assert_eq!(task.cli, CliId::Codex);
+        assert_eq!(task.auth_mode, AuthMode::Subscription.as_str());
+        assert_eq!(task.day, "2026-12-20");
     }
 
     #[test]
