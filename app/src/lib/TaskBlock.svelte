@@ -191,7 +191,7 @@
     {#each result.warnings as w (w)}<div class="warn">⚠ {w}</div>{/each}
     {#if write}<Changes taskId={entry.task_id} {write} />{/if}
     <div class="muted meta">
-      {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()} · {tokens()}{/if}{#if result.attempts?.length} · {result.attempts.length} percobaan{/if}{#if result.total_cost_usd != null} · total USD {result.total_cost_usd.toFixed(4)}{/if}
+      {(result.duration_ms / 1000).toFixed(1)} dtk{#if tokens()}{" "}· {tokens()}{/if}{#if result.attempts?.length}{" "}· {result.attempts.length} percobaan{/if}{#if result.total_cost_usd != null}{" "}· total USD {result.total_cost_usd.toFixed(4)}{/if}
     </div>
   {/if}
 </div>

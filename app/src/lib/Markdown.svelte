@@ -37,9 +37,8 @@
     {#if b.type === "heading"}
       <div class="h h{ariaLevel(b.level)}" role="heading" aria-level={ariaLevel(b.level)}>{@render spans(b.content)}</div>
     {:else if b.type === "paragraph"}
-      <p>
-        {#each b.lines as line, n (n)}{#if n > 0}<br />{/if}{@render spans(line)}{/each}
-      </p>
+      <!-- One line: white space of the template would show, because of pre-wrap. -->
+      <p class="para">{#each b.lines as line, n (n)}{#if n > 0}<br />{/if}{@render spans(line)}{/each}</p>
     {:else if b.type === "code"}
       <div class="code">
         <div class="code-head">
@@ -51,13 +50,15 @@
     {:else if b.type === "list"}
       <svelte:element this={b.ordered ? "ol" : "ul"} start={b.ordered ? b.start : undefined}>
         {#each b.items as item, n (n)}
-          <li>
+          <li value={b.ordered ? item.num : undefined}>
             {@render spans(item.content)}
-            {#if item.sub.length}
-              <ul>
-                {#each item.sub as sub, m (m)}<li>{@render spans(sub)}</li>{/each}
-              </ul>
-            {/if}
+            {#each item.sub as list, m (m)}
+              <svelte:element this={list.ordered ? "ol" : "ul"}>
+                {#each list.items as sub, p (p)}
+                  <li value={list.ordered ? sub.num : undefined}>{@render spans(sub.content)}</li>
+                {/each}
+              </svelte:element>
+            {/each}
           </li>
         {/each}
       </svelte:element>
@@ -103,6 +104,7 @@
 <style>
   .md { line-height: 1.55; overflow-wrap: anywhere; }
   .md p, .md ul, .md ol, .md blockquote, .md .code, .md .table, .md hr { margin: 6px 0; }
+  .md .para { white-space: pre-wrap; }
   .md ul, .md ol { padding-left: 22px; }
   .md li + li { margin-top: 2px; }
   .md code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); border-radius: 4px; padding: 0 4px; }

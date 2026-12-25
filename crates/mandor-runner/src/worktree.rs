@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -45,6 +46,10 @@ const NEW_FILE_LIMITS: Limits = Limits {
 
 /// Most names the warning about left-out files spells out.
 const NAMES_IN_WARNING: usize = 5;
+
+/// How long removing a temporary file of the snapshot is retried: half a second at most.
+const REMOVE_TRIES: u32 = 50;
+const REMOVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// A git binary and the safe settings Mandor uses with it.
 #[derive(Debug, Clone)]
@@ -241,12 +246,27 @@ pub(crate) async fn locate(
     })
 }
 
-/// Makes the worktree for `task_id`.
+/// Makes the worktree for `task_id`, with no way to cancel.
+#[cfg(test)]
 pub(crate) async fn create(
     located: Located,
     data_dir: &Path,
     task_id: &str,
 ) -> Result<Worktree, MandorError> {
+    create_until(located, data_dir, task_id, std::future::pending()).await
+}
+
+/// Makes the worktree for `task_id`. `cancel` ends the copying of new files, which can
+/// take long; `git worktree add` is never cut off, so no half-made worktree stays.
+pub(crate) async fn create_until<C>(
+    located: Located,
+    data_dir: &Path,
+    task_id: &str,
+    cancel: C,
+) -> Result<Worktree, MandorError>
+where
+    C: Future<Output = ()>,
+{
     let Located {
         git,
         repo_root,
@@ -291,7 +311,17 @@ pub(crate) async fn create(
             format!("worktree folder {} already exists", path.display()),
         ));
     }
-    let (base, left_out) = add_new_files(&git, &repo_root, &prefix, &dir, task_id, base).await;
+    let (base, left_out) = tokio::select! {
+        // A cancel that has already arrived wins over a step that is done at once.
+        biased;
+        () = cancel => {
+            return Err(MandorError::new(
+                ErrorKind::Cancelled,
+                "cancelled while your new files were copied",
+            ));
+        }
+        copied = add_new_files(&git, &repo_root, &prefix, &dir, task_id, base) => copied,
+    };
     let mut args: Vec<OsString> = ["worktree", "add", "--detach", "--quiet"]
         .iter()
         .map(OsString::from)
@@ -327,8 +357,16 @@ struct TempFiles {
 impl Drop for TempFiles {
     fn drop(&mut self) {
         for file in [&self.paths, &self.index, &self.lock] {
-            // Best effort: most of the time some of them were never made.
-            let _ = std::fs::remove_file(file);
+            // Best effort: most of the time some of them were never made. After a cancel,
+            // Windows can hold a file for a moment while the killed git goes away.
+            for _ in 0..REMOVE_TRIES {
+                match std::fs::remove_file(file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        std::thread::sleep(REMOVE_PAUSE);
+                    }
+                    _ => break,
+                }
+            }
         }
     }
 }
@@ -1141,5 +1179,120 @@ mod tests {
         );
         assert!(collect(&wt).await.unwrap().1.is_empty());
         remove(&wt).await;
+    }
+
+    /// A repository with one commit and two new files.
+    fn repo_with_new_files() -> tempfile::TempDir {
+        let repo = tempfile::tempdir().unwrap();
+        git_in(repo.path(), &["init"]);
+        git_in(repo.path(), &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.path().join("a.txt"), "a\n").unwrap();
+        commit_all(repo.path());
+        std::fs::write(repo.path().join("locked.txt"), "locked\n").unwrap();
+        std::fs::write(repo.path().join("open.txt"), "open\n").unwrap();
+        repo
+    }
+
+    const TASK_ID: &str = "01JG7Q2M8Z3V5W9K4T6R1B0CDE";
+
+    async fn copy_of(repo: &Path, data: &Path) -> Worktree {
+        let host = HostEnv::from_process();
+        let located = locate(&host, data, repo).await.unwrap();
+        create(located, data, TASK_ID).await.unwrap()
+    }
+
+    fn assert_named_and_the_rest_copied(wt: &Worktree) {
+        let warning = wt.left_out.as_deref().expect("a warning");
+        assert!(warning.contains("locked.txt"), "{warning}");
+        assert!(!warning.contains("open.txt"), "{warning}");
+        assert!(wt.path.join("open.txt").exists());
+        assert!(!wt.path.join("locked.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_git_cannot_read_is_named_and_the_others_are_copied() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let repo = repo_with_new_files();
+        // No sharing: nobody else can read the file while this handle is open.
+        let _held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(repo.path().join("locked.txt"))
+            .unwrap();
+        let wt = copy_of(repo.path(), data.path()).await;
+        assert_named_and_the_rest_copied(&wt);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_git_cannot_read_is_named_and_the_others_are_copied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let repo = repo_with_new_files();
+        let locked = repo.path().join("locked.txt");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it all the same, so there is nothing to test then.
+        if std::fs::File::open(&locked).is_ok() {
+            return;
+        }
+        let wt = copy_of(repo.path(), data.path()).await;
+        assert_named_and_the_rest_copied(&wt);
+    }
+
+    #[tokio::test]
+    async fn a_failed_copy_keeps_the_old_base_and_says_why() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = repo_with_new_files();
+        let host = HostEnv::from_process();
+        let git = Git::find(&host, repo.path(), data.path()).unwrap();
+        let missing = "1234567890123456789012345678901234567890".to_string();
+        let (base, warning) =
+            add_new_files(&git, repo.path(), "", data.path(), TASK_ID, missing.clone()).await;
+        assert_eq!(base, missing);
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.starts_with("new files could not be copied: "),
+            "{warning}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_ends_the_copy_of_new_files_and_leaves_no_temporary_file() {
+        let data = tempfile::tempdir().unwrap();
+        let repo = repo_with_new_files();
+        // A filter that takes long keeps `git add` busy until the cancel comes.
+        git_in(repo.path(), &["config", "filter.slow.clean", "sleep 5"]);
+        std::fs::write(
+            repo.path().join(".git").join("info").join("attributes"),
+            "open.txt filter=slow\n",
+        )
+        .unwrap();
+        let host = HostEnv::from_process();
+        let located = locate(&host, data.path(), repo.path()).await.unwrap();
+        let dir = data.path().join(WORKTREES_DIR);
+        let paths = dir.join(format!("{}.paths", short_id(TASK_ID)));
+        let started = std::time::Instant::now();
+        let cancel = async {
+            while !paths.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            // Long enough for `git add` to have started the filter.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        };
+        let err = create_until(located, data.path(), TASK_ID, cancel)
+            .await
+            .expect_err("cancelled");
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(err.message, "cancelled while your new files were copied");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 }

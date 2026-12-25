@@ -220,8 +220,11 @@ Files: `app/src/lib/{Conversation.svelte, store.svelte.ts, api.ts, recipient.ts 
 
 - Decision 11 as a pure function in `recipient.ts`. The pick of `/pakai` and the time of `/baru` are
   kept per folder in `localStorage`; `forgetProject` removes them.
-- The first word is an agent only when it is `@utama` or one of the Tim's names. Any other `@word`
-  at the start is a path, and decision 11 finds the receiver.
+- The first word is an agent when it is `@utama`, one of the Tim's names, or a CLI that exactly one
+  helper uses (`@codex`); punctuation after the name does not count (`@reviewer, ...`). It is a path
+  when it has a `/`, `\` or `.` in it, or was picked from the list, and decision 11 finds the
+  receiver. Any other `@word` at the start (a typing error, for example) is not sent: the window names
+  the agents of the Tim. Such a message must never reach another agent by itself.
 - Under the box, small and muted, always there: `Ke @penulis (menulis file)`, and with earlier tasks
   `Ke @penulis (menulis file) · membawa 3 tugas sebelumnya, /baru untuk topik baru`. With a task of
   this folder still running: `yang masih berjalan tidak ikut` for an agent that only reads.
@@ -243,7 +246,9 @@ Files: `app/src/lib/{markdown.ts (new), Markdown.svelte (new), TaskBlock.svelte}
 `parse(text): Block[]` for: headings, paragraphs (single line breaks are kept), fenced code with its
 language (a fence without an end runs to the end of the text), lists with bullets or numbers and one level below, quotes, tables, rules. Inline: code,
 bold, italic, links as text with their address. Anything else, and every unfinished form, is
-plain text; nothing the worker wrote may disappear. Raw HTML is shown as text. A code block has a
+plain text; nothing the worker wrote may disappear, so numbers of a list, stars and underscores of
+paths (`src/**/*.ts`, `__init__.py`), the words after a fence's language, and leading spaces stay.
+Raw HTML is shown as text. A code block has a
 `Salin` button, and so has the whole answer; the button says `Tersalin` for two seconds. Wide code
 and tables scroll inside their own box. Headings use the sizes of the window, not of a page.
 

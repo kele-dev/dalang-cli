@@ -22,14 +22,48 @@ export interface Word {
   text: string;
 }
 
-/** Splits a line into agent, goal and whether its first word is a path. */
-export function parseLine(line: string, team: string[]): { agent: string | null; goal: string; pathFirst: boolean } {
+/**
+ * CLI ids that exactly one helper uses, each with that helper's mention. `@codex` names
+ * the helper this way, as `resolve_mention` in mandor-core does. `mentions` is in the
+ * order of `helpers`.
+ */
+export function cliMentions(helpers: { cli: string }[], mentions: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  helpers.forEach((h, i) => {
+    const mention = mentions[i];
+    if (mention && helpers.filter((x) => x.cli === h.cli).length === 1) out.set(h.cli, mention);
+  });
+  return out;
+}
+
+/**
+ * Splits a line into agent and goal. A first "@word" that is neither an agent nor a path
+ * comes back as `unknown`, so that the message is not sent to another agent by itself.
+ * `picked` holds the paths chosen from the list.
+ */
+export function parseLine(
+  line: string,
+  team: string[],
+  byCli: ReadonlyMap<string, string> = new Map(),
+  picked: ReadonlySet<string> = new Set(),
+): { agent: string | null; goal: string; unknown: string | null } {
   const m = /^@(\S+)\s*([\s\S]*)$/.exec(line);
-  if (!m) return { agent: null, goal: line, pathFirst: false };
-  const name = (m[1] ?? "").toLowerCase();
-  if (name === "utama" || team.includes(name)) return { agent: name, goal: m[2] ?? "", pathFirst: false };
-  // Any other @word at the start is a path; the whole text stays the goal.
-  return { agent: null, goal: line, pathFirst: true };
+  if (!m) return { agent: null, goal: line, unknown: null };
+  const raw = m[1] ?? "";
+  const word = raw.replace(/[,;:!?.]+$/, "");
+  const name = word.toLowerCase();
+  const agent = name === "utama" || team.includes(name) ? name : byCli.get(name);
+  if (agent) return { agent, goal: m[2] ?? "", unknown: null };
+  // A path stays part of the goal.
+  if (/[/\\.]/.test(word) || picked.has(raw) || picked.has(word)) return { agent: null, goal: line, unknown: null };
+  return { agent: null, goal: line, unknown: word || raw };
+}
+
+/** The entries of the file list that hold `query`, so an old list never fits a newer word. */
+export function matchingFiles(files: string[], query: string): string[] {
+  const fold = (s: string) => s.toLowerCase().replaceAll("\\", "/");
+  const q = fold(query);
+  return files.filter((f) => fold(f).includes(q));
 }
 
 /** Decision 11: the pick, else the newest window task after the mark, else the only helper. */

@@ -600,7 +600,8 @@ impl Runner {
             }
         };
         write.gate = Some(gate);
-        let mut wt = worktree::create(located, &data_dir, &spec.task_id).await?;
+        let mut wt =
+            worktree::create_until(located, &data_dir, &spec.task_id, &mut *cancel).await?;
         // Kept at once, so it is reported also when the setup command fails.
         write.left_out = wt.left_out.take();
         if let Some(cmd) = &task.setup {

@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   applyPick,
+  cliMentions,
   contextRefs,
+  matchingFiles,
   parseBudget,
   parseLine,
   parseMinutes,
@@ -15,10 +17,10 @@ const TEAM = ["penulis", "reviewer"];
 const e = (agent, created, origin) => ({ task_id: `t-${agent}-${created}`, agent, goal: `tugas ${created}`, created, origin });
 
 test("a line: agent, goal and a leading path", () => {
-  assert.deepStrictEqual(parseLine("@penulis perbaiki login", TEAM), { agent: "penulis", goal: "perbaiki login", pathFirst: false });
-  assert.deepStrictEqual(parseLine("@utama cek", TEAM), { agent: "utama", goal: "cek", pathFirst: false });
-  assert.deepStrictEqual(parseLine("@src/auth fix login", TEAM), { agent: null, goal: "@src/auth fix login", pathFirst: true });
-  assert.deepStrictEqual(parseLine("cek src", TEAM), { agent: null, goal: "cek src", pathFirst: false });
+  assert.deepStrictEqual(parseLine("@penulis perbaiki login", TEAM), { agent: "penulis", goal: "perbaiki login", unknown: null });
+  assert.deepStrictEqual(parseLine("@utama cek", TEAM), { agent: "utama", goal: "cek", unknown: null });
+  assert.deepStrictEqual(parseLine("@src/auth fix login", TEAM), { agent: null, goal: "@src/auth fix login", unknown: null });
+  assert.deepStrictEqual(parseLine("cek src", TEAM), { agent: null, goal: "cek src", unknown: null });
 });
 
 test("the receiver: pick, newest window task after the mark, one helper", () => {
@@ -83,4 +85,33 @@ test("the scope: no duplicates, no agents, utama is never a path", () => {
 
 test("the scope: a name that starts with a dot stays whole", () => {
   assert.deepStrictEqual(scopeOf("cek @.github/workflows.", TEAM), [".github/workflows"]);
+});
+
+const line = (agent, goal, unknown = null) => ({ agent, goal, unknown });
+
+test("punctuation after the agent's name does not count", () => {
+  assert.deepStrictEqual(parseLine("@reviewer, cek", TEAM), line("reviewer", "cek"));
+  assert.deepStrictEqual(parseLine("@Reviewer: cek", TEAM), line("reviewer", "cek"));
+});
+
+test("a CLI names the helper only when exactly one uses it", () => {
+  const one = cliMentions([{ cli: "codex" }, { cli: "claude" }], TEAM);
+  assert.deepStrictEqual(parseLine("@codex cek", TEAM, one), line("penulis", "cek"));
+  const two = cliMentions([{ cli: "codex" }, { cli: "codex" }], TEAM);
+  assert.deepStrictEqual(parseLine("@codex cek", TEAM, two), line(null, "@codex cek", "codex"));
+});
+
+test("an unknown word, a path and a picked file", () => {
+  assert.deepStrictEqual(parseLine("@revewer cek", TEAM), line(null, "@revewer cek", "revewer"));
+  assert.deepStrictEqual(parseLine("@revewer, cek", TEAM), line(null, "@revewer, cek", "revewer"));
+  assert.deepStrictEqual(parseLine("@src/auth cek", TEAM), line(null, "@src/auth cek"));
+  assert.deepStrictEqual(parseLine("@Makefile cek", TEAM), line(null, "@Makefile cek", "Makefile"));
+  const picked = new Set(["Makefile"]);
+  assert.deepStrictEqual(parseLine("@Makefile cek", TEAM, new Map(), picked), line(null, "@Makefile cek"));
+});
+
+test("an old file list is cut to the current word", () => {
+  const files = ["src/auth/", "src/api.ts", "README.md"];
+  assert.deepStrictEqual(matchingFiles(files, "SRC\\au"), ["src/auth/"]);
+  assert.deepStrictEqual(matchingFiles(files, "revewer"), []);
 });

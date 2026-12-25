@@ -19,7 +19,9 @@
   import UndoList from "./UndoList.svelte";
   import {
     applyPick,
+    cliMentions,
     contextRefs,
+    matchingFiles,
     parseBudget,
     parseLine,
     parseMinutes,
@@ -41,6 +43,8 @@
   let dismissed: string | null = $state(null);
   let files: string[] = $state([]);
   let fileSeq = 0;
+  /** Paths chosen from the list in this window: a first "@word" among them is a path. */
+  const picked = new Set<string>();
   let expandAll = $state(false);
   let suggestIndex = $state(0);
   let historyPos = $state(-1);
@@ -56,8 +60,14 @@
   const word = $derived(wordAt(text, caret));
   const receiverName = $derived(receiver({ pick, entries: store.entries, mark, team: mentions }));
   // Who gets the text as it stands: the agent it starts with, else decision 11. A "/" text is a command.
-  const parsed = $derived(parseLine(text.trim(), mentions));
-  const target = $derived(text.trim().startsWith("/") ? receiverName : (parsed.agent ?? receiverName));
+  const byCli = $derived(cliMentions(store.team?.helpers ?? [], mentions));
+  const parsed = $derived(parseLine(text.trim(), mentions, byCli, picked));
+  // An unknown first word has no receiver. While it is still being typed, the line waits.
+  const typingFirst = $derived(word?.start === 0 && word.end === text.length);
+  const badWord = $derived(typingFirst ? null : parsed.unknown);
+  const target = $derived(
+    text.trim().startsWith("/") ? receiverName : badWord !== null ? null : (parsed.agent ?? receiverName),
+  );
   const targetHelper = $derived(store.team?.helpers[mentions.indexOf(target ?? "")]);
   const targetWrites = $derived(!!targetHelper && roleWrites(targetHelper.role));
   // Earlier tasks that go along; the line under the box counts at most 5.
@@ -112,7 +122,7 @@
       const agents = word.start === 0
         ? mentions.filter((m) => m.startsWith(q)).map((m) => ({ word: true, insert: m, label: `@${m}`, help: helperHelp(m) }))
         : [];
-      return [...agents, ...files.map((f) => ({ word: true, insert: f, label: `@${f}`, help: "" }))];
+      return [...agents, ...matchingFiles(files, q).map((f) => ({ word: true, insert: f, label: `@${f}`, help: "" }))];
     }
     return [];
   });
@@ -375,7 +385,12 @@
       runCommand(line);
       return;
     }
-    const p = parseLine(line, mentions);
+    const p = parseLine(line, mentions, byCli, picked);
+    if (p.unknown !== null) {
+      const agents = mentions.map((m) => `@${m}`).join(", ");
+      note([`Tidak ada agen @${p.unknown} di Tim ini. Pilihannya: ${agents}. Untuk folder, tulis @${p.unknown}/`], true);
+      return;
+    }
     const name = target;
     if (!name) {
       note([`Sebut agennya dulu, misalnya @${mentions[0] ?? "reviewer"} ${line}, atau pilih agen dengan /pakai`], true);
@@ -424,6 +439,7 @@
     const s = suggestions[i];
     if (!s) return;
     if (s.word && word) {
+      if (!mentions.includes(s.insert)) picked.add(s.insert);
       const r = applyPick(text, word, s.insert);
       text = r.text;
       caret = r.caret;
@@ -452,7 +468,7 @@
       const chosen = suggestions[suggestIndex];
       // A word that already is the pick: Enter sends.
       const already = chosen !== undefined && (chosen.word
-        ? word?.text === `@${chosen.insert}`
+        ? word?.text === `@${chosen.insert}` || word?.text === `@${chosen.insert.replace(/\/$/, "")}`
         : chosen.insert.trim() === text.trim());
       if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.shiftKey && !already && (searching || word !== null || !text.includes(" ")))) {
         e.preventDefault();
@@ -686,12 +702,12 @@
       </div>
       {#if store.team}
         <div class="recv muted small">
-          {#if target === "utama"}
+          {#if badWord !== null}
+            <code>@{badWord}</code> bukan agen Tim ini. Untuk folder, tulis <code>@{badWord}/</code>
+          {:else if target === "utama"}
             Agen utama ada di tab Terminal
           {:else if target}
-            Ke <code>@{target}</code> ({targetWrites ? "menulis file" : "hanya membaca"}){#if context.length}
-              · membawa {Math.min(5, context.length)} tugas sebelumnya, /baru untuk topik baru{/if}{#if !targetWrites && live.some((t) => t.phase === "running")}
-              · yang masih berjalan tidak ikut{/if}
+            Ke <code>@{target}</code> ({targetWrites ? "menulis file" : "hanya membaca"}){#if context.length}{" "}· membawa {Math.min(5, context.length)} tugas sebelumnya, /baru untuk topik baru{/if}{#if !targetWrites && live.some((t) => t.phase === "running")}{" "}· yang masih berjalan tidak ikut{/if}
           {:else}
             Tulis <code>@{mentions[0] ?? "peran"}</code> di depan, atau pilih agen dengan /pakai
           {/if}

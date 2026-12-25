@@ -611,8 +611,9 @@ Windows setup program on every pull request (see Testing). The design in short:
   agent: write `@reviewer review the auth changes` and the task goes to that helper. A
   message without `@` goes to the agent picked with `/pakai`, else to the agent of the newest
   task sent from the window since `/baru`, else to the only helper of the Tim; the line under
-  the box always names the receiver and says when it writes files. `@` anywhere in the text
-  completes agents (at the start) and paths of the folder. Answers are drawn from Markdown
+  the box always names the receiver and says when it writes files. A first `@word` that is
+  neither an agent of the Tim nor a path is not sent. `@` anywhere in the text completes
+  agents (at the start) and paths of the folder. Answers are drawn from Markdown
   (headings, lists, tables, code) with a **Salin** button for each code block and for the
   whole answer; HTML in an answer is shown as text and links are not opened. Enter sends,
   Shift+Enter adds a line, `/` completes, Up and Ctrl+R search the history,

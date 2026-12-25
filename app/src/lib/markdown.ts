@@ -9,10 +9,17 @@ export type Inline =
   | { type: "italic"; children: Inline[] }
   | { type: "link"; children: Inline[]; href: string };
 
-export type ListItem = {
+export type SubItem = {
   content: Inline[];
-  /** Items one level below. They are not nested further. */
-  sub: Inline[][];
+  /** The number it shows in a numbered list. */
+  num: number;
+};
+
+export type SubList = { ordered: boolean; items: SubItem[] };
+
+export type ListItem = SubItem & {
+  /** Lists one level below, a new one where bullets and numbers change. Not nested further. */
+  sub: SubList[];
 };
 
 export type Block =
@@ -95,10 +102,16 @@ export function parse(text: string): Block[] {
         const indent = raw.length - raw.trimStart().length;
         const last = items[items.length - 1];
         if (indent >= 2 && last) {
-          last.sub.push(inlineSpans(m.text));
+          let list = last.sub[last.sub.length - 1];
+          if (!list || list.ordered !== m.ordered) {
+            list = { ordered: m.ordered, items: [] };
+            last.sub.push(list);
+          }
+          const num = nextNumber(list.items[list.items.length - 1], m.num);
+          list.items.push({ content: inlineSpans(m.text), num });
         } else {
           if (m.ordered !== first.ordered) break;
-          items.push({ content: inlineSpans(m.text), sub: [] });
+          items.push({ content: inlineSpans(m.text), num: nextNumber(last, m.num), sub: [] });
         }
         i++;
       }
@@ -107,15 +120,21 @@ export function parse(text: string): Block[] {
     }
 
     // A paragraph keeps its single line breaks; it ends at a blank line or at the next block.
-    const para: Inline[][] = [inlineSpans(t)];
+    // Leading spaces stay: they can be the indentation of code without a fence.
+    const para: Inline[][] = [inlineSpans(lineAt(lines, i).trimEnd())];
     i++;
     while (i < lines.length && lineAt(lines, i).trim() !== "" && !startsBlock(lines, i)) {
-      para.push(inlineSpans(lineAt(lines, i).trim()));
+      para.push(inlineSpans(lineAt(lines, i).trimEnd()));
       i++;
     }
     blocks.push({ type: "paragraph", lines: para });
   }
   return blocks;
+}
+
+/** A written number that jumps ahead is kept; otherwise the list counts on. */
+function nextNumber(previous: SubItem | undefined, written: number): number {
+  return previous && written <= previous.num + 1 ? previous.num + 1 : written;
 }
 
 function startsBlock(lines: string[], i: number): boolean {
@@ -138,7 +157,7 @@ function fenceOpen(t: string): Fence | null {
   const info = t.slice(length).trim();
   // A backtick in the info string means this is inline code, not a fence.
   if (marker === "`" && info.includes("`")) return null;
-  return { marker, length, lang: info.split(/\s+/)[0] ?? "" };
+  return { marker, length, lang: info };
 }
 
 function fenceClose(lines: string[], from: number, fence: Fence): number {
@@ -158,12 +177,12 @@ function runOf(s: string, from: number): number {
   return n;
 }
 
-/** 1 to 6 for "# " to "###### ", else 0. "#tag" is not a heading. */
+/** 1 to 6 for "# " to "###### ", else 0. "#tag" is not a heading, nor are "#" signs alone. */
 function headingLevel(t: string): number {
   let n = 0;
   while (t[n] === "#") n++;
   if (n < 1 || n > 6) return 0;
-  return t.length === n || t[n] === " " || t[n] === "\t" ? n : 0;
+  return t[n] === " " || t[n] === "\t" ? n : 0;
 }
 
 function isRule(t: string): boolean {
@@ -191,7 +210,8 @@ function listItem(t: string): { ordered: boolean; num: number; text: string } | 
 function isTableStart(lines: string[], i: number): boolean {
   if (!lineAt(lines, i).includes("|")) return false;
   const next = lines[i + 1];
-  return next !== undefined && isSeparator(next.trim());
+  if (next === undefined || !isSeparator(next.trim())) return false;
+  return splitRow(lineAt(lines, i).trim()).length === splitRow(next.trim()).length;
 }
 
 /** A table divider such as `| --- | :-: |`: only pipes, dashes, colons and spaces. */
@@ -285,12 +305,16 @@ function inlineSpans(s: string, depth = 0): Inline[] {
     if (c === "*" || c === "_") {
       const d = s[i + 1] === c ? c + c : c;
       const after = s[i + d.length];
-      // An underscore inside a word (my_file_name) is not emphasis.
-      const opens = after !== undefined && !isSpace(after) && after !== c && (c === "*" || !isWord(s[i - 1]));
+      // A marker inside a word or a path (my_file_name, src/**/x) is not emphasis.
+      const opens = after !== undefined && !isSpace(after) && after !== c && after !== "/" && mayOpenAfter(s[i - 1]);
       if (opens && depth < 3) {
         const close = f.find(d, i + d.length, (j) => {
           if (!s.startsWith(d, j) || isSpace(s[j - 1])) return false;
-          return c === "*" ? s[j + d.length] !== "*" : !isWord(s[j + d.length]);
+          const next = s[j + d.length];
+          // "__init__.py" and "**/" are names, not the end of emphasis.
+          if (next === "/" || (next === "." && isLetter(s[j + d.length + 1]))) return false;
+          if (c === "_") return !isWord(next);
+          return next !== "*" && (d.length === 2 || !isWord(next));
         });
         if (close >= 0) {
           cut(i);
@@ -337,6 +361,15 @@ function isDigit(ch: string | undefined): boolean {
 
 function isWord(ch: string | undefined): boolean {
   return ch !== undefined && /[\p{L}\p{N}]/u.test(ch);
+}
+
+function isLetter(ch: string | undefined): boolean {
+  return ch !== undefined && /\p{L}/u.test(ch);
+}
+
+/** The start of the text, white space, an opening bracket or an opening quote. */
+function mayOpenAfter(ch: string | undefined): boolean {
+  return isSpace(ch) || /[([{"'\u2018\u201a\u201c\u201e\u00ab\u2039]/.test(ch ?? "");
 }
 
 function isSpace(ch: string | undefined): boolean {

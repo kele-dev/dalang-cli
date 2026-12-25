@@ -25,8 +25,8 @@ test("lists, numbered and with one level below", () => {
       ordered: true,
       start: 1,
       items: [
-        { content: [txt("satu")], sub: [[txt("sub")]] },
-        { content: [txt("dua")], sub: [] },
+        { content: [txt("satu")], num: 1, sub: [{ ordered: false, items: [{ content: [txt("sub")], num: 1 }] }] },
+        { content: [txt("dua")], num: 2, sub: [] },
       ],
     },
   ]);
@@ -107,4 +107,47 @@ test("a line of 48,000 characters parses in under a second", () => {
   const elapsed = performance.now() - started;
   assert.equal(blocks.length, 1);
   assert.ok(elapsed < 1000, `took ${elapsed.toFixed(0)} ms`);
+});
+
+const para = (...lines) => ({ type: "paragraph", lines: lines.map((l) => [txt(l)]) });
+
+test("a numbered list keeps its numbers", () => {
+  assert.deepStrictEqual(parse("5. lima\n7. tujuh")[0].items.map((i) => i.num), [5, 7]);
+  assert.deepStrictEqual(parse("1. a\n1. b\n1. c")[0].items.map((i) => i.num), [1, 2, 3]);
+});
+
+test("a numbered sub-list stays numbered; a change of kind starts a new one", () => {
+  const [list] = parse("- langkah\n  1. satu\n  2. dua\n  - titik");
+  assert.deepStrictEqual(list.items[0].sub, [
+    { ordered: true, items: [{ content: [txt("satu")], num: 1 }, { content: [txt("dua")], num: 2 }] },
+    { ordered: false, items: [{ content: [txt("titik")], num: 1 }] },
+  ]);
+});
+
+test("stars and underscores of names and globs stay", () => {
+  for (const line of [
+    "Ubah __init__.py dan __main__.py",
+    "src/**/*.ts dan test/**/*.ts",
+    "src/*.ts and lib/*.ts",
+    "**/*.ts,**/*.js",
+  ]) {
+    assert.deepStrictEqual(parse(line), [para(line)], line);
+  }
+  assert.deepStrictEqual(parse("(**_x_**)")[0].lines[0][1], {
+    type: "bold",
+    children: [{ type: "italic", children: [txt("x")] }],
+  });
+});
+
+test("the words after a fence's language stay", () => {
+  assert.equal(parse("```rust src/main.rs\nx\n```")[0].lang, "rust src/main.rs");
+});
+
+test("no table without a matching separator, and # signs alone are text", () => {
+  assert.deepStrictEqual(parse("jalankan a || b\n---"), [para("jalankan a || b"), { type: "rule" }]);
+  assert.deepStrictEqual(parse("#"), [para("#")]);
+});
+
+test("leading spaces of a paragraph line stay", () => {
+  assert.deepStrictEqual(parse("    let a = 1;\n  b"), [para("    let a = 1;", "  b")]);
 });
