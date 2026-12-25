@@ -500,8 +500,8 @@ async fn apply_now(
 }
 
 /// One apply or undo at a time across Mandor processes: a lock file made with
-/// `create_new`, removed when dropped. A lock older than two minutes is left over from a
-/// crash and is taken over.
+/// `create_new`, removed when dropped. A lock older than the longest apply (two git
+/// commands) plus a minute is left over from a crash and is taken over.
 struct ApplyLock(PathBuf);
 
 impl ApplyLock {
@@ -514,6 +514,7 @@ impl ApplyLock {
             )
         })?;
         let path = dir.join("apply.lock");
+        let stale_after = crate::worktree::GIT_TIMEOUT * 2 + Duration::from_secs(60);
         for _ in 0..300 {
             match fs::OpenOptions::new()
                 .write(true)
@@ -526,7 +527,7 @@ impl ApplyLock {
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| SystemTime::now().duration_since(t).ok())
-                        .is_some_and(|age| age > Duration::from_secs(120));
+                        .is_some_and(|age| age > stale_after);
                     if stale {
                         let _ = fs::remove_file(&path);
                         continue;

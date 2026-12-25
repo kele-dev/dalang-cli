@@ -24,7 +24,7 @@ use mandor_core::write::ChangeKind;
 use mandor_core::{ErrorKind, MandorError};
 
 /// Longest time one git command may take.
-const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Folder under the data directory that holds the worktrees.
 pub const WORKTREES_DIR: &str = "wt";
