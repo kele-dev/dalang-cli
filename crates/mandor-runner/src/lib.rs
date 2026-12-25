@@ -120,6 +120,8 @@ pub struct Task {
     route: Option<Route>,
     /// See [`TaskRequest::context`]; emptied once the results are read.
     context: Vec<ContextRef>,
+    /// Problems that must reach the result as warnings (for example state.db writes).
+    warnings: Vec<String>,
     /// Input from the user while the task runs, when someone is there to give it.
     live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
@@ -323,6 +325,7 @@ impl Runner {
                 .filter(|s| !s.is_empty()),
             route: req.route,
             context,
+            warnings: Vec::new(),
             live_input: Mutex::new(None),
         };
         let checked = self
@@ -374,8 +377,8 @@ impl Runner {
             let created = unix(started);
             let spec = task.spec.clone();
             let run_dir_s = run_dir.to_string_lossy().into_owned();
-            store.call_sync(|s| {
-                s.insert_task(&NewTask {
+            let inserted = store.call_sync(|s| {
+                Some(s.insert_task(&NewTask {
                     task_id: &spec.task_id,
                     origin,
                     created_at: &rfc3339_utc(created),
@@ -389,9 +392,12 @@ impl Runner {
                     run_dir: &run_dir_s,
                     owner_pid: std::process::id(),
                     timeout_ms: spec.timeouts.total_ms,
-                })
-                .ok()
+                }))
             });
+            if let Some(Err(e)) = inserted {
+                task.warnings
+                    .push(format!("state.db could not record the task: {e}"));
+            }
         }
 
         match resolved {
@@ -435,10 +441,14 @@ impl Runner {
         E: FnMut(&mandor_core::AgentEvent) + Send,
     {
         let task_id = task.spec.task_id.clone();
+        let mut store_warnings = std::mem::take(&mut task.warnings);
         if let Some(store) = &self.store {
             let id = task_id.clone();
             let now = rfc3339_utc(now_unix());
-            store.call(move |s| s.set_running(&id, &now).ok()).await;
+            let running = store.call(move |s| Some(s.set_running(&id, &now))).await;
+            if let Some(Err(e)) = running {
+                store_warnings.push(format!("state.db could not mark the task running: {e}"));
+            }
         }
 
         let watch = self.cancel_watch(task_id);
@@ -536,14 +546,26 @@ impl Runner {
         if let Some(warning) = write.left_out.take() {
             run.result.warnings.insert(0, warning);
         }
-        let ladder::Run { result, record, .. } = run;
-        if let Some(dir) = &task.run_dir {
-            // Best effort: the result is still returned if the file cannot be written.
-            let _ = write_json(&dir.join("result.json"), &result);
+        let ladder::Run {
+            mut result, record, ..
+        } = run;
+        result.warnings.extend(store_warnings);
+        if let Some(dir) = &task.run_dir
+            && let Err(e) = write_json(&dir.join("result.json"), &result)
+        {
+            result
+                .warnings
+                .push(format!("Mandor could not save result.json: {e}"));
         }
         if let Some(store) = &self.store {
             let r = result.clone();
-            store.call(move |s| s.finish(&r, &record).ok()).await;
+            let finished = store.call(move |s| Some(s.finish(&r, &record))).await;
+            if let Some(Err(e)) = finished {
+                eprintln!(
+                    "mandor: state.db could not record the end of {}: {e}",
+                    task.spec.task_id
+                );
+            }
         }
         // Only now: a task that waits for the gate may be told about this one, so its
         // result and its ended state have to be there first.

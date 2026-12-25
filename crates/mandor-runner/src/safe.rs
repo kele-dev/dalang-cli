@@ -327,7 +327,11 @@ pub(crate) async fn settle(
         }
     }
     w.updated_at = Some(now());
-    let _ = crate::write_json(&run_dir.join(WRITE_FILE), &w);
+    if let Err(e) = crate::write_json(&run_dir.join(WRITE_FILE), &w) {
+        result
+            .warnings
+            .push(format!("Mandor could not save the changes record: {e}"));
+    }
     w
 }
 
