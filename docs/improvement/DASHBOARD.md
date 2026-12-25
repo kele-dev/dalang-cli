@@ -1,16 +1,32 @@
 # Improvement Dashboard
 
-Date: 2026-12-26 (cycle 003)
+Date: 2026-12-26 (cycle 004)
 
 Tick `[x]` to pre-select an item for the next cycle's phase 3. Ticks are suggestions; the skill still asks you.
 Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to confirm before it marks anything `rejected`.
 
-- [ ] IC-045 P1 DX/CI-CD/dependencies: Release signing key and password exposed to every app-release job step
-- [ ] IC-046 P1 DX/CI-CD/dependencies: App release grants contents write and persisted checkout credentials to build steps
-- [ ] IC-047 P1 DX/CI-CD/dependencies: Tag and app version mismatch only detected after the full NSIS build
+- [ ] IC-060 P1 DX/CI-CD/dependencies: Write-scoped GH_TOKEN is exposed to every step of the dist host job
+- [ ] IC-061 P1 DX/CI-CD/dependencies: CI and conformance checkouts persist GITHUB_TOKEN during build scripts
+- [ ] IC-062 P1 DX/CI-CD/dependencies: Installers continue unverified when checksum fetch or hash tool fails
+- [ ] IC-063 P1 DX/CI-CD/dependencies: Windows installer overwrites mandor.exe in place
 - [ ] IC-048 P1 DX/CI-CD/dependencies: Declared Node engine floor is never enforced or tested
 - [ ] IC-049 P1 DX/CI-CD/dependencies: App crate Rust 1.92 MSRV is never gated
 - [ ] IC-050 P1 UX & accessibility: Forget folder immediately deletes local history without confirmation
+- [ ] IC-054 P1 DX/CI-CD/dependencies: README says unsigned release warns, but the workflow fails
+- [ ] IC-055 P1 DX/CI-CD/dependencies: Release-only updater manifest script has no tests
+- [ ] IC-059 P1 DX/CI-CD/dependencies: Pinned Actions, CLIs and dependencies have no automated updater
+- [ ] IC-064 P1 DX/CI-CD/dependencies: Release pipeline installs cargo-dist and rustup via unverified curl pipe
+- [ ] IC-040 P1 UX & accessibility: Diff panel toggles convey selection only by CSS class
+- [ ] IC-041 P1 UX & accessibility: Sidebar navigation does not mark the current page
+- [ ] IC-042 P1 Stability: Orphan sweep marks rows failed but never stops orphaned worker trees
+- [ ] IC-051 P1 UX & accessibility: Closing a docked right panel loses keyboard focus
+- [ ] IC-052 P1 UX & accessibility: Modal focus trap can be escaped via the backdrop
+- [ ] IC-053 P1 UX & accessibility: Tablists lack tabpanel wiring and arrow-key navigation
+- [ ] IC-056 P1 DX/CI-CD/dependencies: Installer scripts are never exercised in CI
+- [ ] IC-065 P1 DX/CI-CD/dependencies: Rust crate license notices are not generated or shipped
+- [ ] IC-057 P1 UX & accessibility: FirstRun close into another view leaves focus at document start
+- [ ] IC-058 P1 UX & accessibility: Compact approval detail is a focusable unlabeled generic element
+- [ ] IC-066 P1 DX/CI-CD/dependencies: Dependency audits never run between pushes
 - [ ] IC-016 P1 UX & accessibility: Reduced motion honored in only one component
 - [ ] IC-017 P1 UX & accessibility: Terminal tab running indicator is color-only
 - [ ] IC-018 P1 UX & accessibility: i18n gaps: English-only labels bypass t()
@@ -19,18 +35,6 @@ Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to con
 - [ ] IC-021 P1 New features: PR2 layout that follows the work is not implemented
 - [ ] IC-022 P1 UX & accessibility: Panel resizers are 6px targets and the grip hides its outline
 - [ ] IC-023 P1 UX & accessibility: False empty or blank states while data loads
-- [ ] IC-040 P1 UX & accessibility: Diff panel toggles convey selection only by CSS class
-- [ ] IC-041 P1 UX & accessibility: Sidebar navigation does not mark the current page
-- [ ] IC-042 P1 Stability: Orphan sweep marks rows failed but never stops orphaned worker trees
-- [ ] IC-051 P1 UX & accessibility: Closing a docked right panel loses keyboard focus
-- [ ] IC-052 P1 UX & accessibility: Modal focus trap can be escaped via the backdrop
-- [ ] IC-053 P1 UX & accessibility: Tablists lack tabpanel wiring and arrow-key navigation
-- [ ] IC-054 P1 DX/CI-CD/dependencies: README says unsigned release warns, but the workflow fails
-- [ ] IC-055 P1 DX/CI-CD/dependencies: Release-only updater manifest script has no tests
-- [ ] IC-056 P1 DX/CI-CD/dependencies: Installer scripts are never exercised in CI
-- [ ] IC-057 P1 UX & accessibility: FirstRun close into another view leaves focus at document start
-- [ ] IC-058 P1 UX & accessibility: Compact approval detail is a focusable unlabeled generic element
-- [ ] IC-059 P1 DX/CI-CD/dependencies: Pinned Actions, CLIs and dependencies have no automated updater
 - [ ] IC-024 P2 Performance: Run artifacts are unbounded and runs/ is never pruned
 - [ ] IC-025 P2 UI: Usage chart collapses at narrow width
 - [ ] IC-043 P2 DX/CI-CD/dependencies: CI installs unpinned cargo-audit on every run
