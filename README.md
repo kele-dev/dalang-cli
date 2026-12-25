@@ -775,6 +775,8 @@ provider's public terms, not legal advice.
   `GITHUB_ACTIONS` is set.
 - Workers start from an empty environment. `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` and other CLIs' keys are never passed on.
+- A Claude Code worker reads only your own Claude Code settings, not the project's
+  `.claude/settings.json`, which could send the key to another server.
 - There is no flag or config to loosen any of this.
 
 ## Codex through `codex app-server` (opt-in)

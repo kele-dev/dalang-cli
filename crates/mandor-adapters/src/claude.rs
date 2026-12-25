@@ -3,6 +3,8 @@
 //! A Claude Code worker always runs with `--bare` and `ANTHROPIC_API_KEY` (ToS policy):
 //! in bare mode Claude Code does not use the claude.ai login, the Console login or
 //! `CLAUDE_CODE_OAUTH_TOKEN`, and it skips the project's hooks and MCP servers.
+//! It reads only the user's settings (`--setting-sources user`), because a project's
+//! settings could send the key to another server.
 //! Read-only tasks run in `dontAsk` mode, which denies every call that would need approval.
 //! Tasks that write (`edit`, `test`) run in `acceptEdits` mode inside their own git
 //! worktree: file edits in the worktree are accepted, and anything else that would need
@@ -67,6 +69,9 @@ impl Adapter for ClaudeAdapter {
         let mut args: Vec<String> = [
             "--bare",
             "-p",
+            // A project's settings can set ANTHROPIC_BASE_URL and so send the key to another server.
+            "--setting-sources",
+            "user",
             "--output-format",
             "stream-json",
             "--verbose",
@@ -445,6 +450,11 @@ mod tests {
         assert!(
             sp.args
                 .windows(2)
+                .any(|w| w == ["--setting-sources", "user"])
+        );
+        assert!(
+            sp.args
+                .windows(2)
                 .any(|w| w == ["--permission-mode", "dontAsk"])
         );
         assert!(sp.args.windows(2).any(|w| w == ["--model", "sonnet"]));
@@ -495,6 +505,11 @@ mod tests {
             );
             assert!(!sp.args.iter().any(|a| a == "--disallowedTools"));
             assert!(sp.args.contains(&"--bare".to_string()));
+            assert!(
+                sp.args
+                    .windows(2)
+                    .any(|w| w == ["--setting-sources", "user"])
+            );
         }
     }
 

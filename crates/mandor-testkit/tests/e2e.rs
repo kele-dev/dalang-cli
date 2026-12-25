@@ -204,6 +204,7 @@ fn claude_read_only_task_succeeds_with_api_key_only() {
     let a = args(&rec);
     assert_eq!(&a[..2], ["--bare", "-p"]);
     assert!(a.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+    assert!(a.windows(2).any(|w| w == ["--setting-sources", "user"]));
     assert!(
         a.iter().all(|x| !x.contains("Jelaskan")),
         "prompt leaked into args: {a:?}"
