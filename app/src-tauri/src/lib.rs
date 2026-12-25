@@ -136,6 +136,8 @@ pub fn run() {
             commands::start_task,
             commands::set_project_write,
             commands::set_project_setup,
+            commands::set_project_limits,
+            commands::project_files,
             commands::project_file_suggestion,
             commands::answer_project_file,
             commands::task_changes,

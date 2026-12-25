@@ -64,7 +64,16 @@ pub(crate) struct Project {
     /// ignored), so the question comes back only when the file changes.
     #[serde(default)]
     pub mandor_json_seen: Option<String>,
+    /// Minutes a task from the window may take in all (`/batas`), 1 to 600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_minutes: Option<u32>,
+    /// USD a task from the window may cost (`/anggaran`), above 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
 }
+
+/// Longest time limit a folder can set.
+const MAX_LIMIT_MINUTES: u32 = 600;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AppConfig {
@@ -165,6 +174,8 @@ impl AppConfig {
                 accept: None,
                 setup: None,
                 mandor_json_seen: None,
+                limit_minutes: None,
+                budget_usd: None,
             },
         };
         project.last_opened_unix = now_unix;
@@ -220,6 +231,38 @@ impl AppConfig {
             .find(|p| same_path(&p.path, path))
             .ok_or("Buka folder proyeknya dulu")?;
         p.setup = setup;
+        Ok(())
+    }
+
+    /// Sets the limits of a folder; `None` clears one. A value out of range is refused
+    /// and nothing changes.
+    pub fn set_project_limits(
+        &mut self,
+        path: &str,
+        limit_minutes: Option<f64>,
+        budget_usd: Option<f64>,
+    ) -> Result<(), String> {
+        let limit_minutes = match limit_minutes {
+            None => None,
+            Some(m) if m.fract() == 0.0 && (1.0..=f64::from(MAX_LIMIT_MINUTES)).contains(&m) => {
+                Some(m as u32)
+            }
+            Some(_) => {
+                return Err(format!(
+                    "Batas waktu harus 1 sampai {MAX_LIMIT_MINUTES} menit"
+                ));
+            }
+        };
+        if budget_usd.is_some_and(|b| !(b.is_finite() && b > 0.0)) {
+            return Err("Anggaran harus lebih dari 0 USD".into());
+        }
+        let p = self
+            .projects
+            .iter_mut()
+            .find(|p| same_path(&p.path, path))
+            .ok_or("Buka folder proyeknya dulu")?;
+        p.limit_minutes = limit_minutes;
+        p.budget_usd = budget_usd;
         Ok(())
     }
 
@@ -392,6 +435,65 @@ mod tests {
                 .expect("old project");
         assert_eq!(old.write_mode, WriteMode::Auto);
         assert_eq!(old.accept, None);
+    }
+
+    #[test]
+    fn limits_per_folder_are_kept_and_cleared() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        c.set_project_limits("/a", Some(90.0), Some(2.5))
+            .expect("set");
+        c.save(dir.path()).expect("save");
+        let (back, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert_eq!(back.projects[0].limit_minutes, Some(90));
+        assert_eq!(back.projects[0].budget_usd, Some(2.5));
+        for minutes in [1.0, 600.0] {
+            c.set_project_limits("/a", Some(minutes), None)
+                .expect("edge");
+        }
+        c.set_project_limits("/a", None, None).expect("clear");
+        assert_eq!(c.projects[0].limit_minutes, None);
+        assert_eq!(c.projects[0].budget_usd, None);
+        assert!(c.set_project_limits("/nope", None, None).is_err());
+    }
+
+    #[test]
+    fn limits_outside_the_range_are_refused_and_change_nothing() {
+        let mut c = AppConfig::default();
+        c.touch_project("/a", 1);
+        c.set_project_limits("/a", Some(30.0), Some(1.0))
+            .expect("set");
+        let before = c.clone();
+        for minutes in [0.0, 601.0, -1.0, 1.5, f64::NAN, f64::INFINITY] {
+            assert!(
+                c.set_project_limits("/a", Some(minutes), None).is_err(),
+                "{minutes}"
+            );
+        }
+        for usd in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                c.set_project_limits("/a", Some(5.0), Some(usd)).is_err(),
+                "{usd}"
+            );
+        }
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn an_old_file_without_limits_loads_and_none_are_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text = r#"{"schema":"mandor.app/v0","projects":[{"path":"/x","team_id":null,"last_opened_unix":1,"write_mode":"auto","accept":null}]}"#;
+        fs::write(dir.path().join(APP_FILE), text).expect("write");
+        let (c, warn) = AppConfig::load(dir.path());
+        assert!(warn.is_none());
+        assert_eq!(c.projects[0].limit_minutes, None);
+        assert_eq!(c.projects[0].budget_usd, None);
+        c.save(dir.path()).expect("save");
+        let saved = fs::read_to_string(dir.path().join(APP_FILE)).expect("read");
+        assert!(!saved.contains("limit_minutes"), "{saved}");
+        assert!(!saved.contains("budget_usd"), "{saved}");
     }
 
     #[test]

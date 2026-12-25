@@ -308,6 +308,8 @@ mod tests {
             accept: None,
             setup: None,
             mandor_json_seen: None,
+            limit_minutes: None,
+            budget_usd: None,
         }
     }
 

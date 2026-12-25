@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mandor_core::CliId;
+use mandor_core::ContextRef;
 use mandor_core::WorkerResult;
 use mandor_core::policy::POLICY_CHECKED_ON;
 use mandor_core::project_file::{self, ProjectFile};
@@ -19,7 +20,7 @@ use tauri::{AppHandle, State};
 use crate::AppState;
 use crate::config::{self, Project, Settings, WriteMode};
 use crate::detect::{self, Detection};
-use crate::engine::{self, Counts, TaskInfo, WriteOptions};
+use crate::engine::{self, Counts, TaskInfo, TaskOptions};
 use crate::keys::{self, KeyStatus};
 
 #[derive(Debug, Serialize)]
@@ -222,7 +223,8 @@ pub(crate) fn forget_project(state: State<'_, AppState>, path: String) -> Result
 
 // ---- Tasks ----
 
-/// Sends `goal` to the agent `@mention` of the project's Tim.
+/// Sends `goal` to the agent `@mention` of the project's Tim. `context` names the
+/// earlier tasks of the conversation that go along, oldest first.
 #[tauri::command]
 pub(crate) fn start_task(
     app: AppHandle,
@@ -231,8 +233,9 @@ pub(crate) fn start_task(
     mention: String,
     goal: String,
     scope: Option<Vec<String>>,
+    context: Option<Vec<ContextRef>>,
 ) -> Result<TaskInfo, String> {
-    let (team, write) = {
+    let (team, options) = {
         let c = state.config();
         let p = c
             .projects
@@ -247,17 +250,20 @@ pub(crate) fn start_task(
             .team(&team_id)
             .cloned()
             .ok_or("Tim folder ini sudah dihapus")?;
-        let write = WriteOptions {
+        let options = TaskOptions {
             mode: p.write_mode,
             accept: p.accept.clone(),
             setup: p.setup.clone(),
             scope: scope.unwrap_or_default(),
+            limit_minutes: p.limit_minutes,
+            budget_usd: p.budget_usd,
+            context: context.unwrap_or_default(),
         };
-        (team, write)
+        (team, options)
     };
     state
         .engine
-        .submit(&app, PathBuf::from(project), &team, &mention, goal, write)
+        .submit(&app, PathBuf::from(project), &team, &mention, goal, options)
 }
 
 /// Sets the write mode (Shift+Tab) and the check command (`/cek`) of a folder.
@@ -290,6 +296,46 @@ pub(crate) fn set_project_setup(
     c.project(&path)
         .cloned()
         .ok_or_else(|| "folder hilang".into())
+}
+
+/// Sets the limits of a folder for tasks from the window (`/batas`, `/anggaran`);
+/// `null` clears one. The minutes arrive as a plain number, so that a value that is not
+/// a whole one gets our message.
+#[tauri::command]
+pub(crate) fn set_project_limits(
+    state: State<'_, AppState>,
+    path: String,
+    limit_minutes: Option<f64>,
+    budget_usd: Option<f64>,
+) -> Result<Project, String> {
+    let mut c = state.config_mut();
+    c.set_project_limits(&path, limit_minutes, budget_usd)?;
+    state.save(&c)?;
+    c.project(&path)
+        .cloned()
+        .ok_or_else(|| "folder hilang".into())
+}
+
+/// Most paths offered for one `@` completion.
+const MAX_FILE_MATCHES: usize = 20;
+
+/// Files and folders of a project folder that match `query`, for `@` in the message box.
+#[tauri::command]
+pub(crate) async fn project_files(
+    state: State<'_, AppState>,
+    project: String,
+    query: String,
+) -> Result<Vec<String>, String> {
+    // Only a folder of the list: the window cannot make git run anywhere else.
+    let folder = state
+        .config()
+        .project(&project)
+        .map(|p| PathBuf::from(&p.path))
+        .ok_or("Buka folder proyeknya dulu")?;
+    let runner = state.engine.runner();
+    Ok(runner
+        .project_files(&folder, &query, MAX_FILE_MATCHES)
+        .await)
 }
 
 /// What a folder's `mandor.json` suggests, for the question in the conversation.

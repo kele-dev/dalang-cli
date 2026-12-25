@@ -18,7 +18,8 @@ use mandor_adapters::HostEnv;
 use mandor_core::policy::PolicyCtx;
 use mandor_core::team::{self, Target, Team};
 use mandor_core::{
-    AgentEvent, ApplyMode, ApprovalAnswer, AuthMode, CliId, Timeouts, WorkerResult, Ymd,
+    AgentEvent, ApplyMode, ApprovalAnswer, AuthMode, CliId, ContextRef, TaskKind, Timeouts,
+    WorkerResult, Ymd,
 };
 use mandor_runner::{LiveInput, Runner, TaskRequest};
 use mandor_store::Origin;
@@ -77,15 +78,32 @@ impl TaskInfo {
     }
 }
 
-/// How a task that writes should run, from the folder's settings and the message.
+/// How a task from the window should run, from the folder's settings and the message.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WriteOptions {
+pub(crate) struct TaskOptions {
     pub mode: WriteMode,
     pub accept: Option<String>,
     /// Run in the fresh worktree before the worker (`/setup`).
     pub setup: Option<String>,
     /// From `@path` in the message.
     pub scope: Vec<String>,
+    /// The folder's time limit (`/batas`); it holds for tasks that read too.
+    pub limit_minutes: Option<u32>,
+    /// The folder's budget per task (`/anggaran`).
+    pub budget_usd: Option<f64>,
+    /// The earlier tasks of the conversation, oldest first.
+    pub context: Vec<ContextRef>,
+}
+
+/// The time limits of a task: those of its kind, with the total from the folder when it
+/// has one. A worker may not be silent for longer than the whole task may take.
+fn task_timeouts(kind: TaskKind, limit_minutes: Option<u32>) -> Timeouts {
+    let mut t = Timeouts::for_kind(kind);
+    if let Some(minutes) = limit_minutes {
+        t.total_ms = u64::from(minutes) * 60 * 1000;
+        t.idle_ms = t.idle_ms.min(t.total_ms);
+    }
+    t
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -352,7 +370,7 @@ impl Engine {
         team: &Team,
         mention: &str,
         goal: String,
-        write: WriteOptions,
+        options: TaskOptions,
     ) -> Result<TaskInfo, String> {
         let goal = goal.trim().to_string();
         if goal.is_empty() {
@@ -369,7 +387,7 @@ impl Engine {
             Some(Target::Helper(i)) => i,
             Some(Target::Main) => {
                 return Err(
-                    "Agen utama dipakai di layar kerja mulai v0.4. Untuk sekarang, kirim tugas ke agen pembantu dengan @peran"
+                    "Agen utama ada di tab Terminal. Kirim tugas ke agen pembantu dengan @peran"
                         .into(),
                 );
             }
@@ -391,21 +409,21 @@ impl Engine {
             .get(index)
             .ok_or_else(|| "agen tidak ditemukan".to_string())?;
         let writes = helper.role.writes();
-        if writes && write.mode == WriteMode::ReadOnly {
+        if writes && options.mode == WriteMode::ReadOnly {
             return Err(format!(
                 "Folder ini dalam mode baca saja, jadi tugas untuk {} tidak dikirim. Tekan Shift+Tab untuk mengganti mode",
                 helper.role.label()
             ));
         }
-        let setup = if writes { write.setup.clone() } else { None };
+        let setup = if writes { options.setup.clone() } else { None };
         let (scope, accept, apply) = if writes {
-            let scope = mandor_core::scope::normalize_all(&write.scope)
+            let scope = mandor_core::scope::normalize_all(&options.scope)
                 .map_err(|e| format!("Scope tidak valid: {}", e.message))?;
-            let apply = match write.mode {
+            let apply = match options.mode {
                 WriteMode::Auto => ApplyMode::Auto,
                 _ => ApplyMode::Manual,
             };
-            (scope, write.accept.clone(), Some(apply))
+            (scope, options.accept.clone(), Some(apply))
         } else {
             (vec![], None, None)
         };
@@ -428,7 +446,7 @@ impl Engine {
                 .map(str::to_string),
             auth: helper.agent.auth,
             cwd: Some(project.clone()),
-            timeouts: Timeouts::default(),
+            timeouts: task_timeouts(helper.role.task_kind(), options.limit_minutes),
             origin: Origin::App,
             // Experimental adapters run only when turned on in Settings, which sets
             // MANDOR_EXPERIMENTAL for the runner; a task cannot turn them on by itself.
@@ -438,8 +456,8 @@ impl Engine {
             apply: apply.unwrap_or_default(),
             setup,
             route: None,
-            budget_usd: None,
-            context: vec![],
+            budget_usd: options.budget_usd,
+            context: options.context,
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),
@@ -643,6 +661,21 @@ mod tests {
         assert_eq!(info.auth, "subscription");
         assert_eq!(info.model.as_deref(), Some("gpt-5"));
         assert_eq!(info.agent, "reviewer", "the @ name stays with the task");
+    }
+
+    #[test]
+    fn a_folder_limit_replaces_the_total_and_caps_the_idle_limit() {
+        let minute = 60 * 1000;
+        for kind in [TaskKind::Review, TaskKind::Edit] {
+            assert_eq!(task_timeouts(kind, None), Timeouts::for_kind(kind));
+        }
+        let t = task_timeouts(TaskKind::Edit, Some(90));
+        assert_eq!((t.total_ms, t.idle_ms), (90 * minute, 10 * minute));
+        let t = task_timeouts(TaskKind::Review, Some(90));
+        assert_eq!((t.total_ms, t.idle_ms), (90 * minute, 5 * minute));
+        let t = task_timeouts(TaskKind::Edit, Some(3));
+        assert_eq!((t.total_ms, t.idle_ms), (3 * minute, 3 * minute));
+        assert_eq!(t.grace_ms, Timeouts::for_kind(TaskKind::Edit).grace_ms);
     }
 
     #[test]
