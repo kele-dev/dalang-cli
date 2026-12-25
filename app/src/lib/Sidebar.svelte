@@ -101,7 +101,7 @@
 
   <label class="search">
     <Icon name="search" size={14} />
-    <input type="search" placeholder={t("Search tasks", "Cari tugas")} bind:value={query} />
+    <input type="search" aria-label={t("Search tasks", "Cari tugas")} placeholder={t("Search tasks", "Cari tugas")} bind:value={query} />
   </label>
 
   <div class="list">

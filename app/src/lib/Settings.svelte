@@ -111,12 +111,13 @@
               <input
                 type="password"
                 autocomplete="off"
+                aria-label={t(`API key for ${k.var}`, `API key untuk ${k.var}`)}
                 placeholder={k.stored ? t("Replace key", "Ganti key") : t("Paste key", "Tempel key")}
                 bind:value={drafts[k.var]}
               />
-              <button class="small" disabled={!drafts[k.var]?.trim()} onclick={() => saveKey(k.var)}>{t("Save", "Simpan")}</button>
+              <button class="small" disabled={!drafts[k.var]?.trim()} aria-label={t(`Save ${k.var}`, `Simpan ${k.var}`)} onclick={() => saveKey(k.var)}>{t("Save", "Simpan")}</button>
               {#if k.stored}
-                <button class="small danger" onclick={() => deleteKey(k.var)}>{t("Delete", "Hapus")}</button>
+                <button class="small danger" aria-label={t(`Delete ${k.var}`, `Hapus ${k.var}`)} onclick={() => deleteKey(k.var)}>{t("Delete", "Hapus")}</button>
               {/if}
             {/if}
           </td>

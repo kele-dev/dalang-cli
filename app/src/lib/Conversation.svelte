@@ -836,6 +836,7 @@
         <span class="prompt">›</span>
         <textarea
           bind:this={box}
+          aria-label={t("Message", "Pesan")}
           bind:value={() => text, (v) => setDraft(v)}
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
           placeholder={store.team

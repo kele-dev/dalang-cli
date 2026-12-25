@@ -87,14 +87,15 @@
   <fieldset>
     <legend>{t("Main agent", "Agen utama")}</legend>
     <div class="row">
-      <select bind:value={draft.main.cli}>
+      <select bind:value={draft.main.cli} aria-label={t("Main CLI", "CLI utama")}>
         {#each MAIN_CLIS as c (c)}<option value={c}>{CLI_NAMES[c]}</option>{/each}
       </select>
-      <select bind:value={draft.main.auth}>
+      <select bind:value={draft.main.auth} aria-label={t("Main login", "Login utama")}>
         <option value="subscription">{t("Subscription", "Langganan")}</option>
         <option value="api_key">API key</option>
       </select>
       <input
+        aria-label={t("Main model", "Model utama")}
         placeholder={t("model (empty = CLI default)", "model (kosong = bawaan CLI)")}
         value={draft.main.model ?? ""}
         oninput={(e) => setModel(draft.main, e.currentTarget.value)}
@@ -113,7 +114,7 @@
     <fieldset>
       <legend>{t("Agent", "Agen")} {i + 2}</legend>
       <div class="row">
-        <select bind:value={h.role}>
+        <select bind:value={h.role} aria-label={t("Role", "Peran")}>
           {#each ROLES as r (r.id)}
             <option value={r.id} disabled={!r.available}>
               {r.label}{r.available
@@ -124,14 +125,15 @@
             </option>
           {/each}
         </select>
-        <select bind:value={h.cli}>
+        <select bind:value={h.cli} aria-label={t("CLI", "CLI")}>
           {#each ALL_CLIS as c (c)}<option value={c}>{CLI_NAMES[c]}</option>{/each}
         </select>
-        <select bind:value={h.auth}>
+        <select bind:value={h.auth} aria-label={t("Login mode", "Mode login")}>
           <option value="api_key">API key</option>
           <option value="subscription">{t("Subscription", "Langganan")}</option>
         </select>
         <input
+          aria-label={t("Model", "Model")}
           placeholder={h.cli === "opencode" || h.cli === "omp"
             ? "provider/model"
             : t("model (empty = CLI default)", "model (kosong = bawaan CLI)")}
