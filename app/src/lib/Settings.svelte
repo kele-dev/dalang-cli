@@ -41,6 +41,11 @@
   }
 
   async function deleteKey(v: string) {
+    const sure = t(
+      `Remove the stored ${v} key from Credential Manager? You will need the key again from the provider.`,
+      `Hapus key ${v} yang tersimpan dari Credential Manager? Kamu perlu mengambil key-nya lagi dari provider.`,
+    );
+    if (!window.confirm(sure)) return;
     error = null;
     done = null;
     try {
