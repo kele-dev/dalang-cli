@@ -850,8 +850,8 @@ None of the crates is published to crates.io (the name `mandor` there belongs to
 project); Mandor ships as release binaries.
 
 The command needs Rust 1.89 or newer (rusqlite 0.44); the desktop app needs Rust 1.92
-(Tauri 2.13) and Node.js 22.6 or newer (the window tests import TypeScript with
-`--experimental-strip-types`).
+(Tauri 2.13) and Node.js 22.12 or newer (Vite 8 and rolldown need it; the window tests
+import TypeScript with `--experimental-strip-types`).
 
 ### Building the desktop app
 

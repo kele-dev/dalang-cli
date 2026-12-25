@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "type": "module",
   "engines": {
-    "node": ">=22.6"
+    "node": "^22.12.0 || >=24.0.0"
   },
   "description": "The window of Mandor Dev (Tauri 2 + Svelte 5)",
   "license": "MIT OR Apache-2.0",
