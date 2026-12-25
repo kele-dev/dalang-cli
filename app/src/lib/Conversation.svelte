@@ -832,10 +832,16 @@
     <div class="inputwrap">
       <div class="column composer">
       {#if listOpen}
-        <div class="suggest">
+        <div class="suggest" role="listbox" id="suggest-list">
           {#if searching}<div class="muted small">{t("Search history (Esc closes)", "Cari riwayat (Esc menutup)")}</div>{/if}
           {#each suggestions as s, i (i + s.label)}
-            <button class={["sug", { on: i === suggestIndex }]} onmousedown={(e) => { e.preventDefault(); accept(i); }}>
+            <button
+              id={`suggest-${i}`}
+              role="option"
+              aria-selected={i === suggestIndex}
+              class={["sug", { on: i === suggestIndex }]}
+              onmousedown={(e) => { e.preventDefault(); accept(i); }}
+            >
               <span class="mono">{s.label}</span>
               {#if s.help}<span class="muted">{s.help}</span>{/if}
             </button>
@@ -847,6 +853,11 @@
         <textarea
           bind:this={box}
           aria-label={t("Message", "Pesan")}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={listOpen}
+          aria-controls="suggest-list"
+          aria-activedescendant={listOpen ? `suggest-${suggestIndex}` : undefined}
           bind:value={() => text, (v) => setDraft(v)}
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
           placeholder={store.team
