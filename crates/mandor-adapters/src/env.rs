@@ -183,7 +183,7 @@ pub fn build_check_env(host: &HostEnv) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = host
         .vars()
         .into_iter()
-        .filter(|(k, _)| !is_secret_name(k))
+        .filter(|(k, v)| !is_secret_name(k) && !is_url_with_password(k, v))
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     out.retain(|(k, _)| !names_equal(k, DEPTH_VAR));
@@ -199,12 +199,32 @@ fn is_secret_name(name: &str) -> bool {
     let up = name.to_ascii_uppercase();
     up.ends_with("_KEY")
         || up.ends_with("_KEYS")
+        || up.contains("ACCESS_KEY")
         || up.contains("TOKEN")
         || up.contains("SECRET")
         || up.contains("PASSWORD")
         || up.contains("PASSWD")
         || up.contains("CREDENTIAL")
         || up.ends_with("_AUTH")
+        || up.ends_with("_DSN")
+        || up.ends_with("_PAT")
+        || matches!(
+            up.as_str(),
+            "KUBECONFIG" | "SSH_AUTH_SOCK" | "DOCKER_AUTH_CONFIG"
+        )
+}
+
+/// A `*_URL` or `*_URI` whose authority carries a user name or password (`scheme://user:pass@host`).
+fn is_url_with_password(name: &str, value: &str) -> bool {
+    let up = name.to_ascii_uppercase();
+    if !(up.ends_with("_URL") || up.ends_with("_URI")) {
+        return false;
+    }
+    let Some((_, rest)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.contains('@')
 }
 
 #[cfg(test)]
@@ -273,6 +293,36 @@ mod tests {
             Some(&("MANDOR_DEPTH".to_string(), "1".to_string()))
         );
         assert_eq!(names.iter().filter(|n| **n == "MANDOR_DEPTH").count(), 1);
+    }
+
+    #[test]
+    fn check_env_drops_more_credentials_but_keeps_plain_urls() {
+        let host = HostEnv::from_pairs([
+            ("PATH", "/bin"),
+            ("AWS_ACCESS_KEY_ID", "AKIA"),
+            ("DATABASE_URL", "postgres://u:p@db/x"),
+            ("API_URL", "https://example.test/api"),
+            ("KUBECONFIG", "/home/k/.kube/config"),
+            ("SSH_AUTH_SOCK", "/tmp/ssh.sock"),
+            ("DOCKER_AUTH_CONFIG", "{}"),
+            ("NPM_PAT", "npm_x"),
+            ("APP_DSN", "dsn"),
+        ]);
+        let env = build_check_env(&host);
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(names.contains(&"PATH"));
+        assert!(names.contains(&"API_URL"));
+        for gone in [
+            "AWS_ACCESS_KEY_ID",
+            "DATABASE_URL",
+            "KUBECONFIG",
+            "SSH_AUTH_SOCK",
+            "DOCKER_AUTH_CONFIG",
+            "NPM_PAT",
+            "APP_DSN",
+        ] {
+            assert!(!names.contains(&gone), "{gone}");
+        }
     }
 
     #[test]
