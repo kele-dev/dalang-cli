@@ -16,7 +16,6 @@ task shows in that helper's tile.
 
 - The main agent does not answer in the Conversation tab.
 - Mandor still types nothing into the terminal and still reads nothing from its screen.
-- The folder's time and budget limits stay for tasks from the window only, as today.
 - Windows only, like the pipe. Elsewhere the terminal starts as before.
 
 ## Decisions
@@ -31,6 +30,8 @@ task shows in that helper's tile.
 4. **`agent` is a new field** next to `worker`. With `agent`, `worker`, `model` and `auth` must be left
    out: the team decides them, so a model cannot move a helper to another login.
 5. **The role holds.** A helper gets the kind of its role. Read-only roles take every read-only kind.
+6. **The folder's limits hold.** `/limit` and `/budget` are the upper bound for every task from MCP;
+   the caller may ask for less, never for more.
 
 ## Interfaces
 

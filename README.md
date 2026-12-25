@@ -423,6 +423,7 @@ CLI's MCP session. There is no setup and no setting.
 - `agent` names an agent of the team that the folder has in the app, for example `reviewer2`.
   The CLI, the model and the login come from the team, and the role holds: a reviewer takes no
   `edit` task. The task shows in that agent's tile. Without the app, `agent` is refused.
+- The folder's `/limit` and `/budget` hold too: the main CLI may ask for less, never for more.
 - The folder's write mode holds. **Read only** refuses tasks that write. **Write with
   approval** keeps the changes for you and refuses `mandor_apply`. **Write automatically**
   applies as requested. The folder's own check and setup commands run for a task in the
@@ -677,10 +678,11 @@ The other commands have one name. `remove` and `hapus` both clear a setting.
   all. The worker gets it as data, not as instructions. The line under the box says how many
   go along; `/new` starts a new topic and keeps the conversation on the screen, `/clear`
   empties both. Tasks from `mandor run` and MCP carry no context.
-- **Limits per folder (unreleased).** `/limit 90` sets the most minutes a task from the
-  window may take in this folder (1 to 600), `/budget 2` the most USD per task (see
-  [Budget](#budget)); without a value they show what is set, `remove` clears it. Without
-  `/limit`, the limits per kind of task hold (see the option table above).
+- **Limits per folder (unreleased).** `/limit 90` sets the most minutes a task may take in
+  this folder (1 to 600), `/budget 2` the most USD per task (see [Budget](#budget)); without
+  a value they show what is set, `remove` clears it. Without `/limit`, the limits per kind of
+  task hold (see the option table above). A task from MCP is held to both limits too while it
+  runs in the app; the main CLI may ask for less, never for more.
 - **Safe writes in the window (v0.3).** `@coder @src/auth handle expired tokens` sends an
   edit limited to `src/auth` (every `@folder` or `@file` in the message becomes the scope).
   The task's changes show under its answer as a card ("3 files changed +71 −2") with a

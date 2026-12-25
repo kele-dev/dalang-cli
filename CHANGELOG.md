@@ -8,7 +8,8 @@
   to review the last commit" and the task goes to that agent, with its CLI, model and login,
   and shows in its tile. Nothing has to be set up: the app connects Claude Code or Codex for
   that session only. `mandor_delegate` and `mandor_fanout` have a new field `agent`, and
-  `mandor_workers` lists the team.
+  `mandor_workers` lists the team. The folder's `/limit` and `/budget` hold for these and all
+  other tasks from MCP.
 - The app in English or Indonesian. English is the default, also for existing installations.
   Pick the language under `Language / Bahasa`, the first item in **Settings**, or in the
   first-run window; it changes at once. Agent names and slash commands work in both languages

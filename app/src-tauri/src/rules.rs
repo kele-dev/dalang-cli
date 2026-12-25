@@ -208,8 +208,20 @@ pub(crate) fn folder_rules(projects: &[Project], cwd: &Path) -> FolderRules {
     rules_at(&entries(projects), &components(cwd))
 }
 
+/// Holds a task to the limits of its folder. The caller may ask for less, never for more.
+fn cap(req: &mut TaskRequest, owner: &Project) {
+    if let Some(minutes) = owner.limit_minutes {
+        let t = &mut req.timeouts;
+        t.total_ms = t.total_ms.min(u64::from(minutes) * 60 * 1000);
+        t.idle_ms = t.idle_ms.min(t.total_ms);
+    }
+    if let Some(budget) = owner.budget_usd {
+        req.budget_usd = Some(req.budget_usd.map_or(budget, |b| b.min(budget)));
+    }
+}
+
 /// Decides whether a task may run in its folder, and sets what the worker gets from the
-/// rules: the canonical `cwd`, the apply mode, `accept` and `setup`.
+/// rules: the canonical `cwd`, the limits, the apply mode, `accept` and `setup`.
 pub(crate) fn admit(projects: &[Project], req: &mut TaskRequest) -> Result<FolderRules, String> {
     let writes = !req.kind.is_read_only();
     let Some(cwd) = req.cwd.as_deref().and_then(canonical) else {
@@ -220,11 +232,16 @@ pub(crate) fn admit(projects: &[Project], req: &mut TaskRequest) -> Result<Folde
         req.setup = None;
         return Ok(FolderRules::unowned());
     };
-    let rules = rules_at(&entries(projects), &components(&cwd));
+    let entries = entries(projects);
+    let comps = components(&cwd);
+    let rules = rules_at(&entries, &comps);
     if writes && rules.project.is_none() && is_unc(&cwd) {
         return Err(REFUSED_UNKNOWN.into());
     }
     req.cwd = Some(cwd);
+    if let Some(i) = owner_index(&entries, &comps) {
+        cap(req, entries[i].project);
+    }
     if !writes {
         req.accept = None;
         req.setup = None;
@@ -460,6 +477,48 @@ mod tests {
         assert_eq!(req.accept, None);
         assert_eq!(req.setup, None);
         assert_eq!(req.cwd, Some(sub));
+    }
+
+    #[test]
+    fn admit_holds_a_task_to_the_limits_of_its_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = canon(dir.path());
+        let p = base.join("p");
+        let sub = p.join("sub");
+        fs::create_dir_all(&sub).expect("dirs");
+        let mut owner = project(&p, WriteMode::Auto);
+        owner.limit_minutes = Some(3);
+        owner.budget_usd = Some(2.0);
+        let projects = [owner];
+
+        let mut explore = request(Some(sub.clone()), TaskKind::Explore);
+        admit(&projects, &mut explore).expect("admitted");
+        assert_eq!(explore.timeouts.total_ms, 180_000);
+        assert_eq!(explore.timeouts.idle_ms, 180_000);
+        assert_eq!(explore.budget_usd, Some(2.0));
+
+        let mut edit = request(Some(sub.clone()), TaskKind::Edit);
+        edit.timeouts.total_ms = 60_000;
+        edit.timeouts.idle_ms = 30_000;
+        edit.budget_usd = Some(0.5);
+        admit(&projects, &mut edit).expect("admitted");
+        assert_eq!(edit.timeouts.total_ms, 60_000);
+        assert_eq!(edit.timeouts.idle_ms, 30_000);
+        assert_eq!(edit.budget_usd, Some(0.5));
+
+        let mut over = request(Some(sub), TaskKind::Edit);
+        over.budget_usd = Some(9.0);
+        admit(&projects, &mut over).expect("admitted");
+        assert_eq!(over.budget_usd, Some(2.0));
+
+        let outside = base.join("outside");
+        fs::create_dir_all(&outside).expect("dirs");
+        let mut other = request(Some(outside.clone()), TaskKind::Explore);
+        let fresh = request(Some(outside), TaskKind::Explore);
+        admit(&projects, &mut other).expect("admitted");
+        assert_eq!(other.timeouts.total_ms, fresh.timeouts.total_ms);
+        assert_eq!(other.timeouts.idle_ms, fresh.timeouts.idle_ms);
+        assert_eq!(other.budget_usd, fresh.budget_usd);
     }
 
     #[cfg(windows)]
