@@ -1217,6 +1217,73 @@ fn starts(env: &Env, name: &str) -> usize {
         .map_or(0, |s| s.parse().expect("count"))
 }
 
+/// A key for Claude and a repository with one committed file, ready for an `edit` task.
+fn edit_env() -> Env {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+    env.install("claude", Some("claude/read_only_ok.jsonl"), 0, false);
+    let work = env.work.path();
+    git(work, &["init", "-q"]);
+    git(work, &["config", "core.autocrlf", "false"]);
+    std::fs::write(work.join("a.txt"), "one\n").expect("write");
+    git(work, &["add", "-A"]);
+    git(work, &["commit", "-q", "-m", "first"]);
+    // The run looks for git on PATH, so the fake bin folder is added to the real one.
+    let git_dir = which::which("git").expect("git");
+    let path = std::env::join_paths([env.bin.path(), git_dir.parent().expect("git folder")])
+        .expect("PATH");
+    for (name, value) in &mut env.vars {
+        if name == "PATH" {
+            *value = path.to_string_lossy().into_owned();
+        }
+    }
+    env
+}
+
+#[test]
+fn edit_without_time_flags_takes_the_edit_limits() {
+    let env = edit_env();
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--kind",
+            "edit",
+            "--json",
+            "Change a.txt",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    let spec = read_json(&env.only_run_dir().join("spec.json"));
+    assert_eq!(spec["timeouts"]["total_ms"], 3_600_000);
+    assert_eq!(spec["timeouts"]["idle_ms"], 600_000);
+}
+
+#[test]
+fn edit_with_time_flags_keeps_the_given_values() {
+    let env = edit_env();
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--kind",
+            "edit",
+            "--timeout",
+            "120",
+            "--idle-timeout",
+            "30",
+            "--json",
+            "Change a.txt",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    let spec = read_json(&env.only_run_dir().join("spec.json"));
+    assert_eq!(spec["timeouts"]["total_ms"], 120_000);
+    assert_eq!(spec["timeouts"]["idle_ms"], 30_000);
+}
+
 fn edit_with_check(env: &Env, check: &str) -> Run {
     env.run(
         &[

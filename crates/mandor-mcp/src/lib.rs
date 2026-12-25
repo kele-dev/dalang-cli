@@ -174,10 +174,10 @@ pub struct DelegateInput {
     /// Seconds to wait for the result before returning the task id (0 to 600, default 120).
     #[serde(default)]
     pub wait_secs: Option<u64>,
-    /// Total time limit of the task in seconds (default 900).
+    /// Total time limit of the task in seconds (default 900; 3600 for edit and test).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// Seconds without worker output before it is stopped (default 120).
+    /// Seconds without worker output before it is stopped (default 300; 600 for edit and test).
     #[serde(default)]
     pub idle_timeout_secs: Option<u64>,
     /// edit and test only: paths the task may change, relative to cwd, with `*` and `**`
@@ -711,7 +711,9 @@ impl MandorServer {
     /// its model and login come from the catalog. Reads files and `state.db` then, so call it
     /// from a blocking thread.
     fn request_from(&self, input: DelegateInput) -> Result<TaskRequest, MandorError> {
-        let defaults = Timeouts::default();
+        let kind: TaskKind = input.kind.into();
+        // A missing limit takes the default of this task's kind.
+        let defaults = Timeouts::for_kind(kind);
         let secs = |v: Option<u64>, default_ms: u64| -> Result<u64, MandorError> {
             match v {
                 None => Ok(default_ms),
@@ -741,7 +743,6 @@ impl MandorServer {
                 p
             }
         };
-        let kind: TaskKind = input.kind.into();
         if kind.is_read_only() && (input.scope.is_some() || input.apply.is_some()) {
             return Err(usage("scope and apply are only for edit and test tasks"));
         }

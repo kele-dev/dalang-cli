@@ -262,6 +262,84 @@ async fn cancel_stops_a_running_task() {
     assert_eq!(c["status"], "cancelled", "{c}");
 }
 
+/// The spec.json that a task wrote, found anywhere under the data folder.
+fn find_spec(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            if let Some(found) = find_spec(&path) {
+                return Some(found);
+            }
+        } else if path.file_name().is_some_and(|n| n == "spec.json") {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Runs one edit task through MCP and returns the limits its spec.json recorded.
+async fn edit_limits(env: &Env, extra: Value) -> Value {
+    let repo = env.work.path();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.name=Mandor Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-q",
+            "-m",
+            "first",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(&args)
+            .status()
+            .expect("git on PATH for the tests");
+        assert!(status.success(), "git {args:?}");
+    }
+    env.install("codex", None, 0, false);
+    let (_server, client) = env.connect(&[]).await;
+    let mut input =
+        json!({ "goal": "Change a.txt", "kind": "edit", "worker": "codex", "wait_secs": 60 });
+    input
+        .as_object_mut()
+        .expect("object")
+        .extend(extra.as_object().expect("object").clone());
+    let v = structured(&call(&client, "mandor_delegate", input).await);
+    assert!(v["task_id"].is_string(), "{v}");
+    let spec = read_json_value(&find_spec(env._data.path()).expect("spec.json"));
+    spec["timeouts"].clone()
+}
+
+fn read_json_value(path: &std::path::Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("json")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_without_time_limits_takes_the_edit_defaults() {
+    let env = Env::new();
+    let t = edit_limits(&env, json!({})).await;
+    assert_eq!(t["total_ms"], 3_600_000, "{t}");
+    assert_eq!(t["idle_ms"], 600_000, "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_given_time_limits_win_over_the_kind() {
+    let env = Env::new();
+    let t = edit_limits(
+        &env,
+        json!({ "timeout_secs": 120, "idle_timeout_secs": 30 }),
+    )
+    .await;
+    assert_eq!(t["total_ms"], 120_000, "{t}");
+    assert_eq!(t["idle_ms"], 30_000, "{t}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bad_input_is_a_tool_error() {
     let env = Env::new();

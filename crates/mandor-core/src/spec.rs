@@ -132,21 +132,36 @@ impl fmt::Display for TaskKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timeouts {
-    /// Whole run (default 15 minutes).
+    /// Whole run.
     pub total_ms: u64,
-    /// Longest stretch without output (default 120 seconds).
+    /// Longest stretch without output.
     pub idle_ms: u64,
-    /// Wait between the soft stop and the hard kill (default 10 seconds).
+    /// Wait between the soft stop and the hard kill (10 seconds for every kind).
     pub grace_ms: u64,
 }
 
-impl Default for Timeouts {
-    fn default() -> Self {
+impl Timeouts {
+    /// Limits for a task of this kind. Reading tasks get 15 minutes in all and
+    /// 5 minutes without output; writing tasks (`edit`, `test`) get 60 and 10,
+    /// because a change and its checks take longer.
+    pub fn for_kind(kind: TaskKind) -> Self {
+        let (total_min, idle_min) = if kind.is_read_only() {
+            (15, 5)
+        } else {
+            (60, 10)
+        };
         Self {
-            total_ms: 15 * 60 * 1000,
-            idle_ms: 120 * 1000,
+            total_ms: total_min * 60 * 1000,
+            idle_ms: idle_min * 60 * 1000,
             grace_ms: 10 * 1000,
         }
+    }
+}
+
+impl Default for Timeouts {
+    /// The reading values, the same as `for_kind(TaskKind::Explore)`.
+    fn default() -> Self {
+        Self::for_kind(TaskKind::Explore)
     }
 }
 
@@ -398,6 +413,26 @@ mod tests {
         v.as_object_mut().expect("object").remove("apply");
         let back: TaskSpec = serde_json::from_value(v).expect("parse");
         assert_eq!(back.apply, ApplyMode::Auto);
+    }
+
+    #[test]
+    fn timeouts_follow_the_kind() {
+        let minute = 60 * 1000;
+        for kind in [TaskKind::Explore, TaskKind::Review, TaskKind::Research] {
+            let t = Timeouts::for_kind(kind);
+            assert_eq!(
+                (t.total_ms, t.idle_ms, t.grace_ms),
+                (15 * minute, 5 * minute, 10_000)
+            );
+        }
+        for kind in [TaskKind::Edit, TaskKind::Test] {
+            let t = Timeouts::for_kind(kind);
+            assert_eq!(
+                (t.total_ms, t.idle_ms, t.grace_ms),
+                (60 * minute, 10 * minute, 10_000)
+            );
+        }
+        assert_eq!(Timeouts::default(), Timeouts::for_kind(TaskKind::Explore));
     }
 
     #[test]

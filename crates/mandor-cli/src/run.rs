@@ -71,10 +71,14 @@ pub(crate) async fn cmd_run(
         model,
         auth,
         cwd: args.cwd.clone(),
-        timeouts: Timeouts {
-            total_ms: secs_to_ms(args.timeout),
-            idle_ms: secs_to_ms(args.idle_timeout),
-            grace_ms: secs_to_ms(args.grace),
+        timeouts: {
+            // A value the user gives always wins; otherwise the limits follow the kind.
+            let by_kind = Timeouts::for_kind(kind);
+            Timeouts {
+                total_ms: args.timeout.map_or(by_kind.total_ms, secs_to_ms),
+                idle_ms: args.idle_timeout.map_or(by_kind.idle_ms, secs_to_ms),
+                grace_ms: secs_to_ms(args.grace),
+            }
         },
         origin: Origin::Run,
         allow_experimental: args.experimental,

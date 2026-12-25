@@ -112,13 +112,13 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub experimental: bool,
 
-    /// Total time limit in seconds.
-    #[arg(long, default_value_t = 900.0, value_parser = positive_secs)]
-    pub timeout: f64,
+    /// Most seconds the task may take (default 900; 3600 for edit and test).
+    #[arg(long, value_parser = positive_secs)]
+    pub timeout: Option<f64>,
 
-    /// Longest stretch without output, in seconds.
-    #[arg(long, default_value_t = 120.0, value_parser = positive_secs)]
-    pub idle_timeout: f64,
+    /// Seconds without output before the worker is stopped (default 300; 600 for edit and test).
+    #[arg(long, value_parser = positive_secs)]
+    pub idle_timeout: Option<f64>,
 
     /// Seconds between the soft stop and the hard kill.
     #[arg(long, default_value_t = 10.0, value_parser = positive_secs)]
