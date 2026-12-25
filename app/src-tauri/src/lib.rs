@@ -93,6 +93,7 @@ pub(crate) const EVENT_CONFIRM_QUIT: &str = "mandor://confirm-quit";
 /// Returns the exit code.
 pub fn serve_mcp() -> i32 {
     let runner = mandor_runner::Runner::new(mandor_adapters::HostEnv::from_process());
+    init_mcp_log(runner.data_dir());
     let mut stderr = std::io::stderr();
     if let Some(w) = runner.store_warning() {
         let _ = writeln!(stderr, "mandor-dev mcp: warning: {w}");
@@ -104,6 +105,33 @@ pub fn serve_mcp() -> i32 {
             1
         }
     }
+}
+
+/// Logs of this MCP server go to `<data>/logs/mcp.log`: release builds have no stderr.
+fn init_mcp_log(dir: Option<&std::path::Path>) {
+    let filter = std::env::var("MANDOR_LOG").unwrap_or_else(|_| "debug".to_string());
+    let filter = tracing_subscriber::EnvFilter::new(filter);
+    if let Some(dir) = dir {
+        let logs = dir.join("logs");
+        if std::fs::create_dir_all(&logs).is_ok()
+            && let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs.join("mcp.log"))
+        {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter.clone())
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .try_init();
+            return;
+        }
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 /// Starts the app. Called from `main.rs`.
@@ -240,4 +268,18 @@ pub(crate) async fn quit_after_cancel(app: &tauri::AppHandle, engine: &Engine) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_log_file_is_created_under_the_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        init_mcp_log(Some(dir.path()));
+        tracing::debug!("hello from the mcp server");
+        let text = std::fs::read_to_string(dir.path().join("logs/mcp.log")).unwrap();
+        assert!(text.contains("hello from the mcp server"), "{text}");
+    }
 }
