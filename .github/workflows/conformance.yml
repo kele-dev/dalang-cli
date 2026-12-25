@@ -15,6 +15,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CLAUDE_CODE_VERSION: "2.1.358"
+  CODEX_VERSION: "0.180.0"
 
 jobs:
   conformance:
@@ -49,10 +51,10 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.cli }}" = claude ]; then
-            npm install -g @anthropic-ai/claude-code
+            npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
             claude --version
           else
-            npm install -g @openai/codex
+            npm install -g "@openai/codex@${CODEX_VERSION}"
             codex --version
           fi
       - name: Build mandor
