@@ -599,11 +599,21 @@ fn goes_through_link(repo_root: &Path, path: &str) -> bool {
 /// Whether the file name says it may hold a secret. The worker sends what it reads to its
 /// provider.
 fn looks_secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let lower = path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
     let ends = |suffixes: &[&str]| suffixes.iter().any(|s| name.ends_with(s));
     let env = name == ".env"
         || (name.starts_with(".env.") && !ends(&[".example", ".sample", ".template", ".dist"]));
-    env || ends(&[".pem", ".key", ".pfx", ".p12"])
+    let known = matches!(
+        name,
+        ".npmrc" | ".netrc" | ".pypirc" | ".git-credentials" | "credentials.json"
+    );
+    let folder = [".aws/", ".kube/", ".docker/"]
+        .iter()
+        .any(|dir| lower.contains(dir));
+    env || known
+        || folder
+        || ends(&[".pem", ".key", ".pfx", ".p12", ".kdbx"])
         || name.starts_with("id_rsa")
         || name.starts_with("id_ed25519")
 }
@@ -887,6 +897,16 @@ mod tests {
             "id_rsa",
             "x/ID_RSA.pub",
             "id_ed25519_work",
+            ".npmrc",
+            "a/.npmrc",
+            ".netrc",
+            "home/.pypirc",
+            ".git-credentials",
+            "credentials.json",
+            "a/.aws/credentials",
+            "x/.kube/config",
+            "x/.docker/config.json",
+            "pass.kdbx",
         ] {
             assert!(looks_secret(path), "{path}");
         }
@@ -900,6 +920,9 @@ mod tests {
             "keys.txt",
             ".env/readme.md",
             "id_rsa/notes.txt",
+            "npmrc.txt",
+            "credentials.md",
+            "kube/config",
         ] {
             assert!(!looks_secret(path), "{path}");
         }
