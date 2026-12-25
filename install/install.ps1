@@ -109,9 +109,10 @@ try {
 
         $sumAsset = $release.assets | Where-Object { $_.name -eq "$archive.sha256" } | Select-Object -First 1
         $sumFile = Join-Path $tmp "$archive.sha256"
-        $haveSum = $false
-        if ($sumAsset) { try { Get-Remote $sumAsset.url $sumFile 'application/octet-stream'; $haveSum = $true } catch {} }
-        if ($haveSum) {
+        if ($sumAsset) {
+            try { Get-Remote $sumAsset.url $sumFile 'application/octet-stream' } catch {
+                Fail "could not download the checksum for $archive. Nothing was installed"
+            }
             $want = ((Get-Content -LiteralPath $sumFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
             $got = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($want -ne $got) { Fail 'checksum does not match, the download may be damaged. Nothing was installed' }
