@@ -1,15 +1,10 @@
 # Improvement Dashboard
 
-Date: 2026-12-25 (cycle 001)
+Date: 2026-12-25 (cycle 002)
 
 Tick `[x]` to pre-select an item for the next cycle's phase 3. Ticks are suggestions; the skill still asks you.
 Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to confirm before it marks anything `rejected`.
 
-- [ ] IC-011 P1 UX & accessibility: Many form controls have no accessible name
-- [ ] IC-012 P1 UX & accessibility: Focus is not returned to the composer after the Terminal tab
-- [ ] IC-013 P1 DX/CI-CD/dependencies: GitHub Actions pinned to mutable tags in release jobs
-- [ ] IC-014 P1 Stability: state.db and write.json write failures are silently dropped
-- [ ] IC-015 P1 UX & accessibility: Worker tile log cannot be scrolled by keyboard
 - [ ] IC-016 P1 UX & accessibility: Reduced motion honored in only one component
 - [ ] IC-017 P1 UX & accessibility: Terminal tab running indicator is color-only
 - [ ] IC-018 P1 UX & accessibility: i18n gaps: English-only labels bypass t()
@@ -18,8 +13,18 @@ Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to con
 - [ ] IC-021 P1 New features: PR2 layout that follows the work is not implemented
 - [ ] IC-022 P1 UX & accessibility: Panel resizers are 6px targets and the grip hides its outline
 - [ ] IC-023 P1 UX & accessibility: False empty or blank states while data loads
+- [ ] IC-035 P1 UX & accessibility: Overlay right panel leaves covered conversation controls focusable
+- [ ] IC-036 P1 UX & accessibility: Expand and collapse buttons do not expose expanded state
+- [ ] IC-037 P1 UX & accessibility: Deleting a team has no confirmation and silently unassigns folders
+- [ ] IC-038 P1 DX/CI-CD/dependencies: Conformance workflow installs unpinned latest CLIs with API keys
+- [ ] IC-039 P1 DX/CI-CD/dependencies: CI never verifies THIRD_PARTY_NOTICES.txt matches the lockfile
+- [ ] IC-040 P1 UX & accessibility: Diff panel toggles convey selection only by CSS class
+- [ ] IC-041 P1 UX & accessibility: Sidebar navigation does not mark the current page
+- [ ] IC-042 P1 Stability: Orphan sweep marks rows failed but never stops orphaned worker trees
 - [ ] IC-024 P2 Performance: Run artifacts are unbounded and runs/ is never pruned
 - [ ] IC-025 P2 UI: Usage chart collapses at narrow width
+- [ ] IC-043 P2 DX/CI-CD/dependencies: CI installs unpinned cargo-audit on every run
+- [ ] IC-044 P2 Stability: Worktrees orphaned by a crash are never pruned
 
 ## Format
 
