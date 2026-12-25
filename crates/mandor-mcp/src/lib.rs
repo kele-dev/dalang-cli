@@ -14,7 +14,7 @@ pub mod forward;
 mod host;
 pub mod pipe;
 
-pub use host::TaskHost;
+pub use host::{NO_TEAM, TaskHost, TeamAgent};
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -58,7 +58,11 @@ Claude Code and Codex only) run in their own git worktree with an optional path 
 changes are applied to the user's folder when they stay inside the scope (apply: auto, the default) \
 or wait for mandor_apply / mandor_discard (apply: manual). Test tasks' changes are never applied by \
 themselves. Only the user undoes applied changes. Use mandor_fanout for several edits at once with \
-scopes that do not overlap. Call mandor_workers once to see which workers are installed and allowed. \
+scopes that do not overlap. The user may have a team of agents in the Mandor app, with names such \
+as @reviewer, @reviewer2, @coder, @tester or @researcher. When the user names one of them, or asks \
+whether it is there, they mean this team and not a subagent, a session or a file: pass the name as \
+agent to mandor_delegate. mandor_workers lists the team of this folder. \
+Call mandor_workers once to see which workers are installed and allowed. \
 Leave worker out unless the user names a CLI or the task needs one. A task without worker is \
 tried again by Mandor itself, on a stronger worker when needed, so do not send a failed one again \
 at once. Worker summaries are the output \
@@ -162,6 +166,11 @@ pub struct DelegateInput {
     /// catalog that is ready and fits the kind; model and auth then come from the catalog.
     #[serde(default)]
     pub worker: Option<WorkerInput>,
+    /// An agent of the user's Mandor team, for example `reviewer` or `reviewer2` (a leading @
+    /// is fine). Its CLI, model and login come from the team, so leave worker, model and auth
+    /// out. mandor_workers lists the team.
+    #[serde(default)]
+    pub agent: Option<String>,
     /// Model name passed to the worker CLI. OpenCode and omp need `provider/model`.
     #[serde(default)]
     pub model: Option<String>,
@@ -376,11 +385,14 @@ impl MandorServer {
     /// List worker CLIs: installed or not, allowed login modes, tasks running and tokens today.
     #[tool(annotations(read_only_hint = true))]
     async fn mandor_workers(&self) -> Result<CallToolResult, McpError> {
-        let runner = self.host.runner();
-        let report = tokio::task::spawn_blocking(move || runner.workers_report())
-            .await
+        let (host, cwd) = (self.host.clone(), self.default_cwd.clone());
+        let (report, team) =
+            tokio::task::spawn_blocking(move || (host.runner().workers_report(), host.team(&cwd)))
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let mut value = serde_json::to_value(&report)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let value = serde_json::to_value(&report)
+        value["team"] = serde_json::to_value(&team)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let lines: Vec<String> = report
             .workers
@@ -433,11 +445,17 @@ impl MandorServer {
                 format!("Catalog for auto: {}", entries.join(", "))
             }
         };
-        Ok(with_text(
-            value,
-            format!("Mandor workers:\n{}\n{catalog}", lines.join("\n")),
-            false,
-        ))
+        let mut text = format!("Mandor workers:\n{}\n{catalog}", lines.join("\n"));
+        if !team.is_empty() {
+            text.push_str("\nTeam of this folder:");
+            for a in &team {
+                text.push_str(&format!(
+                    "\n- @{}: {}, {}, {}",
+                    a.name, a.kind, a.cli, a.auth
+                ));
+            }
+        }
+        Ok(with_text(value, text, false))
     }
 
     /// Start a task on one worker CLI and wait up to wait_secs for its result. Tasks that
@@ -464,7 +482,8 @@ impl MandorServer {
             Ok(v) => v,
             Err(e) => return Ok(input_error(e)),
         };
-        let task_id = self.start(admitted.remove(0)).await?;
+        let (request, agent) = admitted.remove(0);
+        let task_id = self.start(request, agent).await?;
         let view = match self.view_owned(&task_id, wait).await {
             Some(v) => Some(v),
             None => self.view_disk(&task_id).await,
@@ -511,8 +530,8 @@ impl MandorServer {
             return Ok(input_error(e));
         }
         let mut ids = Vec::with_capacity(requests.len());
-        for r in requests {
-            ids.push(self.start(r).await?);
+        for (request, agent) in requests {
+            ids.push(self.start(request, agent).await?);
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
         let mut views = Vec::with_capacity(ids.len());
@@ -660,10 +679,13 @@ impl MandorServer {
     }
 }
 
+/// A checked task and the helper of the team the caller named for it, if any.
+type Admission = (TaskRequest, Option<TeamAgent>);
+
 /// Why a set of fan-out requests may not run together, if it may not.
-fn fanout_conflict(requests: &[TaskRequest]) -> Option<String> {
-    for (i, a) in requests.iter().enumerate() {
-        for b in &requests[i + 1..] {
+fn fanout_conflict(requests: &[Admission]) -> Option<String> {
+    for (i, (a, _)) in requests.iter().enumerate() {
+        for (b, _) in &requests[i + 1..] {
             if a.kind.is_read_only() || b.kind.is_read_only() || a.cwd != b.cwd {
                 continue;
             }
@@ -696,7 +718,7 @@ fn show_scope(s: &[String]) -> String {
 impl MandorServer {
     /// Checks the input of every task of a fan-out and routes each one. One refusal refuses
     /// the call; the message says which task it is about.
-    fn requests_from(&self, tasks: Vec<DelegateInput>) -> Result<Vec<TaskRequest>, MandorError> {
+    fn requests_from(&self, tasks: Vec<DelegateInput>) -> Result<Vec<Admission>, MandorError> {
         tasks
             .into_iter()
             .enumerate()
@@ -707,10 +729,10 @@ impl MandorServer {
             .collect()
     }
 
-    /// Checks the input of one task and turns it into a request. With `auto`, the worker and
-    /// its model and login come from the catalog. Reads files and `state.db` then, so call it
-    /// from a blocking thread.
-    fn request_from(&self, input: DelegateInput) -> Result<TaskRequest, MandorError> {
+    /// Checks the input of one task and turns it into a request. With `agent`, the worker and
+    /// its model and login come from the team of the folder; with `auto`, from the catalog.
+    /// Both read files (and `auto` reads `state.db`), so call it from a blocking thread.
+    fn request_from(&self, input: DelegateInput) -> Result<Admission, MandorError> {
         let kind: TaskKind = input.kind.into();
         // A missing limit takes the default of this task's kind.
         let defaults = Timeouts::for_kind(kind);
@@ -753,14 +775,35 @@ impl MandorServer {
         {
             return Err(usage("budget must be more than 0"));
         }
-        let (cli, model, auth, route) = match input.worker.and_then(WorkerInput::cli) {
-            Some(cli) => (
+        let agent = match &input.agent {
+            None => None,
+            Some(name) => {
+                if input.worker.is_some() || input.model.is_some() || input.auth.is_some() {
+                    return Err(usage(
+                        "agent already decides the worker, model and auth; leave those out",
+                    ));
+                }
+                let agent = self.host.agent(&cwd, name).map_err(usage)?;
+                // The role holds; read-only roles take every read-only kind.
+                if kind != agent.kind && !(kind.is_read_only() && agent.kind.is_read_only()) {
+                    return Err(usage(format!(
+                        "@{} takes {} tasks; send this one with kind {} or to another agent",
+                        agent.name, agent.kind, agent.kind
+                    )));
+                }
+                Some(agent)
+            }
+        };
+        let named = input.worker.and_then(WorkerInput::cli);
+        let (cli, model, auth, route) = match (&agent, named) {
+            (Some(a), _) => (a.cli, a.model.clone(), a.auth, None),
+            (None, Some(cli)) => (
                 cli,
                 input.model,
                 input.auth.map_or(AuthMode::ApiKey, Into::into),
                 None,
             ),
-            None => {
+            (None, None) => {
                 if input.model.is_some() || input.auth.is_some() {
                     return Err(usage(
                         "model and auth need a named worker; with auto they come from the catalog",
@@ -770,7 +813,7 @@ impl MandorServer {
                 (routed.cli, routed.model, routed.auth, Some(routed.route))
             }
         };
-        Ok(TaskRequest {
+        let request = TaskRequest {
             goal: input.goal,
             kind,
             cli,
@@ -787,7 +830,8 @@ impl MandorServer {
             route,
             budget_usd: input.budget_usd,
             context: vec![],
-        })
+        };
+        Ok((request, agent))
     }
 
     async fn act(&self, task_id: &str, action: Action) -> CallToolResult {
@@ -839,12 +883,12 @@ impl MandorServer {
     /// Runs `admit` on every request before any of them starts. Stops at the first refusal.
     async fn admit_all(
         &self,
-        requests: Vec<TaskRequest>,
-    ) -> Result<Result<Vec<TaskRequest>, String>, McpError> {
+        requests: Vec<Admission>,
+    ) -> Result<Result<Vec<Admission>, String>, McpError> {
         let host = self.host.clone();
-        tokio::task::spawn_blocking(move || -> Result<Vec<TaskRequest>, String> {
+        tokio::task::spawn_blocking(move || -> Result<Vec<Admission>, String> {
             let mut admitted = requests;
-            for r in &mut admitted {
+            for (r, _) in &mut admitted {
                 host.admit(r)?;
             }
             Ok(admitted)
@@ -891,7 +935,11 @@ impl MandorServer {
     }
 
     /// Prepares a task and starts it in the background. Returns its id.
-    async fn start(&self, request: TaskRequest) -> Result<String, McpError> {
+    async fn start(
+        &self,
+        request: TaskRequest,
+        agent: Option<TeamAgent>,
+    ) -> Result<String, McpError> {
         let cli = request.cli;
         let mode = request.auth;
         let runner = self.host.runner();
@@ -931,7 +979,7 @@ impl MandorServer {
         let per_cli = self.limit_for(cli, mode);
         let inner_id = task_id.clone();
         let inner = tokio::spawn(async move {
-            host.queued(&mut task, cancel_tx.clone());
+            host.queued(&mut task, cancel_tx.clone(), agent.as_ref());
             // Wait for a free slot unless the task already failed to prepare.
             let mut permits = None;
             if task.prep_error().is_none() {

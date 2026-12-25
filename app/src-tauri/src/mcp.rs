@@ -2,25 +2,40 @@
 //! tasks the CLI hands to the app run here, in the window, under the folder's rules.
 
 use std::future::Future;
+use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 
+use mandor_core::policy::PolicyCtx;
 use mandor_core::spec::TaskSpec;
+use mandor_core::team::{self, Target, Team};
 use mandor_core::{AgentEvent, WriteOutcome, tr};
-use mandor_mcp::TaskHost;
 use mandor_mcp::pipe::Descriptor;
+use mandor_mcp::{TaskHost, TeamAgent};
 use mandor_runner::{Finished, Runner, Task, TaskRequest};
+use mandor_term::McpLink;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::config::Project;
-use crate::engine::{Engine, Phase, TaskInfo};
+use crate::engine::{Engine, Phase, TaskInfo, policy_ctx};
 use crate::{AppState, rules};
 
 /// Event that tells the window a task's record changed (apply or discard).
 pub(crate) const EVENT_CHANGE: &str = "mandor://change";
+
+/// The file in the data folder that Claude Code gets as `--mcp-config`.
+const MCP_CONFIG_FILE: &str = "terminal-mcp.json";
+
+// English only: the main CLI reads these.
+const NOT_OPEN: &str =
+    "this folder is not open in Mandor; ask the user to open it in the Mandor window";
+const HAS_NO_TEAM: &str =
+    "this folder has no team in Mandor; ask the user to choose one in the Mandor window";
+const TEAM_REFUSED: &str = "the team of this folder does not pass the ToS check; ask the user to open Team in the Mandor window and fix it";
+const IS_MAIN: &str = "that is you; do it yourself";
 
 /// The pipe of this app run: the descriptor while it is served, and why it is not, if not.
 #[derive(Debug, Default)]
@@ -29,6 +44,8 @@ pub(crate) struct PipeState {
     /// Why the pipe could not start: the error alone, so that the line around it follows
     /// the language chosen later.
     failure: OnceLock<String>,
+    /// How the terminal's main agent reaches this app's MCP server.
+    link: OnceLock<McpLink>,
 }
 
 impl PipeState {
@@ -47,6 +64,11 @@ impl PipeState {
         if let Some(d) = self.descriptor.get() {
             d.remove(data_dir);
         }
+    }
+
+    /// The connection the terminal passes to its CLI, when it could be set up.
+    pub fn link(&self) -> Option<&McpLink> {
+        self.link.get()
     }
 
     fn keep(&self, d: Descriptor) {
@@ -71,6 +93,86 @@ fn project_list(app: &AppHandle) -> Vec<Project> {
     app.state::<AppState>().config().projects.clone()
 }
 
+/// The projects and teams as stored, copied out as [`project_list`] does.
+fn team_config(app: &AppHandle) -> (Vec<Project>, Vec<Team>) {
+    let state = app.state::<AppState>();
+    let config = state.config();
+    (config.projects.clone(), config.teams.clone())
+}
+
+/// The team of the folder's project, when it passes the ToS check.
+fn folder_team<'a>(
+    projects: &[Project],
+    teams: &'a [Team],
+    cwd: &Path,
+    ctx: PolicyCtx,
+) -> Result<&'a Team, &'static str> {
+    let project = rules::owner(projects, cwd).ok_or(NOT_OPEN)?;
+    let team = project
+        .team_id
+        .as_ref()
+        .and_then(|id| teams.iter().find(|t| &t.id == id))
+        .ok_or(HAS_NO_TEAM)?;
+    if !team::is_valid(&team::check_team(team, ctx)) {
+        return Err(TEAM_REFUSED);
+    }
+    Ok(team)
+}
+
+/// The helpers of `team`, in its order.
+fn helpers_of(team: &Team) -> Vec<TeamAgent> {
+    team::helper_mentions(team)
+        .into_iter()
+        .zip(&team.helpers)
+        .map(|(mention, helper)| TeamAgent {
+            name: team::mention_label(&mention),
+            id: mention,
+            team_id: team.id.clone(),
+            kind: helper.role.task_kind(),
+            cli: helper.agent.cli,
+            model: helper
+                .agent
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_string),
+            auth: helper.agent.auth,
+        })
+        .collect()
+}
+
+/// The helpers the main agent may name in `cwd`; empty when there is no usable team.
+fn team_agents(projects: &[Project], teams: &[Team], cwd: &Path, ctx: PolicyCtx) -> Vec<TeamAgent> {
+    folder_team(projects, teams, cwd, ctx)
+        .map(helpers_of)
+        .unwrap_or_default()
+}
+
+/// The helper `name` means in the team of `cwd`, resolved as the window does.
+fn team_agent(
+    projects: &[Project],
+    teams: &[Team],
+    cwd: &Path,
+    name: &str,
+    ctx: PolicyCtx,
+) -> Result<TeamAgent, String> {
+    let team = folder_team(projects, teams, cwd, ctx)?;
+    let mut helpers = helpers_of(team);
+    match team::resolve_mention(team, name) {
+        Some(Target::Helper(i)) if i < helpers.len() => Ok(helpers.swap_remove(i)),
+        Some(Target::Main) => Err(IS_MAIN.into()),
+        _ => {
+            let names: Vec<String> = helpers.iter().map(|a| format!("@{}", a.name)).collect();
+            Err(format!(
+                "no agent @{} in the team of this folder; the agents are {}",
+                name.trim().trim_start_matches('@'),
+                names.join(", ")
+            ))
+        }
+    }
+}
+
 impl TaskHost for AppHost {
     fn runner(&self) -> Arc<Runner> {
         self.engine.runner()
@@ -88,12 +190,23 @@ impl TaskHost for AppHost {
         rules::may_apply(&project_list(&self.app), outcome.as_ref())
     }
 
-    fn queued(&self, task: &mut Task, cancel: watch::Sender<bool>) {
+    fn team(&self, cwd: &Path) -> Vec<TeamAgent> {
+        let (projects, teams) = team_config(&self.app);
+        team_agents(&projects, &teams, cwd, policy_ctx(&self.engine.runner()))
+    }
+
+    fn agent(&self, cwd: &Path, name: &str) -> Result<TeamAgent, String> {
+        let (projects, teams) = team_config(&self.app);
+        let ctx = policy_ctx(&self.engine.runner());
+        team_agent(&projects, &teams, cwd, name, ctx)
+    }
+
+    fn queued(&self, task: &mut Task, cancel: watch::Sender<bool>, agent: Option<&TeamAgent>) {
         let input = task.live_input();
         let spec = task.spec();
         let folder = rules::folder_rules(&project_list(&self.app), Path::new(&spec.cwd));
         let project = folder.project.unwrap_or_else(|| spec.cwd.clone());
-        let info = task_info(spec, project);
+        let info = task_info(spec, project, agent);
         self.engine.begin(&self.app, &info, cancel, input);
     }
 
@@ -125,14 +238,14 @@ struct ChangeEvent<'a> {
 }
 
 /// What the window shows for a task that came from the CLI. `project` is the folder's
-/// owner as stored, or the folder itself.
-pub(crate) fn task_info(spec: &TaskSpec, project: String) -> TaskInfo {
+/// owner as stored, or the folder itself; `agent` the helper the main CLI named, if any.
+pub(crate) fn task_info(spec: &TaskSpec, project: String, agent: Option<&TeamAgent>) -> TaskInfo {
     let writes = !spec.kind.is_read_only();
     TaskInfo {
         task_id: spec.task_id.clone(),
         project,
-        team_id: String::new(),
-        agent: spec.cli.as_str().to_string(),
+        team_id: agent.map(|a| a.team_id.clone()).unwrap_or_default(),
+        agent: agent.map_or_else(|| spec.cli.as_str().to_string(), |a| a.id.clone()),
         cli: spec.cli.as_str().to_string(),
         cli_name: spec.cli.display_name(),
         auth: spec.auth.as_str().to_string(),
@@ -146,6 +259,47 @@ pub(crate) fn task_info(spec: &TaskSpec, project: String) -> TaskInfo {
         result: None,
         origin: "mcp",
     }
+}
+
+/// The content of the `--mcp-config` file: this app's program as the server `mandor`.
+fn mcp_config(command: &Path, data_dir: &Path) -> io::Result<Vec<u8>> {
+    let text = |p: &Path| {
+        p.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| io::Error::other(format!("{} is not valid Unicode", p.display())))
+    };
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "mcpServers": {
+            "mandor": {
+                "type": "stdio",
+                "command": text(command)?,
+                "args": ["mcp"],
+                "env": { "MANDOR_DATA_DIR": text(data_dir)? },
+            }
+        }
+    }))
+    .map_err(io::Error::other)
+}
+
+/// Writes the `--mcp-config` file through a temporary file, so that a starting CLI never
+/// reads half of it.
+fn write_link(data_dir: &Path) -> io::Result<McpLink> {
+    // The CLI starts the server from the project's folder.
+    let data_dir = std::path::absolute(data_dir)?;
+    let command = std::env::current_exe()?;
+    let json = mcp_config(&command, &data_dir)?;
+    let config_file = data_dir.join(MCP_CONFIG_FILE);
+    let temp = data_dir.join(format!("{MCP_CONFIG_FILE}.{}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&temp, json).and_then(|()| std::fs::rename(&temp, &config_file))
+    {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    Ok(McpLink {
+        command,
+        data_dir,
+        config_file,
+    })
 }
 
 /// Starts the pipe `mandor mcp` connects to. Without a data folder, or outside Windows, it
@@ -170,6 +324,12 @@ pub(crate) fn start(app: &AppHandle) {
     match listener {
         Ok(listener) => {
             tauri::async_runtime::spawn(mandor_mcp::pipe::serve(listener, server));
+            match write_link(&data_dir) {
+                Ok(link) => {
+                    let _ = state.pipe.link.set(link);
+                }
+                Err(e) => state.pipe.fail(e.to_string()),
+            }
         }
         Err(e) => state.pipe.fail(e.to_string()),
     }
@@ -182,8 +342,11 @@ pub(crate) fn start(_app: &AppHandle) {}
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::config::WriteMode;
+    use mandor_core::Ymd;
     use mandor_core::spec::test_spec;
-    use mandor_core::{ApplyMode, CliId, TaskKind};
+    use mandor_core::team::{AgentSpec, Helper, Role, TEAM_SCHEMA};
+    use mandor_core::{ApplyMode, AuthMode, CliId, TaskKind};
 
     #[test]
     fn edit_task_info_carries_apply_scope_accept_origin_and_agent() {
@@ -191,7 +354,7 @@ mod tests {
         spec.scope = vec!["src".into()];
         spec.accept = Some("cargo test".into());
         spec.apply = ApplyMode::Manual;
-        let info = task_info(&spec, "C:\\repo".into());
+        let info = task_info(&spec, "C:\\repo".into(), None);
         assert_eq!(info.apply, Some(ApplyMode::Manual.as_str()));
         assert_eq!(info.scope, vec!["src".to_string()]);
         assert_eq!(info.accept.as_deref(), Some("cargo test"));
@@ -204,8 +367,149 @@ mod tests {
     #[test]
     fn review_task_info_has_no_apply() {
         let spec = test_spec(CliId::Codex, TaskKind::Review);
-        let info = task_info(&spec, "C:\\repo".into());
+        let info = task_info(&spec, "C:\\repo".into(), None);
         assert_eq!(info.apply, None);
         assert_eq!(info.agent, "codex");
+    }
+
+    fn ctx() -> PolicyCtx {
+        PolicyCtx {
+            today: Ymd {
+                year: 2026,
+                month: 12,
+                day: 25,
+            },
+            in_ci: false,
+        }
+    }
+
+    fn agent_spec(cli: CliId, auth: AuthMode, model: Option<&str>) -> AgentSpec {
+        AgentSpec {
+            cli,
+            auth,
+            model: model.map(str::to_string),
+        }
+    }
+
+    fn team() -> Team {
+        let reviewer = |cli, auth, model| Helper {
+            role: Role::Reviewer,
+            agent: agent_spec(cli, auth, model),
+        };
+        Team {
+            schema: TEAM_SCHEMA.into(),
+            id: "t1".into(),
+            name: "Tim".into(),
+            main: agent_spec(CliId::Claude, AuthMode::Subscription, None),
+            helpers: vec![
+                reviewer(CliId::Agy, AuthMode::Subscription, None),
+                reviewer(CliId::Codex, AuthMode::ApiKey, Some(" gpt-x ")),
+            ],
+        }
+    }
+
+    fn project(path: &Path, team_id: Option<&str>) -> Project {
+        Project {
+            path: path.to_string_lossy().into_owned(),
+            team_id: team_id.map(str::to_string),
+            last_opened_unix: 0,
+            write_mode: WriteMode::Auto,
+            accept: None,
+            setup: None,
+            mandor_json_seen: None,
+            limit_minutes: None,
+            budget_usd: None,
+        }
+    }
+
+    #[test]
+    fn a_name_reaches_the_helper_with_its_cli_model_and_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = [project(dir.path(), Some("t1"))];
+        let teams = [team()];
+        for name in ["@reviewer2", "reviewer2", "Reviewer2", "codex"] {
+            let agent = team_agent(&projects, &teams, dir.path(), name, ctx()).unwrap();
+            assert_eq!(
+                agent,
+                TeamAgent {
+                    name: "reviewer2".into(),
+                    id: "reviewer2".into(),
+                    team_id: "t1".into(),
+                    kind: TaskKind::Review,
+                    cli: CliId::Codex,
+                    model: Some("gpt-x".into()),
+                    auth: AuthMode::ApiKey,
+                },
+                "{name}"
+            );
+        }
+        let all = team_agents(&projects, &teams, dir.path(), ctx());
+        let names: Vec<&str> = all.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["reviewer", "reviewer2"]);
+    }
+
+    #[test]
+    fn names_that_reach_no_helper_say_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let teams = [team()];
+        let ask = |projects: &[Project], cwd: &Path, name: &str| {
+            team_agent(projects, &teams, cwd, name, ctx()).unwrap_err()
+        };
+        let with = [project(dir.path(), Some("t1"))];
+        let unknown = ask(&with, dir.path(), "@coder");
+        assert!(unknown.contains("@reviewer, @reviewer2"), "{unknown}");
+        assert_eq!(ask(&with, dir.path(), "main"), IS_MAIN);
+        assert_eq!(ask(&with, other.path(), "reviewer"), NOT_OPEN);
+        let without = [project(dir.path(), None)];
+        assert_eq!(ask(&without, dir.path(), "reviewer"), HAS_NO_TEAM);
+        assert!(team_agents(&without, &teams, dir.path(), ctx()).is_empty());
+        assert!(team_agents(&with, &teams, other.path(), ctx()).is_empty());
+    }
+
+    #[test]
+    fn a_subfolder_has_the_team_of_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("src");
+        std::fs::create_dir(&sub).unwrap();
+        let projects = [project(dir.path(), Some("t1"))];
+        let agent = team_agent(&projects, &[team()], &sub, "reviewer", ctx()).unwrap();
+        assert_eq!((agent.team_id.as_str(), agent.cli), ("t1", CliId::Agy));
+    }
+
+    #[test]
+    fn a_team_that_fails_the_check_lists_nothing_and_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = [project(dir.path(), Some("t1"))];
+        let mut invalid = team();
+        invalid.name.clear();
+        let teams = [invalid];
+        assert!(team_agents(&projects, &teams, dir.path(), ctx()).is_empty());
+        let refused = team_agent(&projects, &teams, dir.path(), "reviewer", ctx());
+        assert_eq!(refused.unwrap_err(), TEAM_REFUSED);
+    }
+
+    #[test]
+    fn a_task_for_a_helper_carries_its_name_and_team() {
+        let spec = test_spec(CliId::Codex, TaskKind::Review);
+        let agent = helpers_of(&team()).remove(1);
+        let info = task_info(&spec, "C:\\repo".into(), Some(&agent));
+        assert_eq!(info.agent, "reviewer2");
+        assert_eq!(info.team_id, "t1");
+        assert_eq!(info.origin, "mcp");
+        assert_eq!(info.cli, "codex");
+    }
+
+    #[test]
+    fn the_config_file_names_this_program_as_the_mandor_server() {
+        let command = Path::new(r"C:\Program Files\Mandor Dev\mandor-dev.exe");
+        let data = Path::new(r"C:\Users\Ana Putri\Mandor data");
+        let json: serde_json::Value =
+            serde_json::from_slice(&mcp_config(command, data).unwrap()).unwrap();
+        let server = &json["mcpServers"]["mandor"];
+        assert_eq!(server["type"], "stdio");
+        assert_eq!(server["command"], command.to_str().unwrap());
+        assert_eq!(server["args"], serde_json::json!(["mcp"]));
+        assert_eq!(server["env"]["MANDOR_DATA_DIR"], data.to_str().unwrap());
     }
 }

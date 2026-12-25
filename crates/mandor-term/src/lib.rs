@@ -10,7 +10,8 @@
 //! - The output goes to the panel as it is. Nothing here reads, parses or keeps it, so
 //!   Mandor never takes results from the screen.
 //! - The program and its arguments are the CLI's own (`claude`, `codex`), started in the
-//!   user's folder, with no flags that change how it logs in.
+//!   user's folder. The only options added are those of the MCP connection to the app; no
+//!   flag changes how the CLI logs in.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use mandor_core::tr;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 mod plan;
-pub use plan::{panel_supports, plan};
+pub use plan::{McpLink, panel_supports, plan};
 
 /// Smallest and largest size the panel may ask for, so a bad value cannot reach ConPTY.
 pub const MIN_COLS: u16 = 20;
@@ -97,6 +98,11 @@ fn command_for(spec: &TermSpec) -> CommandBuilder {
             );
         let mut c = CommandBuilder::new(comspec);
         c.args(["/D", "/C"]);
+        // Without `call`, cmd drops the first and last quote of the line, which breaks
+        // two quoted paths; with no arguments `call` is not needed.
+        if !spec.args.is_empty() {
+            c.arg("call");
+        }
         c.arg(&spec.program);
         c
     } else {
@@ -384,5 +390,45 @@ mod tests {
         assert_eq!(clamp_size(0, 0), (MIN_COLS, MIN_ROWS));
         assert_eq!(clamp_size(u16::MAX, u16::MAX), (MAX_COLS, MAX_ROWS));
         assert_eq!(clamp_size(120, 30), (120, 30));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_script_gets_its_arguments_whole() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().expect("tmp");
+        let folder = dir.path().join("with space");
+        std::fs::create_dir(&folder).expect("folder");
+        let shim = folder.join("shim.cmd");
+        std::fs::write(&shim, "@echo [%~1] [%~2]\r\n").expect("write");
+        let spec = TermSpec {
+            program: shim,
+            args: vec!["first arg".into(), "second arg".into()],
+            cwd: dir.path().to_path_buf(),
+            env: std::env::vars().collect(),
+            cols: 80,
+            rows: 24,
+        };
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        let term = Terminal::spawn(
+            &spec,
+            move |s| {
+                let _ = out_tx.send(s);
+            },
+            |_| {},
+        )
+        .expect("spawn");
+        // ConPTY asks where the cursor is before it starts the program; the test answers.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut out = String::new();
+        while !out.contains("[first arg] [second arg]") {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let chunk = out_rx.recv_timeout(left).expect("output");
+            if chunk.contains("\x1b[6n") {
+                term.write_input(b"\x1b[1;1R").expect("answer");
+            }
+            out.push_str(&chunk);
+        }
     }
 }

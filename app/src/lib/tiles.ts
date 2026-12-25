@@ -56,8 +56,12 @@ export function tilesOf<T extends TileTask>(helpers: Helper[], mentions: string[
   for (const task of tasks) {
     let tile: Tile<T> | undefined;
     if (task.origin === "mcp") {
-      const same = tiles.filter((t) => t.helper?.cli === task.agent);
-      tile = same.find((t) => t.helper && FITS[t.helper.role].includes(task.kind)) ?? same[0];
+      // A task that names an agent of the team goes to its tile. Otherwise the CLI and the role decide.
+      tile = tiles.find((t) => t.mention === task.agent);
+      if (!tile) {
+        const same = tiles.filter((t) => t.helper?.cli === task.agent);
+        tile = same.find((t) => t.helper && FITS[t.helper.role].includes(task.kind)) ?? same[0];
+      }
     } else {
       tile = tiles.find((t) => t.mention === task.agent);
     }

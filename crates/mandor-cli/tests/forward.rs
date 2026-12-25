@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use mandor_adapters::HostEnv;
 use mandor_mcp::pipe::{self, Descriptor};
-use mandor_mcp::{MandorServer, TaskHost};
+use mandor_mcp::{MandorServer, TaskHost, TeamAgent};
 use mandor_runner::{Finished, RUNS_DIR, Runner, Task};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -31,7 +31,7 @@ impl TaskHost for Rec {
         self.runner.clone()
     }
 
-    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>) {
+    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>, _agent: Option<&TeamAgent>) {
         self.log
             .lock()
             .expect("log")

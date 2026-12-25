@@ -49,6 +49,20 @@ test("a task from MCP: the fitting role, else the first helper of the CLI, else 
   assert.deepStrictEqual(tilesOf(two, ["reviewer", "peneliti"], [explore])[1].tasks, [explore]);
 });
 
+test("a task from MCP that names a team agent goes to its tile, also when a CLI repeats", () => {
+  const pair = [helper("reviewer", "codex"), helper("reviewer", "codex")];
+  const names = ["reviewer", "reviewer2"];
+  const task = { origin: "mcp", agent: "reviewer2", cli: "codex", kind: "review" };
+  const tiles = tilesOf(pair, names, [task]);
+  assert.deepStrictEqual(tiles[0].tasks, []);
+  assert.deepStrictEqual(tiles[1].tasks, [task]);
+});
+
+test("a task from MCP that names a CLI still goes by CLI and role", () => {
+  const fits = mcp("codex", "test");
+  assert.deepStrictEqual(tilesOf(TEAM, NAMES, [fits])[2].tasks, [fits]);
+});
+
 test("at least two worker tiles for no, one, two and three helpers", () => {
   assert.deepStrictEqual(keys(tilesOf([], [], [])), [":other", ":add"]);
   assert.deepStrictEqual(keys(tilesOf(TEAM.slice(0, 1), NAMES, [])), ["penulis", ":other"]);

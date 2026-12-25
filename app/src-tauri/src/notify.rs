@@ -165,9 +165,12 @@ fn goal_line(goal: &str) -> String {
     out
 }
 
+/// A task from MCP that names a helper has its team's id; one that names a CLI does not.
 fn agent_label(info: &TaskInfo) -> String {
-    if info.origin == "mcp" {
+    if info.origin == "mcp" && info.team_id.is_empty() {
         tr!("{} via MCP", "{} lewat MCP", mention_label(&info.agent))
+    } else if info.origin == "mcp" {
+        tr!("@{} via MCP", "@{} lewat MCP", mention_label(&info.agent))
     } else {
         format!("@{}", mention_label(&info.agent))
     }
@@ -325,8 +328,19 @@ mod tests {
         assert_eq!(app.line2, "@reviewer · mandor · wants to run a command");
         let mut task = info("mcp");
         task.agent = "claude".into();
+        task.team_id = String::new();
         let mcp = approval(&task, ApprovalKind::FileChange);
         assert_eq!(mcp.line2, "claude via MCP · mandor · wants to change files");
+    }
+
+    #[test]
+    fn a_task_from_mcp_names_the_helper_or_the_cli() {
+        let mut task = info("mcp");
+        task.agent = "reviewer2".into();
+        assert_eq!(agent_label(&task), "@reviewer2 via MCP");
+        task.agent = "codex".into();
+        task.team_id = String::new();
+        assert_eq!(agent_label(&task), "codex via MCP");
     }
 
     #[test]

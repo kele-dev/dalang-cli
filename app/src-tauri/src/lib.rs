@@ -24,6 +24,7 @@ mod terminal;
 mod tray;
 mod updater;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -86,6 +87,24 @@ impl AppState {
 
 /// Event that asks the window to confirm quitting while tasks run.
 pub(crate) const EVENT_CONFIRM_QUIT: &str = "mandor://confirm-quit";
+
+/// Serves the MCP tools on stdio (`mandor-dev mcp`, which the CLI in the terminal panel
+/// starts), without any window. stdout belongs to the protocol, so messages go to stderr.
+/// Returns the exit code.
+pub fn serve_mcp() -> i32 {
+    let runner = mandor_runner::Runner::new(mandor_adapters::HostEnv::from_process());
+    let mut stderr = std::io::stderr();
+    if let Some(w) = runner.store_warning() {
+        let _ = writeln!(stderr, "mandor-dev mcp: warning: {w}");
+    }
+    match tauri::async_runtime::block_on(mandor_mcp::serve_stdio(runner)) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(stderr, "mandor-dev mcp: error: {e}");
+            1
+        }
+    }
+}
 
 /// Starts the app. Called from `main.rs`.
 pub fn run() {

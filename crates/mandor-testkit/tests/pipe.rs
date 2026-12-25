@@ -11,7 +11,7 @@ use mandor_adapters::HostEnv;
 use mandor_core::{AgentEvent, WriteOutcome};
 use mandor_mcp::forward::{Connector, Dial, ForwardServer, PipeStream};
 use mandor_mcp::pipe::{self, Descriptor};
-use mandor_mcp::{MandorServer, TaskHost};
+use mandor_mcp::{MandorServer, TaskHost, TeamAgent};
 use mandor_runner::{Finished, Runner, Task};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -33,7 +33,7 @@ impl TaskHost for Rec {
         self.runner.clone()
     }
 
-    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>) {
+    fn queued(&self, task: &mut Task, _cancel: watch::Sender<bool>, _agent: Option<&TeamAgent>) {
         self.log
             .lock()
             .expect("log")

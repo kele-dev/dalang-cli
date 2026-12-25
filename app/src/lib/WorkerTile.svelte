@@ -156,8 +156,8 @@
         <p class="muted empty">
           {#if tile.type === "helper"}
             {t(
-              `No tasks yet. In the Conversation tab, write @${mentionLabel(tile.mention ?? "")} and then the task; the main agent can also send it through MCP.`,
-              `Belum ada tugas. Di tab Percakapan, tulis @${mentionLabel(tile.mention ?? "")} lalu tugasnya; agen utama juga bisa mengirimnya lewat MCP.`,
+              `No tasks yet. Ask the main agent for @${mentionLabel(tile.mention ?? "")}, or write @${mentionLabel(tile.mention ?? "")} and the task in the Conversation tab.`,
+              `Belum ada tugas. Minta agen utama memakai @${mentionLabel(tile.mention ?? "")}, atau tulis @${mentionLabel(tile.mention ?? "")} dan tugasnya di tab Percakapan.`,
             )}
           {:else}
             {t("Tasks that fit no helper show up here.", "Tugas yang tidak cocok dengan pembantu mana pun tampil di sini.")}

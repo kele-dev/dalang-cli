@@ -2,7 +2,7 @@
   // The Terminal tab: the main agent's terminal and one tile per worker beside it. The
   // layout changes with CSS only, so that the terminal keeps its place in the DOM.
   import { CLI_NAMES, errorText, taskAgentLabel } from "./api";
-  import { t } from "./i18n";
+  import { isAgentName, t } from "./i18n";
   import { store } from "./store.svelte";
   import { clampSizes, moveDivider, NARROW_W, TILE_MIN_H, TILE_MIN_W, tilesOf } from "./tiles";
   import WorkerTile, { type WorkerTask } from "./WorkerTile.svelte";
@@ -26,7 +26,7 @@
         const info = view.info;
         if (view.since === null || !info || info.project !== project) return [];
         const { origin, agent, cli, kind } = info;
-        const who = origin === "mcp" ? taskAgentLabel({ agent: CLI_NAMES[cli] ?? agent, origin }) : null;
+        const who = origin === "mcp" ? taskAgentLabel({ agent: isAgentName(agent) ? agent : (CLI_NAMES[cli] ?? agent), origin }) : null;
         return [{ id: info.task_id, origin, agent, cli, kind, who, since: view.since, view }];
       })
       .sort((a, b) => a.since - b.since),

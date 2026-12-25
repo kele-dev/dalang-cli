@@ -11,9 +11,10 @@ fn texts_are_indonesian_after_the_choice() {
     let dir = std::env::temp_dir();
     let host = HostEnv::from_pairs([("PATH", "")]);
 
-    let err = plan(CliId::Opencode, AuthMode::ApiKey, &host, &dir, 80, 24).expect_err("opencode");
+    let err =
+        plan(CliId::Opencode, AuthMode::ApiKey, &host, &dir, 80, 24, None).expect_err("opencode");
     assert!(err.contains("Claude Code dan Codex"), "{err}");
-    let err = plan(CliId::Claude, AuthMode::ApiKey, &host, &dir, 80, 24).expect_err("no key");
+    let err = plan(CliId::Claude, AuthMode::ApiKey, &host, &dir, 80, 24, None).expect_err("no key");
     assert!(err.contains("Simpan di Pengaturan"), "{err}");
 
     let mut spec = any_spec();
