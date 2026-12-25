@@ -18,6 +18,7 @@ import {
   type WriteMode,
   type WriteOutcome,
 } from "./api";
+import { appendStep, MAIN_SHARE } from "./tiles";
 
 export interface Entry {
   task_id: string;
@@ -33,6 +34,12 @@ export interface TaskView {
   steps: AgentEvent[];
   /** Earlier tasks only have their result. */
   state: string;
+  /** Tool calls so far; `steps` loses the oldest ones of a long task. */
+  tools: number;
+  /** Approval requests not answered yet, oldest first. */
+  asks: ApprovalRequest[];
+  /** When this window began to follow the task; null for a task of an earlier session. */
+  since: number | null;
 }
 
 export type View = "conversation" | "teams" | "workers" | "usage" | "settings";
@@ -43,6 +50,10 @@ interface UiPrefs {
   panel: boolean;
   tab: PanelTab;
   width: number;
+  /** The main agent's share of the Terminal tab's width. */
+  tileMain: number;
+  /** The worker tiles' shares of the height; they count only for that many tiles. */
+  tileRows: number[];
 }
 const UI_KEY = "mandor.ui";
 export const PANEL_MIN = 320;
@@ -53,7 +64,8 @@ const SIDEBAR_SNAPSHOT = 30;
 const USAGE_REFRESH_MS = 5 * 60_000;
 
 function loadUi(): UiPrefs {
-  const d: UiPrefs = { sidebar: true, panel: false, tab: "diff", width: 420 };
+  const d: UiPrefs = { sidebar: true, panel: false, tab: "diff", width: 420, tileMain: MAIN_SHARE, tileRows: [] };
+  const share = (x: unknown) => typeof x === "number" && x > 0 && x <= 1;
   try {
     const v = JSON.parse(localStorage.getItem(UI_KEY) ?? "{}") as Partial<UiPrefs>;
     return {
@@ -61,6 +73,8 @@ function loadUi(): UiPrefs {
       panel: typeof v.panel === "boolean" ? v.panel : d.panel,
       tab: v.tab === "workers" ? "workers" : "diff",
       width: typeof v.width === "number" ? Math.min(PANEL_MAX, Math.max(PANEL_MIN, v.width)) : d.width,
+      tileMain: share(v.tileMain) && v.tileMain! < 1 ? v.tileMain! : d.tileMain,
+      tileRows: Array.isArray(v.tileRows) && v.tileRows.every(share) ? v.tileRows : d.tileRows,
     };
   } catch {
     return d;
@@ -77,7 +91,6 @@ function readEntries(project: string): Entry[] {
 }
 
 const MAX_ENTRIES = 200;
-const MAX_STEPS = 2000;
 
 function convKey(project: string) {
   return `mandor.conversation.${project}`;
@@ -115,6 +128,8 @@ class AppStore {
   panelOpen = $state(UI.panel);
   panelTab: PanelTab = $state(UI.tab);
   panelWidth = $state(UI.width);
+  tileMain = $state(UI.tileMain);
+  tileRows: number[] = $state(UI.tileRows);
   tasks: Record<string, TaskView> = $state({});
   /** The newest record of each task's changes, after Terapkan, Buang or Undo. */
   changes: Record<string, WriteOutcome> = $state({});
@@ -290,8 +305,22 @@ class AppStore {
     this.saveUi();
   }
 
+  /** Keeps the sizes of the Terminal tab's tiles, after a divider moved. */
+  setTiles(main: number, rows: number[]) {
+    this.tileMain = main;
+    this.tileRows = rows;
+    this.saveUi();
+  }
+
   private saveUi() {
-    const ui: UiPrefs = { sidebar: this.sidebarOpen, panel: this.panelOpen, tab: this.panelTab, width: this.panelWidth };
+    const ui: UiPrefs = {
+      sidebar: this.sidebarOpen,
+      panel: this.panelOpen,
+      tab: this.panelTab,
+      width: this.panelWidth,
+      tileMain: this.tileMain,
+      tileRows: this.tileRows,
+    };
     localStorage.setItem(UI_KEY, JSON.stringify(ui));
   }
 
@@ -301,10 +330,12 @@ class AppStore {
     if (!missing.length) return;
     try {
       for (const s of await api.taskSnapshots(missing)) {
+        // An event may have come while the answer was on its way.
+        if (this.tasks[s.task_id]) continue;
         // A queued or running row that this app is not running belongs to a session
         // that ended (or to the mandor command); this window cannot follow it.
         const state = !s.result && (s.state === "queued" || s.state === "running") ? "detached" : s.state;
-        this.tasks[s.task_id] = { info: null, steps: [], state };
+        this.tasks[s.task_id] = { info: null, steps: [], state, tools: 0, asks: [], since: null };
         if (s.result) {
           const entry = entries.find((e) => e.task_id === s.task_id);
           this.tasks[s.task_id]!.state = s.result.status;
@@ -422,15 +453,7 @@ class AppStore {
   /** Approval requests of a running task that wait for the user, oldest first. */
   pendingApprovals(taskId: string): ApprovalRequest[] {
     const t = this.tasks[taskId];
-    if (!t || t.info?.phase === "done") return [];
-    const open = new Map<string, ApprovalRequest>();
-    for (const e of t.steps) {
-      if (e.type === "approval_request") open.set(e.approval_id, e);
-      else if (e.type === "approval_resolved") open.delete(e.approval_id);
-      // The worker that asked is gone when the next run starts, so its requests go with it.
-      else if (e.type === "next_run") open.clear();
-    }
-    return [...open.values()];
+    return !t || t.info?.phase === "done" ? [] : t.asks;
   }
 
   /** Running and queued tasks of every folder. */
@@ -504,8 +527,10 @@ class AppStore {
       if (t) {
         t.info = info;
         t.state = info.result?.status ?? info.phase;
+        t.since ??= Date.now();
       } else {
-        this.tasks[info.task_id] = { info, steps: [], state: info.result?.status ?? info.phase };
+        const state = info.result?.status ?? info.phase;
+        this.tasks[info.task_id] = { info, steps: [], state, tools: 0, asks: [], since: Date.now() };
       }
     }
     this.addMcpEntry(info);
@@ -528,12 +553,20 @@ class AppStore {
   }
 
   private onStep(taskId: string, event: AgentEvent) {
-    const t = this.tasks[taskId];
+    let t = this.tasks[taskId];
     if (!t) {
-      this.tasks[taskId] = { info: null, steps: [event], state: "running" };
-      return;
+      this.tasks[taskId] = { info: null, steps: [], state: "running", tools: 0, asks: [], since: Date.now() };
+      t = this.tasks[taskId]!;
     }
-    if (t.steps.length < MAX_STEPS) t.steps.push(event);
+    t.since ??= Date.now();
+    if (event.type === "tool_call") t.tools++;
+    else if (event.type === "approval_request") {
+      t.asks = [...t.asks.filter((a) => a.approval_id !== event.approval_id), event];
+    } else if (event.type === "approval_resolved") {
+      t.asks = t.asks.filter((a) => a.approval_id !== event.approval_id);
+      // The worker that asked is gone when the next run starts, so its requests go with it.
+    } else if (event.type === "next_run") t.asks = [];
+    t.steps = appendStep(t.steps, event);
   }
 }
 

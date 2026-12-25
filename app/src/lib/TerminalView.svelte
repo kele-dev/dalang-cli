@@ -57,7 +57,9 @@
 </div>
 
 <style>
-  .wrap { display: grid; grid-template-rows: auto auto 1fr; height: 100%; min-height: 0; }
+  /* A column, so that the screen takes the rest also without the failure box: xterm is fit
+     to the host's size, which must not come from xterm itself. */
+  .wrap { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; }
   .bar {
     display: flex;
     gap: 10px;
@@ -65,12 +67,14 @@
     padding: 6px 16px;
     border-bottom: 1px solid var(--line);
     font-size: var(--text-sm);
+    white-space: nowrap;
+    overflow: hidden;
   }
   .spacer { flex: 1; }
-  .hint { font-size: var(--text-xs); }
+  .hint { font-size: var(--text-xs); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .failed { margin: 12px 16px; padding: 10px 12px; border: 1px solid var(--bad); border-radius: var(--radius); }
   .failed p { margin: 0 0 8px; }
   .row { display: flex; gap: 10px; align-items: center; }
-  .screen { min-height: 0; padding: 6px 0 6px 12px; overflow: hidden; }
+  .screen { flex: 1; min-height: 0; padding: 6px 0 6px 12px; overflow: hidden; }
   .screen :global(.term-host) { width: 100%; height: 100%; }
 </style>

@@ -77,7 +77,7 @@
   const lines = $derived(
     (view?.steps ?? []).map(line).filter((l): l is NonNullable<ReturnType<typeof line>> => !!l),
   );
-  const toolCount = $derived((view?.steps ?? []).filter((e) => e.type === "tool_call").length);
+  const toolCount = $derived(view?.tools ?? 0);
 
   // "Bekerja 2m 14d": how long the worker has run, ticking while it runs.
   let now = $state(Date.now());

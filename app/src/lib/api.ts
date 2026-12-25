@@ -301,9 +301,10 @@ export type AgentEvent =
   | { type: "started"; session_id: string | null; model: string | null }
   | { type: "message"; text: string }
   | { type: "reasoning"; text: string }
-  | { type: "tool_call"; name: string; detail: string | null }
-  | { type: "tool_result"; ok: boolean }
-  | { type: "file_change"; path: string; change: string }
+  | { type: "tool_call"; name: string; detail: string | null; call_id?: string; diff?: string }
+  /** `output` holds the end of a tool's output; `lines` counts all of it. */
+  | { type: "tool_result"; ok: boolean; call_id?: string; output?: { text: string; lines: number } }
+  | { type: "file_change"; path: string; change: string; diff?: string }
   | { type: "usage"; usage: Usage; cumulative: boolean }
   | { type: "model_usage"; models: ModelUsage[] }
   | { type: "final"; text: string; is_error: boolean }

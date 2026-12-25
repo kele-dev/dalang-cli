@@ -1,0 +1,217 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  appendStep,
+  clampSizes,
+  linesOf,
+  moveDivider,
+  recentTasks,
+  tileLines,
+  tilesOf,
+} from "../src/lib/tiles.ts";
+
+const helper = (role, cli) => ({ role, cli, auth: "subscription", model: null });
+const win = (agent, kind = "edit") => ({ origin: "app", agent, cli: "codex", kind });
+const mcp = (cli, kind) => ({ origin: "mcp", agent: cli, cli, kind });
+const keys = (tiles) => tiles.map((t) => t.key);
+
+const TEAM = [helper("coder", "codex"), helper("reviewer", "claude"), helper("tester", "codex")];
+const NAMES = ["penulis", "reviewer", "penguji"];
+
+test("a task from the window goes to its agent, else to Pekerja lain", () => {
+  const [a, b] = [win("reviewer"), win("penulis")];
+  const tiles = tilesOf(TEAM, NAMES, [a, b]);
+  assert.deepStrictEqual(keys(tiles), ["penulis", "reviewer", "penguji"]);
+  assert.deepStrictEqual(tiles[0].tasks, [b]);
+  assert.deepStrictEqual(tiles[1].tasks, [a]);
+
+  // The agent is no longer in the Tim.
+  const gone = win("peneliti");
+  const more = tilesOf(TEAM, NAMES, [gone]);
+  assert.deepStrictEqual(keys(more), ["penulis", "reviewer", "penguji", ":other"]);
+  assert.deepStrictEqual(more[3].tasks, [gone]);
+});
+
+test("a task from MCP: the fitting role, else the first helper of the CLI, else Pekerja lain", () => {
+  const fits = mcp("codex", "test");
+  const only = mcp("codex", "research");
+  const none = mcp("omp", "edit");
+  const tiles = tilesOf(TEAM, NAMES, [fits, only, none]);
+  assert.deepStrictEqual(tiles[2].tasks, [fits]);
+  assert.deepStrictEqual(tiles[0].tasks, [only]);
+  assert.deepStrictEqual(tiles[3].tasks, [none]);
+  const explore = mcp("claude", "explore");
+  const two = [helper("reviewer", "claude"), helper("researcher", "claude")];
+  assert.deepStrictEqual(tilesOf(two, ["reviewer", "peneliti"], [explore])[1].tasks, [explore]);
+});
+
+test("at least two worker tiles for no, one, two and three helpers", () => {
+  assert.deepStrictEqual(keys(tilesOf([], [], [])), [":other", ":add"]);
+  assert.deepStrictEqual(keys(tilesOf(TEAM.slice(0, 1), NAMES, [])), ["penulis", ":other"]);
+  assert.deepStrictEqual(keys(tilesOf(TEAM.slice(0, 2), NAMES, [])), ["penulis", "reviewer"]);
+  assert.deepStrictEqual(keys(tilesOf(TEAM, NAMES, [])), NAMES);
+});
+
+test("the newest five tasks, and a running one stays", () => {
+  const t = (n, phase) => ({ n, phase });
+  const list = [t(1, "running"), ...[2, 3, 4, 5, 6, 7].map((n) => t(n, "queued"))];
+  assert.deepStrictEqual(recentTasks(list).map((x) => x.n), [1, 4, 5, 6, 7]);
+  assert.deepStrictEqual(recentTasks(list.slice(1)).map((x) => x.n), [3, 4, 5, 6, 7]);
+});
+
+const call = (name, detail, call_id, diff) => ({ type: "tool_call", name, detail, call_id, diff });
+const result = (ok, call_id, text, lines) => ({
+  type: "tool_result",
+  ok,
+  call_id,
+  output: text === undefined ? undefined : { text, lines: lines ?? text.split("\n").length },
+});
+const texts = (steps, ...rest) => linesOf(steps, ...rest).map((l) => l.text);
+const drawn = (steps) => linesOf(steps).map((l) => [l.kind, l.text]);
+
+test("the lines of every event", () => {
+  assert.deepStrictEqual(
+    drawn([
+      { type: "started", session_id: null, model: "m" },
+      { type: "reasoning", text: "pikir" },
+      { type: "message", text: "satu\ndua\n<mandor-result>{}</mandor-result>" },
+      call("Edit", "a.rs", "1", "-lama\n+baru"),
+      { type: "file_change", path: "b.rs", change: "modified", diff: "+x" },
+      { type: "usage", usage: {}, cumulative: true },
+      { type: "model_usage", models: [] },
+      { type: "other", raw_type: "x" },
+      { type: "approval_request", approval_id: "a", kind: "command", command: "rm x", cwd: null, reason: null },
+      { type: "approval_resolved", approval_id: "a", decision: "decline" },
+      { type: "next_run", number: 2, worker: "codex", cli: "codex", model: null, auth: "api_key", reason: "gagal" },
+      { type: "error", message: "putus" },
+      { type: "steered", text: "pakai yang lama", accepted: true, message: null },
+    ]),
+    [
+      ["reasoning", "pikir"],
+      ["text", "satu"],
+      ["text", "dua"],
+      ["tool", "Edit a.rs"],
+      ["del", "-lama"],
+      ["add", "+baru"],
+      ["tool", "± modified b.rs"],
+      ["add", "+x"],
+      ["warn", "? minta izin: rm x"],
+      ["note", "? izin: ditolak"],
+      ["note", "↻ Percobaan 2: codex. gagal"],
+      ["bad", "! putus"],
+      ["goal", "> pakai yang lama"],
+    ],
+  );
+});
+
+test("output: the last 12 lines of a shell, a count for other tools, and a failure", () => {
+  const out = Array.from({ length: 20 }, (_, i) => `baris ${i + 1}`).join("\n");
+  const shell = texts([call("Bash", "npm test", "1"), result(false, "1", out, 90)]);
+  assert.deepStrictEqual([shell[0], shell[1], shell.at(-2), shell.at(-1)], ["$ npm test", "baris 9", "baris 20", "gagal"]);
+  assert.equal(shell.length, 14);
+  assert.deepStrictEqual(texts([call("Read", "a.rs", "1"), result(true, "1", "x", 90)]), ["Read a.rs", "90 baris"]);
+});
+
+test("parallel calls: by id in any order, and without one the oldest open call", () => {
+  const calls = (a, b) => [call("shell", "a", a), call("shell", "b", b)];
+  assert.deepStrictEqual(
+    texts([...calls("1", "2"), result(true, "2", "dua"), result(true, "1", "satu")]),
+    ["$ a", "satu", "$ b", "dua"],
+  );
+  assert.deepStrictEqual(texts([...calls(), result(true, undefined, "satu"), result(true, undefined, "dua")]), [
+    "$ a",
+    "satu",
+    "$ b",
+    "dua",
+  ]);
+  // The call of "0" was trimmed: its result takes no other call.
+  assert.deepStrictEqual(texts([call("shell", "a", "1"), result(true, "0", "x"), result(true, "1", "y")]), [
+    "$ a",
+    "y",
+    "1 baris",
+  ]);
+});
+
+test("a final that repeats the last message is not drawn twice", () => {
+  const final = (text, is_error = false) => ({ type: "final", text, is_error });
+  assert.deepStrictEqual(texts([{ type: "message", text: "beres" }, final("beres\n")]), ["beres"]);
+  assert.deepStrictEqual(texts([final("sendirian")]), ["sendirian"]);
+  const pieces = [{ type: "message", text: "be" }, { type: "message", text: "res" }, final("beres")];
+  assert.deepStrictEqual(texts(pieces, 500, true), ["beres"]);
+  const around = [
+    { type: "message", text: "satu " },
+    call("tool", null, "1"),
+    { type: "message", text: "du" },
+    { type: "usage", usage: {}, cumulative: true },
+    { type: "message", text: "a" },
+    final("satu dua"),
+  ];
+  assert.deepStrictEqual(texts(around, 500, true), ["satu", "tool", "dua"]);
+});
+
+test("at most 500 lines, and only the newest steps are read", () => {
+  const steps = Array.from({ length: 1000 }, (_, i) => ({ type: "message", text: `p${i}` }));
+  Object.defineProperty(steps, 0, { get: () => assert.fail("read an old step") });
+  const lines = texts(steps);
+  assert.equal(lines.length, 500);
+  assert.deepStrictEqual([lines[0], lines.at(-1)], ["p500", "p999"]);
+  assert.equal(linesOf([{ type: "message", text: "x\n".repeat(900) }]).length, 500);
+});
+
+test("a tile: goal, lines and how each task ended", () => {
+  const task = (id, phase, status, steps = [], durationMs = null) => ({
+    id,
+    goal: `tugas ${id}`,
+    phase,
+    status,
+    steps,
+    durationMs,
+  });
+  const clock = (ms) => `${ms / 1000}d`;
+  const tasks = [
+    task("a", "done", "ok", [{ type: "message", text: "ya" }], 3000),
+    task("b", "running", "running"),
+    task("c", "queued", "queued"),
+  ];
+  assert.deepStrictEqual(
+    tileLines(tasks, clock).map((l) => l.text),
+    ["> tugas a", "ya", "Selesai · 3d", "> tugas b", "Menunggu keluaran pertama…", "> tugas c", "Antre, menunggu giliran…"],
+  );
+  assert.deepStrictEqual(
+    tileLines(tasks, clock, 3).map((l) => l.text),
+    ["Menunggu keluaran pertama…", "> tugas c", "Antre, menunggu giliran…"],
+  );
+});
+
+test("sizes hold the minimums and add up to one", () => {
+  assert.deepStrictEqual(clampSizes([1, 1], 1000, 240), [0.5, 0.5]);
+  assert.deepStrictEqual(clampSizes([0.9, 0.1], 1000, 240), [0.76, 0.24]);
+  // No room for every minimum, or a saved value that is no size: equal shares.
+  assert.deepStrictEqual(clampSizes([0.8, 0.2], 200, 120), [0.5, 0.5]);
+  assert.deepStrictEqual(clampSizes([Number.NaN, 1], 1000, 120), [0.5, 0.5]);
+  assert.deepStrictEqual(moveDivider([0.5, 0.25, 0.25], 0, 1, 1000, 120), [0.63, 0.12, 0.25]);
+  assert.deepStrictEqual(moveDivider([0.5, 0.5], 0, -1, 1000, 250), [0.25, 0.75]);
+});
+
+test("a long task keeps its newest steps, approvals and the user's messages", () => {
+  const ask = { type: "approval_request", approval_id: "a" };
+  const said = { type: "steered", text: "x" };
+  let steps = [ask, said];
+  for (let i = 0; i < 2198; i++) steps = appendStep(steps, result(true, `${i}`, "keluaran"));
+  // A little over 2,000 waits for the next trim.
+  assert.equal(steps.length, 2200);
+  steps = appendStep(steps, call("Edit", "a", "z", "+x"));
+  assert.equal(steps.length, 2000);
+  assert.deepStrictEqual(steps.slice(0, 2), [ask, said]);
+  assert.equal(steps.at(-1).call_id, "z");
+});
+
+test("steps older than the newest 300 lose output and changed lines", () => {
+  let steps = [call("Edit", "a", "1", "+x"), result(true, "1", "keluaran"), { type: "file_change", path: "a", change: "added", diff: "+y" }];
+  for (let i = 0; i < 300; i++) steps = appendStep(steps, { type: "message", text: "m" });
+  assert.equal(steps[0].diff, undefined);
+  assert.equal(steps[1].output, undefined);
+  assert.equal(steps[2].diff, undefined);
+  steps = appendStep([], result(true, "2", "baru"));
+  assert.equal(steps[0].output.text, "baru");
+});

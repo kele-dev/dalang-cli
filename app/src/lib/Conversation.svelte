@@ -15,6 +15,7 @@
   import { store } from "./store.svelte";
   import ProjectFileBanner from "./ProjectFileBanner.svelte";
   import TaskBlock from "./TaskBlock.svelte";
+  import TerminalTiles from "./TerminalTiles.svelte";
   import { fromTerminal, termRunning } from "./termstate.svelte";
   import UndoList from "./UndoList.svelte";
   import {
@@ -634,15 +635,7 @@
 
     {#if store.centerTab === "terminal" && store.team && store.current}
       {#key store.current}
-        <div class="termarea">
-          {#await import("./TerminalView.svelte")}
-            <div class="muted loading">Memuat terminal…</div>
-          {:then m}
-            <m.default project={store.current} />
-          {:catch e}
-            <div class="note bad">Terminal tidak bisa dimuat: {errorText(e)}</div>
-          {/await}
-        </div>
+        <div class="termarea"><TerminalTiles project={store.current} /></div>
       {/key}
     {:else}
     <div class="transcript" bind:this={scroller}>
@@ -730,7 +723,6 @@
   .seg button.on { background: var(--panel-2); color: var(--text); }
   .dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--ok); vertical-align: middle; }
   .termarea { grid-row: 2 / -1; min-height: 0; }
-  .loading { padding: 16px; }
   .teambar {
     display: flex;
     gap: 12px;
