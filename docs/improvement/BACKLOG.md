@@ -1,7 +1,7 @@
 # Improvement Backlog
 
 Project: Mandor Dev
-Last updated: 2026-12-26 (cycle 008)
+Last updated: 2026-12-26 (cycle 009)
 
 Scoring and priority bands: see the improvement-cycle skill `references/scoring.md` (Score = Impact x Confidence / Effort).
 
@@ -37,17 +37,12 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-071 | P1 | 6.0 | DX/CI-CD/dependencies | Dead announce job carries GH_TOKEN and only checks out | .github/workflows/release.yml:288-302 announce job has env GH_TOKEN and only actions/checkout, no announce step; std: practice; goal: G2 v0.5.0 | S | proposed | 005 |
 | IC-072 | P1 | 6.0 | DX/CI-CD/dependencies | Tag-push releases are not gated by CI tests or audits | .github/workflows/ci.yml:3-7 runs only push main, PR, dispatch; app-release.yml:19-22 and release.yml:41-46 build on tag without tests or audits; std: practice; goal: G1 baseline CI | M | proposed | 005 |
 | IC-073 | P1 | 6.0 | DX/CI-CD/dependencies | Signing key is inherited by cargo and npm build children during signed build | .github/workflows/app-release.yml:84-93 puts TAURI_SIGNING_PRIVATE_KEY and password in npm run tauri build env; src-tauri/build.rs and cargo build scripts inherit; std: CWE-200; goal: baseline safety | M | proposed | 005 |
-| IC-074 | P1 | 12.0 | DX/CI-CD/dependencies | Shell installer writes unescaped install dir into the shell profile | install/install.sh:199-213 builds PATH line with $dir inside double quotes; MANDOR_INSTALL_DIR with quote or command substitution injects shell code; std: CWE-78; goal: baseline safety | S | proposed | 006 |
 | IC-075 | P1 | 9.0 | DX/CI-CD/dependencies | MANDOR_VERSION is interpolated into the GitHub API URL without validation | install/install.sh:143 and install.ps1:92 accept ../?/#/ in version; path normalization can hit another api.github.com endpoint with token attached; std: CWE-20; goal: baseline safety | S | proposed | 006 |
 | IC-076 | P1 | 6.0 | DX/CI-CD/dependencies | Release PR builds have no concurrency and pile up five-target matrices | .github/workflows/release.yml:41-45 on pull_request with no concurrency; dist-workspace.toml pr-run-mode upload; std: practice; goal: G1 baseline CI | S | proposed | 006 |
 | IC-077 | P1 | 4.0 | DX/CI-CD/dependencies | Literal tilde in MANDOR_INSTALL_DIR creates a tilde directory | install/install.sh:184 dir not tilde-expanded; quoted ~/bin becomes ./~/bin; std: practice; goal: G2 v0.5.0 | S | proposed | 006 |
 | IC-078 | P1 | 9.0 | DX/CI-CD/dependencies | Supported Node 24 range is never tested | app/package.json:7 engines ^22.12.0 or >=24.0.0; ci.yml:106,130 pin only 22.12.0; app-release.yml:51 and conformance.yml:40 use node-version 22; std: practice; goal: G1 baseline CI | S | proposed | 007 |
 | IC-079 | P1 | 6.0 | DX/CI-CD/dependencies | README build-from-source commands omit --locked | README.md:117 cargo install --path crates/mandor-cli; README.md:864 npm run tauri build -- --bundles nsis; CI and release pass --locked; std: practice; goal: G2 v0.5.0 | S | proposed | 007 |
 | IC-080 | P1 | 6.0 | DX/CI-CD/dependencies | POSIX installer requires curl even in offline fixture mode | install/install.sh:113 need curl; fixture branch :66-69 uses cp only when MANDOR_INSTALL_FROM is set; std: practice; goal: G2 v0.5.0 | S | proposed | 007 |
-| IC-081 | P1 | 9.0 | UX & accessibility | Checkboxes have no visible keyboard focus indicator | app/src/app.css:58 input:focus/select:focus/textarea:focus outline:none border-color accent; native checkbox ignores border-color; std: WCAG 2.2 SC 2.4.7; goal: G2 v0.5.0 | S | proposed | 008 |
-| IC-082 | P1 | 9.0 | UX & accessibility | Scrollable diff, output and code regions are not keyboard-focusable | Changes.svelte:143 pre.tail; DiffPanel.svelte:88 body; Markdown.svelte:127 code pre and :131 table; DiffViewer.svelte:166 plain; std: WCAG 2.2 SC 2.1.1; goal: G2 v0.5.0 | S | proposed | 008 |
-| IC-083 | P1 | 9.0 | UX & accessibility | Undo panel opens without focus movement or announcement | Conversation.svelte:683-690 and :393 set showUndo; UndoList.svelte:42 has no role, label or live region; std: WCAG 2.2 SC 4.1.3; goal: G2 v0.5.0 | S | proposed | 008 |
-| IC-084 | P1 | 9.0 | UX & accessibility | Settings checkbox visual state does not revert when saving fails | Settings.svelte:60-67 update catches error; checked bound to store.info at :133,143,154,178; std: practice: Nielsen heuristic 1; goal: G2 v0.5.0 | S | proposed | 008 |
 | IC-085 | P1 | 6.0 | UX & accessibility | Icon-only buttons rely only on title | Sidebar.svelte:98-99; App.svelte:128,144-153; RightPanel.svelte:68; Icon.svelte:39 hides icons; std: none: judgement; goal: G2 v0.5.0 | S | proposed | 008 |
 | IC-086 | P1 | 4.5 | UX & accessibility | Team editor validation issues are not linked to fields or announced | TeamEditor.svelte:71-79 issueList plain divs; inputs lack aria-invalid/aria-describedby; async check after 150 ms; std: WCAG 2.2 SC 3.3.1; goal: G2 v0.5.0 | M | proposed | 008 |
 
@@ -100,6 +95,11 @@ When the main table has more than 40 rows, move rows with status `done`, `stale`
 | IC-062 | P1 | 12.0 | DX/CI-CD/dependencies | Installers continue unverified when checksum fetch or hash tool fails | install/install.sh:161-175 and install.ps1:110-121 warn and continue; README.md:53-54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 004 |
 | IC-067 | P0 | 15.0 | DX/CI-CD/dependencies | Tag refs are interpolated into release shell commands | .github/workflows/release.yml:54,80,149,202,254,286 github.ref_name and plan outputs inside run scripts; git tag names allow shell metacharacters; std: CWE-78; goal: baseline safety | S | done | 005 |
 | IC-068 | P1 | 12.0 | DX/CI-CD/dependencies | Installers still install unverified when the release has no checksum asset | install/install.sh:174-176 and install.ps1:120-122 warn and continue; README.md:54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 005 |
+| IC-074 | P1 | 12.0 | DX/CI-CD/dependencies | Shell installer writes unescaped install dir into the shell profile | install/install.sh:199-213 builds PATH line with $dir inside double quotes; MANDOR_INSTALL_DIR with quote or command substitution injects shell code; std: CWE-78; goal: baseline safety | S | done | 009 |
+| IC-081 | P1 | 9.0 | UX & accessibility | Checkboxes have no visible keyboard focus indicator | app/src/app.css:58 input:focus/select:focus/textarea:focus outline:none border-color accent; native checkbox ignores border-color; std: WCAG 2.2 SC 2.4.7; goal: G2 v0.5.0 | S | done | 009 |
+| IC-082 | P1 | 9.0 | UX & accessibility | Scrollable diff, output and code regions are not keyboard-focusable | Changes.svelte:143 pre.tail; DiffPanel.svelte:88 body; Markdown.svelte:127 code pre and :131 table; DiffViewer.svelte:166 plain; std: WCAG 2.2 SC 2.1.1; goal: G2 v0.5.0 | S | done | 009 |
+| IC-083 | P1 | 9.0 | UX & accessibility | Undo panel opens without focus movement or announcement | Conversation.svelte:683-690 and :393 set showUndo; UndoList.svelte:42 has no role, label or live region; std: WCAG 2.2 SC 4.1.3; goal: G2 v0.5.0 | S | done | 009 |
+| IC-084 | P1 | 9.0 | UX & accessibility | Settings checkbox visual state does not revert when saving fails | Settings.svelte:60-67 update catches error; checked bound to store.info at :133,143,154,178; std: practice: Nielsen heuristic 1; goal: G2 v0.5.0 | S | done | 009 |
 
 ## Status legend
 
