@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::codex_app::{self, AppServerDecoder};
 use crate::env::build_env;
+use crate::provider::{CUSTOM_KEY_VAR, check_custom, custom_key, no_proxy};
 use crate::{
     Adapter, BuildCtx, Decoder, HostEnv, SpawnSpec, parse_line, short, str_field, u64_field,
 };
@@ -47,6 +48,25 @@ fn api_key(host: &HostEnv) -> Result<String, MandorError> {
         })
 }
 
+/// The `-c` settings for a custom provider. The validated address has no quote, so TOML
+/// literal strings hold it.
+fn provider_settings(base_url: &str) -> Vec<String> {
+    let mut settings = vec![
+        "model_provider='mandor'".to_string(),
+        "model_providers.mandor.name='mandor'".to_string(),
+        format!("model_providers.mandor.base_url='{base_url}'"),
+        format!("model_providers.mandor.env_key='{CUSTOM_KEY_VAR}'"),
+        "model_providers.mandor.wire_api='responses'".to_string(),
+        "model_providers.mandor.requires_openai_auth=false".to_string(),
+    ];
+    // With an empty home, Codex on Windows refuses every command without this; the
+    // sandbox stays on.
+    if cfg!(windows) {
+        settings.push("windows.sandbox='unelevated'".to_string());
+    }
+    settings
+}
+
 impl CodexAdapter {
     /// `codex app-server`: the key goes to the server over stdin, never into the
     /// environment. In API key mode Codex gets an empty, Mandor-owned home.
@@ -73,6 +93,7 @@ impl CodexAdapter {
             stdin: codex_app::first_input(env!("CARGO_PKG_VERSION")),
             keep_stdin_open: true,
             create_dirs,
+            files: vec![],
         })
     }
 }
@@ -97,12 +118,34 @@ impl Adapter for CodexAdapter {
         ctx: &BuildCtx<'_>,
     ) -> Result<SpawnSpec, MandorError> {
         let host = ctx.host;
-        if codex_app::enabled(host) {
+        // A custom provider always runs through `codex exec`.
+        if codex_app::enabled(host) && spec.provider.is_none() {
             return self.build_app_server(spec, ctx);
         }
-        let set = match spec.auth {
-            AuthMode::ApiKey => vec![(API_KEY_VAR.to_string(), api_key(host)?)],
-            AuthMode::Subscription => vec![],
+        let mut create_dirs = Vec::new();
+        let mut extra_allow = EXTRA_ALLOW;
+        let mut settings = Vec::new();
+        let set = match &spec.provider {
+            Some(provider) => {
+                check_custom(spec, provider, CliId::Codex)?;
+                let home = ctx.data_dir.join("isolated").join("codex-provider");
+                let mut set = vec![
+                    (CUSTOM_KEY_VAR.to_string(), custom_key(provider, host)?),
+                    (
+                        "CODEX_HOME".to_string(),
+                        home.to_string_lossy().into_owned(),
+                    ),
+                ];
+                set.extend(no_proxy(provider, host));
+                create_dirs.push(home);
+                extra_allow = &[];
+                settings = provider_settings(&provider.base_url);
+                set
+            }
+            None => match spec.auth {
+                AuthMode::ApiKey => vec![(API_KEY_VAR.to_string(), api_key(host)?)],
+                AuthMode::Subscription => vec![],
+            },
         };
 
         // Tasks that write run in their own git worktree with the workspace-write sandbox:
@@ -123,6 +166,7 @@ impl Adapter for CodexAdapter {
         .into_iter()
         .map(String::from)
         .collect();
+        args.extend(settings.into_iter().flat_map(|s| ["-c".to_string(), s]));
         if let Some(model) = &spec.model {
             args.push("--model".into());
             args.push(model.clone());
@@ -132,10 +176,11 @@ impl Adapter for CodexAdapter {
         Ok(SpawnSpec {
             program: self.program(),
             args,
-            env: build_env(host, EXTRA_ALLOW, set),
+            env: build_env(host, extra_allow, set),
             stdin: prompt.as_bytes().to_vec(),
             keep_stdin_open: false,
-            create_dirs: vec![],
+            create_dirs,
+            files: vec![],
         })
     }
 
@@ -149,7 +194,7 @@ impl Adapter for CodexAdapter {
         prompt: &str,
         ctx: &BuildCtx<'_>,
     ) -> Result<Box<dyn Decoder>, MandorError> {
-        if !codex_app::enabled(ctx.host) {
+        if !codex_app::enabled(ctx.host) || spec.provider.is_some() {
             return Ok(self.decoder());
         }
         let key = match spec.auth {
