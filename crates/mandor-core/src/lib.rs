@@ -16,6 +16,7 @@ pub mod policy;
 pub mod project_file;
 pub mod prompt;
 pub mod result;
+pub mod role;
 pub mod router;
 pub mod scope;
 pub mod spec;
@@ -34,6 +35,7 @@ pub use event::{
 pub use lang::{Lang, lang, set_lang, tr};
 pub use policy::{PolicyCtx, PolicyDecision};
 pub use result::{ErrorInfo, ExitInfo, RunStatus, SummarySource, WorkerResult};
+pub use role::{CustomRole, Role, RoleBrief};
 pub use router::Route;
 pub use spec::{AuthMode, CliId, SPEC_SCHEMA, TaskKind, TaskSpec, Timeouts};
 pub use tokens::TokenSplit;

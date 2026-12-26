@@ -59,7 +59,9 @@ changes are applied to the user's folder when they stay inside the scope (apply:
 or wait for mandor_apply / mandor_discard (apply: manual). Test tasks' changes are never applied by \
 themselves. Only the user undoes applied changes. Use mandor_fanout for several edits at once with \
 scopes that do not overlap. The user may have a team of agents in the Mandor app, with names such \
-as @reviewer, @reviewer2, @coder, @tester or @researcher. When the user names one of them, or asks \
+as @reviewer, @reviewer2, @coder, @tester, @researcher, @planner, @debugger, @designer or @auditor. \
+A team may also have agents with other names; mandor_workers lists all of them. Each works by the \
+procedure of its role, so a task must fit the role. When the user names one of them, or asks \
 whether it is there, they mean this team and not a subagent, a session or a file: pass the name as \
 agent to mandor_delegate. mandor_workers lists the team of this folder. \
 Call mandor_workers once to see which workers are installed and allowed. \
@@ -452,8 +454,8 @@ impl MandorServer {
             text.push_str("\nTeam of this folder:");
             for a in &team {
                 text.push_str(&format!(
-                    "\n- @{}: {}, {}, {}",
-                    a.name, a.kind, a.cli, a.auth
+                    "\n- @{}: {}, {}, {}, {}",
+                    a.name, a.role, a.kind, a.cli, a.auth
                 ));
             }
         }
@@ -832,6 +834,7 @@ impl MandorServer {
             route,
             budget_usd: input.budget_usd,
             context: vec![],
+            role: agent.as_ref().map(|a| a.brief.clone()),
         };
         Ok((request, agent))
     }

@@ -1225,7 +1225,7 @@ fn catalog_config_check_and_workers_read_the_file() {
 
 use std::time::Duration;
 
-use mandor_core::{AgentEvent, AuthMode, CliId, ContextRef, Route, TaskKind};
+use mandor_core::{AgentEvent, AuthMode, CliId, ContextRef, RoleBrief, Route, RunStatus, TaskKind};
 use mandor_runner::{Action, Finished, Runner, TaskRequest};
 
 /// A cheap Claude worker and a stronger Codex one, both for explore and edit.
@@ -1622,6 +1622,59 @@ good_at = ["explore"]
     assert!(run_dir.join("run-1").join("events.jsonl").is_file());
 }
 
+#[tokio::test]
+async fn a_role_warns_when_the_answer_skips_steps_or_does_not_say() {
+    let unsaid = "the answer does not say whether every step of the role Reviewer was done";
+    let skipped = "steps of the role Reviewer that were skipped: 4 (no tests)";
+    for (line, role, warning) in [
+        ("skipped: none\n", true, None),
+        ("skipped: None.\n", true, None),
+        ("", true, Some(unsaid)),
+        ("skipped: 4 (no tests)\n", true, Some(skipped)),
+        ("", false, None),
+    ] {
+        let mut env = Env::new();
+        env.set("ANTHROPIC_API_KEY", "sk-ant-test");
+        let answer = format!(
+            "<mandor-result>\nstatus: done\nsummary: ok\nfiles: none\n{line}</mandor-result>"
+        );
+        let fixture = env.bin.path().join("role.jsonl");
+        let output = serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": answer,
+        });
+        std::fs::write(&fixture, format!("{output}\n")).expect("fixture");
+        env.install_with(
+            "claude",
+            None,
+            0,
+            false,
+            serde_json::json!({ "fixture": fixture.to_string_lossy() }),
+        );
+        let runner = Runner::new(HostEnv::from_pairs(env.vars.clone()));
+        let mut req = request(&env, TaskKind::Review, None);
+        req.route = None;
+        req.role = role.then(|| RoleBrief {
+            name: "Reviewer".into(),
+            steps: vec!["Read every changed line.".into()],
+        });
+        let task = runner.prepare(req);
+        let Finished { result, .. } = runner
+            .execute_observed(task, std::future::pending(), |_| {})
+            .await;
+        assert_eq!(result.status, RunStatus::Ok, "{line:?}: {:?}", result.error);
+        let about_role: Vec<&str> = result
+            .warnings
+            .iter()
+            .map(String::as_str)
+            .filter(|w| w.contains("the role"))
+            .collect();
+        assert_eq!(about_role, Vec::from_iter(warning), "{line:?}");
+    }
+}
+
 fn request(env: &Env, kind: TaskKind, accept: Option<&str>) -> TaskRequest {
     TaskRequest {
         goal: "Look around".into(),
@@ -1644,6 +1697,7 @@ fn request(env: &Env, kind: TaskKind, accept: Option<&str>) -> TaskRequest {
         }),
         budget_usd: None,
         context: vec![],
+        role: None,
     }
 }
 

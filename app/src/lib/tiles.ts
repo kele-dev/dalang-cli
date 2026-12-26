@@ -35,12 +35,22 @@ export interface Tile<T> {
   tasks: T[];
 }
 
-const FITS: Record<Role, string[]> = {
+const FITS: Record<Exclude<Role, "custom">, string[]> = {
+  planner: ["explore", "research"],
   researcher: ["research", "explore"],
-  reviewer: ["review"],
-  tester: ["test"],
+  designer: ["edit"],
   coder: ["edit"],
+  debugger: ["edit"],
+  tester: ["test"],
+  reviewer: ["review"],
+  security: ["review"],
 };
+
+/** The task kinds that fit a helper's role; a custom one goes by whether it writes. */
+function fits(h: Helper): string[] {
+  if (h.role !== "custom") return FITS[h.role];
+  return h.custom?.writes ? ["edit"] : ["explore", "research"];
+}
 
 /**
  * One tile per helper, in the order of the Tim. A task from the window goes to its agent;
@@ -60,7 +70,7 @@ export function tilesOf<T extends TileTask>(helpers: Helper[], mentions: string[
       tile = tiles.find((t) => t.mention === task.agent);
       if (!tile) {
         const same = tiles.filter((t) => t.helper?.cli === task.agent);
-        tile = same.find((t) => t.helper && FITS[t.helper.role].includes(task.kind)) ?? same[0];
+        tile = same.find((t) => t.helper && fits(t.helper).includes(task.kind)) ?? same[0];
       }
     } else {
       tile = tiles.find((t) => t.mention === task.agent);

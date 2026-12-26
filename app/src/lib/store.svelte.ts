@@ -9,6 +9,7 @@ import {
   type ApprovalRequest,
   type Counts,
   type ChangeAction,
+  type Detection,
   type Project,
   type ProjectFileSuggestion,
   type Settings,
@@ -18,6 +19,7 @@ import {
   type TeamsView,
   type WriteMode,
   type WriteOutcome,
+  type Role,
 } from "./api";
 import { lang, mentionLabel, t } from "./i18n";
 import { applyLang } from "./i18n.svelte";
@@ -119,7 +121,7 @@ class AppStore {
   info: AppInfo | null = $state(null);
   error: string | null = $state(null);
   view: View = $state("conversation");
-  teams: TeamsView = $state({ teams: [], templates: [], mentions: [] });
+  teams: TeamsView = $state({ teams: [], templates: [], mentions: [], roles: [] });
   projects: Project[] = $state([]);
   current: string | null = $state(null);
   counts: Counts = $state({ running: 0, queued: 0, paused: false });
@@ -158,6 +160,11 @@ class AppStore {
   /** Goes up when the usage may have changed; the Usage page reloads then. */
   usageTick = $state(0);
   private usageRequest = 0;
+  /** What was found on this computer; the old answer stays while a new one loads. */
+  detection: Detection | null = $state(null);
+  detecting = $state(false);
+  detectError: string | null = $state(null);
+  private detectRequest = 0;
 
   get project(): Project | null {
     return this.projects.find((p) => p.path === this.current) ?? null;
@@ -166,6 +173,11 @@ class AppStore {
   get team(): Team | null {
     const id = this.project?.team_id;
     return id ? (this.teams.teams.find((t) => t.id === id) ?? null) : null;
+  }
+
+  /** The steps of a built-in role in the chosen language; none for a custom one. */
+  stepsOf(role: Role): string[] {
+    return this.teams.roles.find((r) => r.id === role)?.steps ?? [];
   }
 
   mentionsOf(teamId: string): string[] {
@@ -230,6 +242,20 @@ class AppStore {
     if (mine === this.usageRequest) this.usageToday = total;
   }
 
+  async detect() {
+    const mine = ++this.detectRequest;
+    this.detecting = true;
+    this.detectError = null;
+    try {
+      const found = await api.detect();
+      if (mine === this.detectRequest) this.detection = found;
+    } catch (e) {
+      if (mine === this.detectRequest) this.detectError = errorText(e);
+    } finally {
+      if (mine === this.detectRequest) this.detecting = false;
+    }
+  }
+
   /** Saves the app settings. A new language also reads again what Rust had worded. */
   async saveSettings(patch: Partial<Settings>) {
     if (!this.info) return;
@@ -272,6 +298,8 @@ class AppStore {
   async openFolder(path: string) {
     const p = await api.openProject(path);
     await this.loadProjects();
+    const only = this.teams.teams.length === 1 ? this.teams.teams[0] : undefined;
+    if (only && !this.projects.find((x) => x.path === p.path)?.team_id) await this.setTeam(only.id, p.path);
     await this.selectProject(p.path);
   }
 
@@ -410,10 +438,18 @@ class AppStore {
     await this.loadProjects();
   }
 
-  async setTeam(teamId: string | null) {
-    if (!this.current) return;
-    await api.setProjectTeam(this.current, teamId);
+  async setTeam(teamId: string | null, path = this.current) {
+    if (!path) return;
+    await api.setProjectTeam(path, teamId);
     await this.loadProjects();
+  }
+
+  /** Saves a new team and gives it to the folder that was open when this began. */
+  async adoptTeam(team: Team) {
+    const folder = this.current;
+    const saved = await api.saveTeam(team);
+    await this.loadTeams();
+    await this.setTeam(saved.id, folder);
   }
 
   async send(mention: string, goal: string, scope: string[] = [], context: TaskContextRef[] = []) {

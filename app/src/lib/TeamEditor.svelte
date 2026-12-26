@@ -1,23 +1,37 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import {
     ALL_CLIS,
     CLI_NAMES,
     ROLES,
     api,
     errorText,
+    helperLabel,
+    helperWrites,
     type AgentSpec,
+    type CustomRole,
+    type Helper,
+    type Role,
     type Slot,
     type Team,
     type TeamIssue,
   } from "./api";
-  import { lang, t } from "./i18n";
+  import { counted, lang, t } from "./i18n";
+  import { customMention } from "./roles";
   import { store } from "./store.svelte";
 
   let { initial, onDone }: { initial: Team; onDone: (saved: Team | null) => void } = $props();
 
   // A deep copy, so cancelling leaves the list as it was.
-  let draft: Team = $state(untrack(() => JSON.parse(JSON.stringify(initial)) as Team));
+  let draft: Team = $state(
+    untrack(() => {
+      const copy = JSON.parse(JSON.stringify(initial)) as Team;
+      for (const h of copy.helpers) if (h.role === "custom") h.custom ??= { name: "", writes: false, procedure: "" };
+      return copy;
+    }),
+  );
+  /** The custom texts of a helper while a built-in role is chosen; the saved team has none then. */
+  const kept = new WeakMap<Helper, CustomRole>();
   let issues: TeamIssue[] = $state([]);
   let error: string | null = $state(null);
   let saving = $state(false);
@@ -47,6 +61,29 @@
   function addHelper() {
     if (draft.helpers.length >= MAX_HELPERS) return;
     draft.helpers.push({ role: "reviewer", cli: "codex", auth: "api_key", model: null });
+  }
+
+  /** A custom role that starts as the helper's role now: same access, its steps one per line. */
+  function ownVersion(h: Helper, name = ""): CustomRole {
+    return { name, writes: helperWrites(h), procedure: store.stepsOf(h.role).join("\n") };
+  }
+
+  function chooseRole(h: Helper, role: Role) {
+    if (role === "custom") {
+      h.custom = kept.get(h) ?? ownVersion(h);
+    } else {
+      if (h.custom) kept.set(h, $state.snapshot(h.custom));
+      delete h.custom;
+    }
+    h.role = role;
+  }
+
+  /** Takes the steps that are shown; a name typed before stays. */
+  async function makeOwnVersion(h: Helper, index: number) {
+    h.custom = ownVersion(h, kept.get(h)?.name);
+    h.role = "custom";
+    await tick();
+    document.getElementById(`helper-${index}-name`)?.focus();
   }
 
   async function save() {
@@ -114,16 +151,14 @@
     <fieldset>
       <legend>{t("Agent", "Agen")} {i + 2}</legend>
       <div class="row">
-        <select bind:value={h.role} aria-label={t("Role", "Peran")}>
-          {#each ROLES as r (r.id)}
-            <option value={r.id} disabled={!r.available}>
-              {r.label}{r.available
-                ? r.writes
-                  ? t(" (writes, Claude Code or Codex)", " (menulis, Claude Code atau Codex)")
-                  : ""
-                : t(` (from ${r.since})`, ` (mulai ${r.since})`)}
-            </option>
-          {/each}
+        <select value={h.role} onchange={(e) => chooseRole(h, e.currentTarget.value as Role)} aria-label={t("Role", "Peran")}>
+          <optgroup label={t("Reads only", "Hanya membaca")}>
+            {#each ROLES.filter((r) => !r.writes) as r (r.id)}<option value={r.id}>{r.label}</option>{/each}
+          </optgroup>
+          <optgroup label={t("Writes files (Claude Code or Codex)", "Menulis file (Claude Code atau Codex)")}>
+            {#each ROLES.filter((r) => r.writes) as r (r.id)}<option value={r.id}>{r.label}</option>{/each}
+          </optgroup>
+          <option value="custom">{t("Custom role…", "Peran kustom…")}</option>
         </select>
         <select bind:value={h.cli} aria-label={t("CLI", "CLI")}>
           {#each ALL_CLIS as c (c)}<option value={c}>{CLI_NAMES[c]}</option>{/each}
@@ -142,6 +177,56 @@
         />
         <button class="small danger" onclick={() => draft.helpers.splice(i, 1)}>{t("Delete", "Hapus")}</button>
       </div>
+      {#if h.role !== "custom"}
+        {const steps = $derived(store.stepsOf(h.role))}
+        {#if steps.length}
+          <details>
+            <summary>
+              {t(
+                `How the ${helperLabel(h)} works: ${counted(steps.length, "step", "steps")}`,
+                `Cara kerja ${helperLabel(h)}: ${steps.length} langkah`,
+              )}
+            </summary>
+            <ol>
+              {#each steps as step, n (n)}<li>{step}</li>{/each}
+            </ol>
+            <button class="small" onclick={() => makeOwnVersion(h, i)}>{t("Make my own version", "Buat versiku sendiri")}</button>
+          </details>
+        {/if}
+      {:else if h.custom}
+        <div class="custom">
+          <label for="helper-{i}-name">{t("Role name", "Nama peran")}</label>
+          <input
+            id="helper-{i}-name"
+            maxlength="24"
+            placeholder={t("for example Release manager", "misalnya Manajer rilis")}
+            aria-describedby={h.custom.name.trim() ? `helper-${i}-call` : undefined}
+            bind:value={h.custom.name}
+          />
+          {#if h.custom.name.trim()}
+            <span class="muted small" id="helper-{i}-call">
+              {t("You call it with", "Panggil dengan")} <code>@{customMention(h.custom.name)}</code>
+            </span>
+          {/if}
+          <label for="helper-{i}-access">{t("Access", "Akses")}</label>
+          <select id="helper-{i}-access" bind:value={h.custom.writes}>
+            <option value={false}>{t("Reads only", "Hanya membaca")}</option>
+            <option value={true}>{t("Writes files (Claude Code or Codex)", "Menulis file (Claude Code atau Codex)")}</option>
+          </select>
+          <label for="helper-{i}-procedure">{t("Procedure, one step per line", "Prosedur, satu langkah per baris")}</label>
+          <textarea
+            id="helper-{i}-procedure"
+            rows="7"
+            aria-describedby="helper-{i}-hint"
+            bind:value={h.custom.procedure}></textarea>
+          <span class="muted small" id="helper-{i}-hint">
+            {t(
+              "Mandor numbers the steps, tells the agent to follow them in order, and warns you when it skips one.",
+              "Mandor memberi nomor, menyuruh agen mengikutinya sesuai urutan, dan memberi tahu kamu kalau ada yang dilewati.",
+            )}
+          </span>
+        </div>
+      {/if}
       {@render issueList({ kind: "helper", index: i })}
     </fieldset>
   {/each}
@@ -162,10 +247,19 @@
 <style>
   .editor { display: flex; flex-direction: column; gap: 12px; max-width: 860px; }
   .field { display: flex; flex-direction: column; gap: 4px; max-width: 360px; }
-  fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0; min-width: 0; }
   legend { color: var(--muted); padding: 0 4px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .row input { flex: 1; min-width: 240px; }
+  .row input { flex: 1; min-width: min(240px, 100%); }
+  select { max-width: 100%; }
+  details { margin-top: 8px; font-size: 13px; }
+  summary { cursor: pointer; }
+  ol { margin: 6px 0; padding-left: 20px; }
+  .custom { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 8px; max-width: 640px; }
+  .custom input, .custom textarea { align-self: stretch; min-width: 0; }
+  .custom textarea { resize: vertical; }
+  .custom label { margin-top: 6px; }
+  .custom .small { margin: 0; overflow-wrap: anywhere; }
   .issue { margin-top: 6px; font-size: 13px; }
   .issue.error > span:first-child { color: var(--bad); }
   .issue.note > span:first-child { color: var(--muted); }

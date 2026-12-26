@@ -10,8 +10,8 @@
     authLabel,
     CLI_NAMES,
     errorText,
-    roleLabel,
-    roleWrites,
+    helperLabel,
+    helperWrites,
     taskAgentLabel,
     WRITE_MODES,
     writeModeLabel,
@@ -20,7 +20,9 @@
   import { counted, mentionId, mentionLabel, number, t } from "./i18n";
   import { store } from "./store.svelte";
   import ProjectFileBanner from "./ProjectFileBanner.svelte";
+  import Starters from "./Starters.svelte";
   import TaskBlock from "./TaskBlock.svelte";
+  import TeamSetup from "./TeamSetup.svelte";
   import TerminalTiles from "./TerminalTiles.svelte";
   import { fromTerminal, termRunning } from "./termstate.svelte";
   import UndoList from "./UndoList.svelte";
@@ -66,7 +68,6 @@
 
   const mentions = $derived(store.team ? store.mentionsOf(store.team.id) : []);
   const live = $derived(store.liveForProject());
-  const firstName = $derived(mentionLabel(mentions[0] ?? ""));
   const word = $derived(wordAt(text, caret));
   const receiverName = $derived(receiver({ pick, entries: store.entries, mark, team: mentions }));
   // Who gets the text as it stands: the agent it starts with, else decision 11. A "/" text is a command.
@@ -79,7 +80,7 @@
     text.trim().startsWith("/") ? receiverName : badWord !== null ? null : (parsed.agent ?? receiverName),
   );
   const targetHelper = $derived(store.team?.helpers[mentions.indexOf(target ?? "")]);
-  const targetWrites = $derived(!!targetHelper && roleWrites(targetHelper.role));
+  const targetWrites = $derived(!!targetHelper && helperWrites(targetHelper));
   // Earlier tasks that go along; the line under the box counts at most 5.
   const context = $derived(contextRefs(store.entries, mark));
 
@@ -216,7 +217,7 @@
     if (!team) return "";
     const i = mentions.indexOf(mention);
     const h = team.helpers[i];
-    return h ? `${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}` : "";
+    return h ? `${helperLabel(h)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}` : "";
   }
 
   function note(lines: string[], error = false) {
@@ -352,7 +353,7 @@
         note([
           `${t("Main", "Utama")}: ${CLI_NAMES[team.main.cli]} · ${authLabel(team.main.auth)}`,
           ...team.helpers.map(
-            (h, i) => `@${mentionLabel(mentions[i] ?? "")}: ${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
+            (h, i) => `@${mentionLabel(mentions[i] ?? "")}: ${helperLabel(h)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
           ),
           t(
             "Change the mode on the Team page; Mandor checks the ToS every time a team is saved",
@@ -481,6 +482,23 @@
   function setPick(agent: string | null) {
     pick = agent;
     if (store.current) store.setPick(store.current, agent);
+  }
+
+  async function focusBox() {
+    await tick();
+    box?.focus();
+  }
+
+  async function useExample(value: string) {
+    setText(value);
+    await focusBox();
+    box?.setSelectionRange(value.length, value.length);
+  }
+
+  /** Puts the agent in front of the text; a first "@word" still being typed gives way. */
+  function addressTo(mention: string) {
+    const value = `@${mentionLabel(mention)} ${typingFirst ? "" : text.trimStart()}`;
+    void useExample(value);
   }
 
   function syncCaret() {
@@ -677,6 +695,13 @@
     document.querySelector<HTMLElement>("[data-after-forget]")?.focus();
   }
 
+  /** Closes the undo list. Focus that was in it goes to the composer; focus elsewhere stays. */
+  async function closeUndo() {
+    store.showUndo = false;
+    await tick();
+    if (document.activeElement === document.body) box?.focus();
+  }
+
   function handleEscape() {
     if (searching) {
       searching = false;
@@ -688,7 +713,7 @@
       return;
     }
     if (store.showUndo) {
-      store.showUndo = false;
+      void closeUndo();
       return;
     }
     const now = Date.now();
@@ -806,7 +831,7 @@
           Terminal{#if termRunning(store.current)}<span class="dot" aria-label={t("running", "berjalan")}></span>{/if}
         </button>
       </div>
-      <button class="small mode" title={t("Write mode (Shift+Tab)", "Mode tulis (Shift+Tab)")} onclick={cycleMode}>
+      <button class="small mode" title={`${WRITE_MODES.find((m) => m.id === writeMode)?.help ?? ""} (Shift+Tab)`} onclick={cycleMode}>
         {writeModeLabel(writeMode)}
       </button>
       <button class="small" title={t("Forget this folder and delete its local history", "Lupakan folder ini dan hapus riwayat lokalnya")} onclick={forgetCurrent}>{t("Forget folder", "Lupakan folder")}</button>
@@ -819,21 +844,13 @@
     {:else}
     <div class="transcript" bind:this={scroller}>
       <div class="column">
-      <ProjectFileBanner />
-      {#if !store.entries.length && !notes.length}
-        <div class="hint muted">
-          {#if store.team}
-            {t("Write", "Tulis")} <code>@{firstName}</code> {t("and then the task, for example", "lalu tugasnya, misalnya")}
-            <code>@{firstName} {t("review the last changes in this folder", "review perubahan terakhir di folder ini")}</code>.
-            {t("Type", "Ketik")} <code>/help</code> {t("for the commands.", "untuk perintah.")}
-            {t(
-              "The coder and the tester work in a copy of the repo, and their changes show as a diff you can apply, discard or undo.",
-              "Penulis kode dan penguji bekerja di salinan repo, lalu perubahannya tampil sebagai diff yang bisa kamu terapkan, buang atau undo.",
-            )}
-          {:else}
-            {t("Choose a team for this folder above, or set up a new one.", "Pilih Tim untuk folder ini di atas, atau susun yang baru.")}
-          {/if}
-        </div>
+      {#if !store.team}
+        {#key store.current}<TeamSetup onDone={focusBox} />{/key}
+      {:else}
+        <ProjectFileBanner />
+        {#if !store.entries.length && !notes.length}
+          <Starters team={store.team} {mentions} onPick={useExample} />
+        {/if}
       {/if}
       {#each store.entries as entry (entry.task_id)}
         <TaskBlock {entry} {expandAll} />
@@ -846,7 +863,7 @@
       </div>
     </div>
 
-    {#if store.showUndo}<UndoList />{/if}
+    {#if store.showUndo}<UndoList onClose={closeUndo} />{/if}
 
     <div class="inputwrap">
       <div class="column composer">
@@ -901,7 +918,12 @@
                 `membawa ${Math.min(5, context.length)} tugas sebelumnya, /${commandName("new")} untuk topik baru`,
               )}{/if}{#if !targetWrites && live.some((x) => x.phase === "running")}{" "}· {t("tasks still running are not included", "yang masih berjalan tidak ikut")}{/if}
           {:else}
-            {t("Write", "Tulis")} <code>@{mentionLabel(mentions[0] ?? t("role", "peran"))}</code> {t("first, or pick an agent with", "di depan, atau pilih agen dengan")} /{commandName("use")}
+            <span class="who">
+              {t("Who should do it?", "Siapa yang mengerjakan?")}
+              {#each mentions as m (m)}
+                <button class="small" onclick={() => addressTo(m)}>@{mentionLabel(m)}</button>
+              {/each}
+            </span>
           {/if}
         </div>
       {/if}
@@ -934,7 +956,6 @@
   .teambar label { display: flex; gap: 8px; align-items: center; color: var(--muted); }
   .right { margin-left: auto; }
   .transcript { overflow: auto; padding: 4px 20px 16px; min-height: 0; }
-  .hint { margin: 24px 0; }
   .note { margin: 12px 0; padding: 6px 10px; border: 1px dashed var(--line); border-radius: 6px; font-size: 13px; }
   .inputwrap { padding: 8px 20px 14px; }
   .box {
@@ -973,5 +994,6 @@
   .sug { display: flex; gap: 12px; width: 100%; text-align: left; background: transparent; border-color: transparent; }
   .sug.on { background: var(--panel); border-color: var(--line); }
   .recv { padding: 4px 4px 0; }
+  .who { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .small { font-size: 12px; padding: 2px 6px; }
 </style>

@@ -23,6 +23,10 @@ const AGENTS = [
   ["reviewer", "reviewer", "reviewer"],
   ["penguji", "tester", "penguji"],
   ["penulis", "coder", "penulis"],
+  ["perencana", "planner", "perencana"],
+  ["desainer", "designer", "desainer"],
+  ["debugger", "debugger", "debugger"],
+  ["auditor", "auditor", "auditor"],
   ["utama", "main", "utama"],
 ] as const;
 

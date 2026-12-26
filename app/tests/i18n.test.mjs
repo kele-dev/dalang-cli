@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { parse } from "svelte/compiler";
 import ts from "typescript";
 import { counted, date, mentionId, mentionLabel, number, setReader, t } from "../src/lib/i18n.ts";
+import { helperLabel, helperWrites, ROLES, taskAgentLabel } from "../src/lib/api.ts";
+import { customMention } from "../src/lib/roles.ts";
 import { commandId, commandName, historyLines, isRemoveWord, parseBudget, parseLine, scopeOf } from "../src/lib/recipient.ts";
 import { ago, clockDuration, shortDuration, taskStatus } from "../src/lib/tasks.ts";
 import { formatCost, formatDay, PERIODS } from "../src/lib/usage.ts";
@@ -38,6 +40,37 @@ test("a line typed with a name of either language goes to the stored agent", () 
     assert.deepStrictEqual(scopeOf("@coder @main @coder/x", TEAM), ["coder/x"]);
     assert.equal(parseLine("@coder go", ["reviewer"]).unknown, "coder");
   }
+});
+
+test("the new roles have labels and typed names in both languages", () => {
+  const added = ["planner", "designer", "debugger", "security"].map((id) => ROLES.find((r) => r.id === id));
+  assert.deepStrictEqual(both(() => added.map((r) => helperLabel({ role: r.id }))), [
+    ["Planner", "UI designer", "Debugger", "Security auditor"],
+    ["Perencana", "Desainer UI", "Debugger", "Auditor keamanan"],
+  ]);
+  const stored = added.map((r) => r.mention);
+  assert.deepStrictEqual(both(() => stored.map(mentionLabel)), [["planner", "designer", "debugger", "auditor"], stored]);
+  for (const [typed, agent] of [["planner", "perencana"], ["Designer2", "desainer2"], ["debugger", "debugger"], ["auditor", "auditor"], ["perencana", "perencana"]]) {
+    assert.equal(parseLine(`@${typed} go`, [...stored, "desainer2"]).agent, agent, typed);
+  }
+  assert.deepStrictEqual(ROLES.map((r) => r.id), ["planner", "researcher", "designer", "coder", "debugger", "tester", "reviewer", "security"]);
+});
+
+test("a custom role is shown by its name and writes when the user said so", () => {
+  const h = { role: "custom", custom: { name: " Release manager ", writes: true, procedure: "Check" } };
+  assert.deepStrictEqual(both(() => helperLabel(h)), ["Release manager", "Release manager"]);
+  assert.deepStrictEqual(both(() => helperLabel({ role: "custom" })), ["Custom", "Kustom"]);
+  assert.ok(helperWrites(h) && !helperWrites({ role: "custom" }) && !helperWrites({ role: "security" }));
+  assert.equal(customMention("  Release  manager "), "release-manager");
+  assert.equal(parseLine("@release-manager go", ["release-manager"]).agent, "release-manager");
+});
+
+test("an agent of a task from MCP has an @ unless it is a CLI", () => {
+  const shown = () => ["codex", "penulis2", "release-manager", "Claude Code"].map((agent) => taskAgentLabel({ agent, origin: "mcp" }));
+  assert.deepStrictEqual(both(shown), [
+    ["codex via MCP", "@coder2 via MCP", "@release-manager via MCP", "Claude Code via MCP"],
+    ["codex lewat MCP", "@penulis2 lewat MCP", "@release-manager lewat MCP", "Claude Code lewat MCP"],
+  ]);
 });
 
 test("both names of a command work; the list shows the chosen one", () => {

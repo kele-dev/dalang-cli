@@ -166,7 +166,7 @@
       {#if store.view === "conversation"}
         <Conversation onPickFolder={pickFolder} />
       {:else if store.view === "teams"}
-        <Teams />
+        <Teams onPickFolder={pickFolder} />
       {:else if store.view === "workers"}
         <Workers />
       {:else if store.view === "usage"}
@@ -186,7 +186,7 @@
 </div>
 
 {#if store.showFirstRun}
-  <FirstRun />
+  <FirstRun onPickFolder={pickFolder} />
 {:else if store.confirmQuit}
   <ConfirmQuit />
 {/if}

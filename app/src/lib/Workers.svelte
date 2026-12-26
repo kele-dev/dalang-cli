@@ -1,29 +1,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, errorText, type Detection } from "./api";
   import { lang, t } from "./i18n";
+  import { store } from "./store.svelte";
   import WorkerTable from "./WorkerTable.svelte";
-
-  let detection: Detection | null = $state(null);
-  let error: string | null = $state(null);
-  let loading = $state(false);
-
-  async function load() {
-    loading = true;
-    error = null;
-    try {
-      detection = await api.detect();
-    } catch (e) {
-      error = errorText(e);
-    } finally {
-      loading = false;
-    }
-  }
 
   // Again in a new language: the texts of the login modes come from Rust.
   $effect(() => {
     void lang();
-    untrack(() => void load());
+    untrack(() => void store.detect());
   });
 </script>
 
@@ -35,11 +19,11 @@
         "Mandor mencari CLI di PATH, mengecek apakah API key ada di environment atau Credential Manager tanpa membaca isinya, dan hanya melihat apakah file login CLI ada. Mode login ditandai menurut tabel ToS.",
       )}
     </p>
-    <button onclick={load} disabled={loading}>{loading ? t("Checking…", "Memeriksa…") : t("Check again", "Periksa lagi")}</button>
+    <button onclick={() => store.detect()} disabled={store.detecting}>{store.detecting ? t("Checking…", "Memeriksa…") : t("Check again", "Periksa lagi")}</button>
   </div>
-  {#if error}<p class="bad" role="alert">{error}</p>{/if}
-  {#if detection}
-    <WorkerTable report={detection.report} {detection} />
+  {#if store.detectError}<p class="bad" role="alert">{store.detectError}</p>{/if}
+  {#if store.detection}
+    <WorkerTable report={store.detection.report} detection={store.detection} />
   {/if}
 </div>
 

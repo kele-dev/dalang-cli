@@ -89,6 +89,8 @@ pub struct Classified {
     pub summary: String,
     pub summary_source: SummarySource,
     pub files: Vec<String>,
+    /// See [`crate::prompt::ResultBlock::skipped`].
+    pub skipped: Option<String>,
 }
 
 /// Decides the outcome of a run. Order matters: a stop by Mandor wins over what the
@@ -181,6 +183,7 @@ pub fn classify(d: &Decoded, exit: ExitInfo, stop: StopReason) -> Classified {
         summary,
         summary_source,
         files,
+        skipped: block.and_then(|b| b.skipped),
     }
 }
 

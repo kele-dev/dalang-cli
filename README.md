@@ -448,7 +448,8 @@ CLI's MCP session. There is no setup and no setting.
 
 ### Safe writes
 
-A task that writes (`edit` for the Coder role, `test` for the Tester role) never
+A task that writes (`edit` for the Coder, UI designer, Debugger and custom roles that write,
+`test` for the Tester) never
 touches your folder while it runs:
 
 1. Mandor makes a git worktree in its data folder (`wt/<id>`) from your current work:
@@ -615,6 +616,10 @@ work in both languages:
 | `@researcher` | `@peneliti` |
 | `@reviewer` | `@reviewer` |
 | `@tester` | `@penguji` |
+| `@planner` | `@perencana` |
+| `@designer` | `@desainer` |
+| `@debugger` | `@debugger` |
+| `@auditor` | `@auditor` |
 | `@coder`, `@coder2` | `@penulis`, `@penulis2` |
 | `@main` | `@utama` |
 | `/use` | `/pakai` |
@@ -629,21 +634,33 @@ The other commands have one name. `remove` and `hapus` both clear a setting.
 
 ### What the app does in v0.2
 
-- **First run.** Mandor lists the five worker CLIs it finds on PATH with their versions, and
-  marks every CLI and login mode as allowed or refused by the ToS table. For API key mode it
-  only checks that a key is set; for Codex and Claude Code it only checks that the CLI's own
-  login file exists. It never opens a credential.
+- **First run.** The window says what Mandor does and which CLIs it finds on PATH, with their
+  versions and whether Codex and Claude Code are signed in, then opens the folder picker. Every
+  CLI and login mode, allowed or refused by the ToS table, is under *Login modes and rules*.
+  For API key mode Mandor only checks that a key is set; for Codex and Claude Code it only
+  checks that the CLI's own login file exists. It never opens a credential.
 - **Team.** One main agent (Claude Code or Codex) and up to three helper agents, each with a
-  CLI, login mode, model and role: Researcher (research) and Reviewer (review) read; Tester
-  (test) and Coder (edit) write, on Claude Code or Codex only, through
-  [safe writes](#safe-writes). Ready-made templates help. The ToS table is checked while you
-  put the Team together, and a Team that breaks a rule cannot be saved:
+  CLI, login mode, model and role: Planner, Researcher, Reviewer and Security auditor read;
+  UI designer, Coder, Debugger and Tester write, on Claude Code or Codex only, through
+  [safe writes](#safe-writes). Ready-made templates help: a folder without a team suggests the
+  one that needs the least setup on this computer and says what is missing, and a folder opened
+  with the picker gets your team by itself when there is only one. There are also
+  templates for a new feature, a bug fix and the check before a release. The ToS table is checked
+  while you put the Team together, and a Team that breaks a rule cannot be saved:
   - a Claude subscription only as the main agent, which you use yourself in the real Claude
     Code (v0.4); never as a helper Mandor starts (use an API key, or Claude Code's own
     subagents);
   - one Codex subscription per Team, main agent included;
   - OpenCode and omp with an API key only; Antigravity with its own login only (opt-in);
   - no subscription mode when the table is older than 90 days or `CI` is set.
+- **Roles with a procedure (unreleased).** Each role has a procedure of six steps, shown in the
+  team editor under *How the Reviewer works*. The worker gets it in its prompt and must follow it
+  in order. A task outside the role is left out or ends as blocked. The worker must say which
+  steps it skipped, and Mandor shows that as a warning. *Custom role…* or *Make my own version*
+  makes your own: a name (it is called with `@release-manager`), access (reads only or writes
+  files) and one step per line (at most 20). Mandor enforces reading and writing; the procedure
+  is an instruction, and the warning relies on the worker's own report. Tasks from
+  `mandor run`, and MCP tasks that name no agent, have no role.
 - **Project folders.** Each folder remembers the Team it used last. Teams and folders are kept
   in `app.json` in Mandor's data folder, never in the repository.
 - **Three columns.** The left sidebar lists your folders with their tasks, newest first, each

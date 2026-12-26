@@ -124,20 +124,25 @@ fn helpers_of(team: &Team) -> Vec<TeamAgent> {
     team::helper_mentions(team)
         .into_iter()
         .zip(&team.helpers)
-        .map(|(mention, helper)| TeamAgent {
-            name: team::mention_label(&mention),
-            id: mention,
-            team_id: team.id.clone(),
-            kind: helper.role.task_kind(),
-            cli: helper.agent.cli,
-            model: helper
-                .agent
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_string),
-            auth: helper.agent.auth,
+        .map(|(mention, helper)| {
+            let brief = helper.brief();
+            TeamAgent {
+                name: team::mention_label(&mention),
+                id: mention,
+                team_id: team.id.clone(),
+                role: brief.name.clone(),
+                brief,
+                kind: helper.task_kind(),
+                cli: helper.agent.cli,
+                model: helper
+                    .agent
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string),
+                auth: helper.agent.auth,
+            }
         })
         .collect()
 }
@@ -394,6 +399,7 @@ mod tests {
     fn team() -> Team {
         let reviewer = |cli, auth, model| Helper {
             role: Role::Reviewer,
+            custom: None,
             agent: agent_spec(cli, auth, model),
         };
         Team {
@@ -435,6 +441,8 @@ mod tests {
                     name: "reviewer2".into(),
                     id: "reviewer2".into(),
                     team_id: "t1".into(),
+                    role: "Reviewer".into(),
+                    brief: teams[0].helpers[1].brief(),
                     kind: TaskKind::Review,
                     cli: CliId::Codex,
                     model: Some("gpt-x".into()),

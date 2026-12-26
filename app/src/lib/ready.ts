@@ -1,0 +1,50 @@
+// What an agent still needs before it can work, from what detection found on this computer.
+// Pure functions: no Svelte, only types, so node can test them (tests/ready.test.mjs).
+import type { AgentSpec, Detection, Team, Template } from "./api.ts";
+
+export type Need = "ready" | "install" | "login" | "mode";
+export interface AgentState {
+  need: Need;
+  /** Rust's explanation of the login mode, in the window's language. */
+  text: string | null;
+}
+
+/** null while nothing is known yet. */
+export function agentState(a: AgentSpec, d: Detection | null, isMain = false): AgentState | null {
+  if (!d) return null;
+  if (!d.report.workers.find((w) => w.cli === a.cli)?.installed) return { need: "install", text: null };
+  const cli = d.clis.find((c) => c.cli === a.cli);
+  if (a.auth === "subscription") {
+    if (cli?.saved_login === false) return { need: "login", text: null };
+    // The refusal in `modes` is about helpers; the user runs the main agent.
+    if (isMain) return { need: "ready", text: null };
+  }
+  const mode = cli?.modes.find((m) => m.auth === a.auth);
+  return { need: mode && !mode.usable ? "mode" : "ready", text: mode?.text ?? null };
+}
+
+const COST: Record<Need, number> = { install: 3, login: 1, mode: 1, ready: 0 };
+
+/** The template that needs the least extra setup; the first one of equals. */
+export function bestTemplate(templates: Template[], d: Detection | null): Template | null {
+  const cost = ({ team }: Template) =>
+    [agentState(team.main, d, true), ...team.helpers.map((h) => agentState(h, d))].reduce(
+      (sum, s) => sum + (s ? COST[s.need] : 0),
+      0,
+    );
+  let best: Template | null = null;
+  for (const tpl of templates) if (!best || cost(tpl) < cost(best)) best = tpl;
+  return best;
+}
+
+/** Whether helper `index` may be offered the user's own Codex login instead of an API key. */
+export function canUseLogin(team: Team, index: number, d: Detection | null): boolean {
+  const h = team.helpers[index];
+  if (!d || !h || h.cli !== "codex" || h.auth !== "api_key" || agentState(h, d)?.need !== "mode") return false;
+  const codex = d.clis.find((c) => c.cli === "codex");
+  return (
+    codex?.saved_login === true &&
+    codex.modes.some((m) => m.auth === "subscription" && m.usable) &&
+    ![team.main, ...team.helpers].some((a) => a.cli === "codex" && a.auth === "subscription")
+  );
+}

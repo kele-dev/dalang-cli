@@ -1,10 +1,20 @@
 // Typed wrappers around the commands in app/src-tauri/src/commands.rs.
 import { invoke } from "@tauri-apps/api/core";
-import { isAgentName, mentionLabel, t, type Lang } from "./i18n";
+import { mentionLabel, t, type Lang } from "./i18n.ts";
 
 export type CliId = "claude" | "codex" | "agy" | "opencode" | "omp";
 export type AuthMode = "api_key" | "subscription";
-export type Role = "researcher" | "reviewer" | "tester" | "coder";
+/** In the order of the window and of `Role::ALL` in mandor-core; "custom" is one the user wrote. */
+export type Role =
+  | "planner"
+  | "researcher"
+  | "designer"
+  | "coder"
+  | "debugger"
+  | "tester"
+  | "reviewer"
+  | "security"
+  | "custom";
 
 export const CLI_NAMES: Record<CliId, string> = {
   claude: "Claude Code",
@@ -15,23 +25,26 @@ export const CLI_NAMES: Record<CliId, string> = {
 };
 export const ALL_CLIS: CliId[] = ["claude", "codex", "agy", "opencode", "omp"];
 
-/** The labels are getters: they follow the language. `mention` is the stored name. */
+/** The built-in roles. The labels are getters: they follow the language. `mention` is the stored name. */
 export const ROLES: {
-  id: Role;
+  id: Exclude<Role, "custom">;
   readonly label: string;
   mention: string;
-  available: boolean;
-  since: string;
   writes: boolean;
 }[] = [
-  { id: "researcher", get label() { return t("Researcher", "Peneliti"); }, mention: "peneliti", available: true, since: "v0.2", writes: false },
-  { id: "reviewer", label: "Reviewer", mention: "reviewer", available: true, since: "v0.2", writes: false },
-  { id: "tester", get label() { return t("Tester", "Penguji"); }, mention: "penguji", available: true, since: "v0.3", writes: true },
-  { id: "coder", get label() { return t("Coder", "Penulis kode"); }, mention: "penulis", available: true, since: "v0.3", writes: true },
+  { id: "planner", get label() { return t("Planner", "Perencana"); }, mention: "perencana", writes: false },
+  { id: "researcher", get label() { return t("Researcher", "Peneliti"); }, mention: "peneliti", writes: false },
+  { id: "designer", get label() { return t("UI designer", "Desainer UI"); }, mention: "desainer", writes: true },
+  { id: "coder", get label() { return t("Coder", "Penulis kode"); }, mention: "penulis", writes: true },
+  { id: "debugger", label: "Debugger", mention: "debugger", writes: true },
+  { id: "tester", get label() { return t("Tester", "Penguji"); }, mention: "penguji", writes: true },
+  { id: "reviewer", label: "Reviewer", mention: "reviewer", writes: false },
+  { id: "security", get label() { return t("Security auditor", "Auditor keamanan"); }, mention: "auditor", writes: false },
 ];
 /** Roles that write run on Claude Code or Codex only. */
 export const WRITE_CLIS: CliId[] = ["claude", "codex"];
-export const roleWrites = (r: Role) => ROLES.find((x) => x.id === r)?.writes ?? false;
+export const helperWrites = (h: Pick<Helper, "role" | "custom">) =>
+  h.role === "custom" ? !!h.custom?.writes : (ROLES.find((x) => x.id === h.role)?.writes ?? false);
 
 /** What tasks that write may do in a folder (Shift+Tab). */
 export type WriteMode = "read_only" | "approve" | "auto";
@@ -54,11 +67,14 @@ export const WRITE_MODES: { id: WriteMode; readonly label: string; readonly help
   {
     id: "read_only",
     get label() { return t("read only", "baca saja"); },
-    get help() { return t("Tasks for the Coder and the Tester are not sent", "Tugas untuk Penulis kode dan Penguji tidak dikirim"); },
+    get help() { return t("Tasks for roles that write files are not sent", "Tugas untuk peran yang menulis file tidak dikirim"); },
   },
 ];
 export const writeModeLabel = (m: WriteMode) => WRITE_MODES.find((x) => x.id === m)?.label ?? m;
-export const roleLabel = (r: Role) => ROLES.find((x) => x.id === r)?.label ?? r;
+export const helperLabel = (h: Pick<Helper, "role" | "custom">) =>
+  h.role === "custom"
+    ? h.custom?.name.trim() || t("Custom", "Kustom")
+    : (ROLES.find((x) => x.id === h.role)?.label ?? h.role);
 export const authLabel = (m: AuthMode | string) => (m === "api_key" ? "API key" : t("Subscription", "Langganan"));
 
 export interface Settings {
@@ -128,8 +144,16 @@ export interface AgentSpec {
   auth: AuthMode;
   model: string | null;
 }
+/** A role the user wrote; it lives in its helper. `procedure` has one step per line. */
+export interface CustomRole {
+  name: string;
+  writes: boolean;
+  procedure: string;
+}
 export interface Helper extends AgentSpec {
   role: Role;
+  /** Only for the role "custom". */
+  custom?: CustomRole | null;
 }
 export interface Team {
   schema: string;
@@ -155,6 +179,8 @@ export interface TeamsView {
   teams: Team[];
   templates: Template[];
   mentions: [string, string[]][];
+  /** The procedure of each built-in role, in the chosen language. */
+  roles: { id: Role; steps: string[] }[];
 }
 
 export interface Project {
@@ -452,11 +478,12 @@ export function folderName(path: string): string {
 
 /**
  * The shown name of an agent in a task: `@<agent>`, or `@<agent> via MCP` for a task a main CLI started
- * that names an agent of the team, else `<agent> via MCP`.
+ * that names an agent of the team. One that names only a CLI (its id or name) is `<CLI> via MCP`.
  */
 export function taskAgentLabel(x: { agent: string; origin?: "app" | "mcp" }): string {
   if (x.origin !== "mcp") return `@${mentionLabel(x.agent)}`;
-  const who = isAgentName(x.agent) ? `@${mentionLabel(x.agent)}` : x.agent;
+  const cli = (ALL_CLIS as string[]).includes(x.agent) || Object.values(CLI_NAMES).includes(x.agent);
+  const who = cli ? x.agent : `@${mentionLabel(x.agent)}`;
   return t(`${who} via MCP`, `${who} lewat MCP`);
 }
 

@@ -10,7 +10,7 @@ use mandor_core::ContextRef;
 use mandor_core::WorkerResult;
 use mandor_core::policy::POLICY_CHECKED_ON;
 use mandor_core::project_file::{self, ProjectFile};
-use mandor_core::team::{self, Team, TeamIssue, Template};
+use mandor_core::team::{self, Helper, Role, Team, TeamIssue, Template};
 use mandor_core::write::WriteOutcome;
 use mandor_core::{set_lang, tr};
 use mandor_runner::Action;
@@ -141,6 +141,25 @@ pub(crate) struct TeamsView {
     templates: Vec<Template>,
     /// The `@` names of each Tim's helpers, by Tim id.
     mentions: Vec<(String, Vec<String>)>,
+    /// The built-in roles with their procedure, in the language of the window.
+    roles: Vec<RoleView>,
+}
+
+#[derive(Debug, Serialize)]
+struct RoleView {
+    id: Role,
+    steps: Vec<&'static str>,
+}
+
+fn role_views() -> Vec<RoleView> {
+    Role::ALL
+        .into_iter()
+        .filter(|role| *role != Role::Custom)
+        .map(|id| RoleView {
+            id,
+            steps: id.steps().iter().map(|(en, id)| tr(en, id)).collect(),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -154,6 +173,7 @@ pub(crate) fn list_teams(state: State<'_, AppState>) -> TeamsView {
         teams,
         templates: team::templates(),
         mentions,
+        roles: role_views(),
     }
 }
 
@@ -170,6 +190,7 @@ pub(crate) fn save_team(state: State<'_, AppState>, mut team: Team) -> Result<Te
     team.name = team.name.trim().to_string();
     for h in &mut team.helpers {
         h.agent.model = clean_model(h.agent.model.take());
+        clean_custom_role(h);
     }
     team.main.model = clean_model(team.main.model.take());
     let issues = team::check_team(&team, engine::policy_ctx(&state.engine.runner()));
@@ -198,6 +219,15 @@ pub(crate) fn delete_team(state: State<'_, AppState>, id: String) -> Result<(), 
     let mut c = state.config_mut();
     c.delete_team(&id);
     state.save(&c)
+}
+
+/// Keeps the written role only on a helper with the custom role, with its name trimmed.
+fn clean_custom_role(helper: &mut Helper) {
+    if helper.role != Role::Custom {
+        helper.custom = None;
+    } else if let Some(custom) = helper.custom.as_mut() {
+        custom.name = custom.name.trim().to_string();
+    }
 }
 
 fn clean_model(m: Option<String>) -> Option<String> {

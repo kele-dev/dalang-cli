@@ -85,7 +85,9 @@
       <ChangeActions {taskId} {write} />
     </div>
   </div>
-  <div class="body">
+  <!-- The diff is drawn in a shadow root that the check cannot see; the body must stay reachable by keyboard. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="body" tabindex="0" role="region" aria-label={t("Diff", "Diff")}>
     {#if error}
       <div class="bad" role="alert">{error}</div>
     {:else if patch === null}

@@ -182,6 +182,10 @@ src=$(find "$tmp/x" -type f -name "$BIN" | head -n 1)
 [ -n "$src" ] || fail "the archive has no '$BIN' binary"
 
 dir="${MANDOR_INSTALL_DIR:-$HOME/.local/bin}"
+case "$dir" in
+    *'
+'*) fail "MANDOR_INSTALL_DIR must not contain a line break" ;;
+esac
 mkdir -p "$dir" || fail "could not create $(tilde "$dir")"
 [ -w "$dir" ] || fail "$(tilde "$dir") is not writable. Set MANDOR_INSTALL_DIR to a folder you own"
 dest="$dir/$BIN"
@@ -199,10 +203,13 @@ case ":$PATH:" in
             fish) rc="$HOME/.config/fish/config.fish" ;;
             *) rc="$HOME/.profile" ;;
         esac
+        # Escape the folder so the profile does not expand $dir (a $(...) or backtick would run).
         if [ "$shell_name" = "fish" ]; then
-            line="fish_add_path \"$dir\""
+            esc_dir=$(printf '%s\n' "$dir" | LC_ALL=C sed 's/[\\"$]/\\&/g')
+            line="fish_add_path \"$esc_dir\""
         else
-            line="export PATH=\"$dir:\$PATH\""
+            esc_dir=$(printf '%s\n' "$dir" | LC_ALL=C sed 's/[\\"$`]/\\&/g')
+            line="export PATH=\"$esc_dir:\$PATH\""
         fi
         if [ -n "${MANDOR_NO_MODIFY_PATH:-}" ]; then
             warn "$(tilde "$dir") is not on your PATH. add this line to $(tilde "$rc"):"

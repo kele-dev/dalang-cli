@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mandor_adapters::HostEnv;
-use mandor_core::{AgentEvent, ApplyState, AuthMode, CliId, TaskKind, WriteOutcome};
+use mandor_core::{AgentEvent, ApplyState, AuthMode, CliId, RoleBrief, TaskKind, WriteOutcome};
 use mandor_mcp::{MandorServer, TaskHost, TeamAgent};
 use mandor_runner::{Finished, Runner, Task, TaskRequest};
 use rmcp::ServiceExt;
@@ -622,6 +622,11 @@ fn team_of_two() -> Vec<TeamAgent> {
         name: name.to_string(),
         id: name.to_string(),
         team_id: "team-1".to_string(),
+        role: "Reviewer".to_string(),
+        brief: RoleBrief {
+            name: "Reviewer".to_string(),
+            steps: vec!["Read every changed line.".to_string()],
+        },
         kind: TaskKind::Review,
         cli,
         model: model.map(str::to_string),
@@ -692,6 +697,32 @@ async fn a_named_agent_brings_its_cli_model_and_login() {
             Some("gpt-x".to_string()),
             AuthMode::ApiKey
         )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_task_for_an_agent_has_a_role_in_its_spec() {
+    let env = Env::new();
+    env.install("codex", Some("codex/read_only_ok.jsonl"), 0, false);
+    let (_queued, client) = connect_team(&env).await;
+    let mut roles = Vec::new();
+    for (field, value) in [("agent", "reviewer2"), ("worker", "codex")] {
+        let mut args = json!({ "goal": "Review", "kind": "review", "wait_secs": 60 });
+        args[field] = json!(value);
+        let v = structured(&call(&client, "mandor_delegate", args).await);
+        assert_eq!(v["status"], "ok", "{v}");
+        let id = v["task_id"].as_str().expect("task id");
+        let spec = env._data.path().join("runs").join(id).join("spec.json");
+        let spec: Value =
+            serde_json::from_str(&std::fs::read_to_string(spec).expect("spec.json")).expect("json");
+        roles.push(spec["role"].clone());
+    }
+    assert_eq!(
+        roles,
+        [
+            json!({ "name": "Reviewer", "steps": ["Read every changed line."] }),
+            Value::Null
+        ]
     );
 }
 
@@ -794,16 +825,16 @@ async fn workers_list_the_team_of_the_folder() {
     assert_eq!(
         structured(&r)["team"],
         json!([
-            { "name": "reviewer", "kind": "review", "cli": "agy", "model": null,
-              "auth": "subscription" },
-            { "name": "reviewer2", "kind": "review", "cli": "codex", "model": "gpt-x",
-              "auth": "api_key" }
+            { "name": "reviewer", "role": "Reviewer", "kind": "review", "cli": "agy",
+              "model": null, "auth": "subscription" },
+            { "name": "reviewer2", "role": "Reviewer", "kind": "review", "cli": "codex",
+              "model": "gpt-x", "auth": "api_key" }
         ])
     );
     assert!(
         text(&r).contains(
-            "Team of this folder:\n- @reviewer: review, agy, subscription\n\
-             - @reviewer2: review, codex, api_key"
+            "Team of this folder:\n- @reviewer: Reviewer, review, agy, subscription\n\
+             - @reviewer2: Reviewer, review, codex, api_key"
         ),
         "{}",
         text(&r)

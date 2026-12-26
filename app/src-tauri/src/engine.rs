@@ -421,12 +421,12 @@ impl Engine {
             .helpers
             .get(index)
             .ok_or_else(|| tr!("agent not found", "agen tidak ditemukan"))?;
-        let writes = helper.role.writes();
+        let writes = helper.writes();
         if writes && options.mode == WriteMode::ReadOnly {
             return Err(tr!(
                 "This folder is read only, so the task for the {} was not sent. Press Shift+Tab to change the mode",
                 "Folder ini dalam mode baca saja, jadi tugas untuk {} tidak dikirim. Tekan Shift+Tab untuk mengganti mode",
-                helper.role.label()
+                helper.label()
             ));
         }
         let setup = if writes { options.setup.clone() } else { None };
@@ -449,7 +449,7 @@ impl Engine {
         let runner = self.runner();
         let mut task = runner.prepare(TaskRequest {
             goal: goal.clone(),
-            kind: helper.role.task_kind(),
+            kind: helper.task_kind(),
             cli: helper.agent.cli,
             model: helper
                 .agent
@@ -460,7 +460,7 @@ impl Engine {
                 .map(str::to_string),
             auth: helper.agent.auth,
             cwd: Some(project.clone()),
-            timeouts: task_timeouts(helper.role.task_kind(), options.limit_minutes),
+            timeouts: task_timeouts(helper.task_kind(), options.limit_minutes),
             origin: Origin::App,
             // Experimental adapters run only when turned on in Settings, which sets
             // MANDOR_EXPERIMENTAL for the runner; a task cannot turn them on by itself.
@@ -472,6 +472,7 @@ impl Engine {
             route: None,
             budget_usd: options.budget_usd,
             context: options.context,
+            role: Some(helper.brief()),
         });
         let info = TaskInfo {
             task_id: task.task_id().to_string(),

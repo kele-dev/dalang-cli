@@ -56,6 +56,7 @@ input, select, textarea {
   padding: 4px 8px;
 }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 code, .mono { font-family: var(--mono); font-size: 13px; }
 h1, h2, h3 { margin: 0 0 8px; font-weight: 600; }
@@ -83,6 +84,7 @@ button.icon-btn {
 }
 button.icon-btn:hover:not(:disabled), button.icon-btn.on { color: var(--text); background: var(--panel-2); border-color: var(--line); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+[tabindex="0"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .page { padding: 16px; overflow: auto; flex: 1; min-height: 0; }
 .modal-back {
   position: fixed;

@@ -4,6 +4,17 @@
 
 ### Added
 
+- Four new roles: Planner, UI designer, Debugger and Security auditor. Each role has a procedure
+  of six steps, shown in the team editor under "How the Reviewer works". The worker gets the
+  procedure in its prompt and must follow it in order. A task outside the role is left out or
+  ends as blocked. The worker says which steps it skipped, and Mandor shows that as a warning.
+  Mandor enforces reading and writing; the procedure is an instruction, and the warning relies on
+  the worker's own report.
+- Custom roles: "Custom role..." or "Make my own version" in the team editor makes your own role,
+  with a name (called with `@release-manager`), access (reads only or writes files) and one step
+  per line (at most 20). Three new team templates: New feature, Bug fix and Before a release.
+- An older version of the app cannot read teams that use a new role. It sets `app.json` aside as
+  `app.json.broken` and starts without teams, so do not go back to an older version after using one.
 - The main agent in the **Terminal** tab knows the folder's team (Windows). Write "ask @reviewer
   to review the last commit" and the task goes to that agent, with its CLI, model and login,
   and shows in its tile. Nothing has to be set up: the app connects Claude Code or Codex for
@@ -70,6 +81,10 @@
 
 ### Changed
 
+- First use goes folder, team, task: the first-run window shows what is ready and opens the
+  folder picker, a folder without a team suggests one and says which CLI, login or API key is
+  missing, an empty conversation offers example tasks, and a folder opened with the picker gets
+  the team when there is only one.
 - `--cli` is no longer required: `auto` is the default. `worker` is optional in MCP
   (`mandor_delegate`, `mandor_fanout`), with `auto` as the default.
 - A task that writes is refused when its git repository keeps its files in another folder

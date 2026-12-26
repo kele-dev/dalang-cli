@@ -6,6 +6,7 @@
   import type { FileDiff as PierreFileDiff, FileDiffMetadata } from "@pierre/diffs";
   import { lang, t } from "../i18n";
   import { canHighlight } from "./langs";
+  import { scrollable } from "../ui/scrollable";
 
   let {
     patch,
@@ -143,7 +144,7 @@
 
 {#if failed}
   <div class="muted note">{t("The diff viewer could not load", "Penampil diff tidak bisa dimuat")} ({failed}). {t("Here is the diff without syntax colors.", "Ini diff-nya tanpa warna sintaks.")}</div>
-  <pre class="plain mono">{#each patch.split("\n") as l, i (i)}<span class={lineClass(l)}>{l}
+  <pre class="plain mono" {@attach scrollable(t("Diff", "Diff"))}>{#each patch.split("\n") as l, i (i)}<span class={lineClass(l)}>{l}
 </span>{/each}</pre>
 {:else}
   {#if loading}<div class="muted note">{t("Loading the diff…", "Memuat diff…")}</div>{/if}
