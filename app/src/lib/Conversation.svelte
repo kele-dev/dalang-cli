@@ -752,10 +752,10 @@
     suggestIndex = 0;
   });
 
-  // Returning from the Terminal tab puts the caret back in the composer, unless a panel
-  // is opening and taking focus.
+  // Returning from the Terminal tab puts the caret back in the composer. The panel state is
+  // not read here: closing the panel must leave focus on its toggle.
   $effect(() => {
-    if (store.centerTab === "chat" && !store.panelOpen) void tick().then(() => box?.focus());
+    if (store.centerTab === "chat") void tick().then(() => box?.focus());
   });
 </script>
 

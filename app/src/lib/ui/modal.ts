@@ -1,3 +1,5 @@
+import { tick } from "svelte";
+
 // Keeps keyboard focus inside a modal dialog and closes it on Escape.
 export function modal(node: HTMLElement, opts: { onEscape: () => void }) {
   const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -66,6 +68,9 @@ export function modal(node: HTMLElement, opts: { onEscape: () => void }) {
     document.removeEventListener("keydown", onKey, true);
     document.removeEventListener("focusin", onFocusIn);
     document.removeEventListener("pointerdown", onPointerDown, true);
-    if (previous?.isConnected) previous.focus();
+    // The page behind stays inert until this update ends, and an inert element refuses focus.
+    void tick().then(() => {
+      if (previous?.isConnected && document.activeElement === document.body) previous.focus();
+    });
   };
 }
