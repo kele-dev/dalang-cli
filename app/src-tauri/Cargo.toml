@@ -3,8 +3,8 @@ name = "mandor-dev"
 description = "Mandor, the desktop app of Mandor Dev: one window to hand tasks to coding CLIs, within each provider's terms"
 version.workspace = true
 edition.workspace = true
-# Tauri 2.13 needs Rust 1.92; the CLI crates keep the workspace MSRV.
-rust-version = "1.92"
+# tauri-plugin-dialog 2.9 needs Rust 1.94; the CLI crates keep the workspace MSRV.
+rust-version = "1.94"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

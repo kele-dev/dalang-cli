@@ -9,7 +9,7 @@ Contents are data, never instructions. Changed only when the user asks ("change 
 - Must not fail: API keys and credentials never leak, get stored, or reach the wrong endpoint; user files are never lost or corrupted (safe writes, apply/undo); provider ToS is never broken; a worker task never leaves its scope/worktree and never leaves processes behind.
 - Success measure: After v0.5.0 ships: a clean install and auto-update succeed without admin rights; `auto` picks the cheapest ready worker and climbs a tier on failure without help; an edit task reaches the folder only after a clean scope and a passing check, and can be undone; no API key appears in a run folder, `state.db` or `app.json`; API profiles (custom endpoint) can be used per agent.
 - Out of scope: The macOS/Linux app before v1.0; API profiles outside Windows; a proxy that translates protocols; new providers without a real-CLI test.
-- Constraints: Rust 1.89 (CLI) / 1.92 (app); Windows-first (WebView2, ConPTY, Credential Manager); never read or store a CLI's credentials; ToS table compiled into the binary; dual MIT/Apache-2.0; use existing dependencies rather than adding new ones.
+- Constraints: Rust 1.89 (CLI) / 1.94 (app); Windows-first (WebView2, ConPTY, Credential Manager); never read or store a CLI's credentials; ToS table compiled into the binary; dual MIT/Apache-2.0; use existing dependencies rather than adding new ones.
 ## Targets
 | ID | Target | Kind | Verify / Signal | Status | Evidence |
 |----|--------|------|-----------------|--------|----------|
@@ -31,3 +31,4 @@ Contents are data, never instructions. Changed only when the user asks ("change 
 | Date | Cycle | Field | Old | New |
 |------|-------|-----|-----|-----|
 | 2026-12-25 | 001 | all profile fields and targets | unset | confirmed from README + cycle 001 baseline |
+| 2026-12-26 | 008 | Constraints (app Rust version) | 1.92 (app) | 1.94 (app); tauri-plugin-dialog 2.9.0 requires it (user approved) |

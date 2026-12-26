@@ -850,8 +850,8 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 None of the crates is published to crates.io (the name `mandor` there belongs to another
 project); Mandor ships as release binaries.
 
-The command needs Rust 1.89 or newer (rusqlite 0.44); the desktop app needs Rust 1.92
-(Tauri 2.13) and Node.js 22.12 or 24 or newer (Node 23 is not supported; Vite 8 and
+The command needs Rust 1.89 or newer (rusqlite 0.44); the desktop app needs Rust 1.94
+(tauri-plugin-dialog 2.9) and Node.js 22.12 or 24 or newer (Node 23 is not supported; Vite 8 and
 rolldown need 22.12, and the window tests import TypeScript with
 `--experimental-strip-types`).
 
@@ -875,7 +875,7 @@ cargo test --workspace --exclude mandor-dev
 
 CI runs format, clippy and tests on Windows, macOS and Linux, plus a Rust 1.89 MSRV check
 for the CLI crates. The Windows app job pins Node 22.12.0 (the floor in
-`app/package.json`) and a separate Windows job checks the app crate on Rust 1.92. The app
+`app/package.json`) and a separate Windows job checks the app crate on Rust 1.94. The app
 job also runs clippy on the app and builds the NSIS setup program, which it keeps as the
 `mandor-dev-windows-installer` workflow artifact for 14 days. Tests use
 fake worker binaries, so they need no API key. The MCP tests drive the server through an
