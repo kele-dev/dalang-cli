@@ -24,19 +24,24 @@
   let width = $state(1120);
   let panelEl: HTMLDivElement | null = $state(null);
   let panelBtn: HTMLButtonElement | null = $state(null);
-  let wasOverlay = false;
+  let wasPanelOpen = false;
 
-  // The overlay panel covers the conversation: keep the covered controls out of the tab
-  // order and move focus to the panel while it is open, back to its toggle when it closes.
+  // Move focus into the panel on an explicit open and back to its toggle on close. The
+  // active tab is the target, not the resize grip; view changes do not steal focus.
   $effect(() => {
-    if (overlay === wasOverlay) return;
-    wasOverlay = overlay;
-    if (overlay) {
-      void tick().then(() =>
-        panelEl?.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')?.focus(),
-      );
-    } else {
-      panelBtn?.focus();
+    const open = store.panelOpen;
+    if (open === wasPanelOpen) return;
+    const opened = open;
+    wasPanelOpen = open;
+    if (opened) {
+      void tick().then(() => {
+        const target =
+          panelEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+          panelEl?.querySelector<HTMLElement>('button:not(.grip), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+        target?.focus();
+      });
+    } else if (panelBtn?.isConnected) {
+      panelBtn.focus();
     }
   });
 
@@ -80,6 +85,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (store.showFirstRun || store.confirmQuit) return;
     if (!e.ctrlKey || e.altKey) return;
     // Ctrl+` switches between the conversation and the terminal, also from inside it.
     if (e.code === "Backquote" && !e.shiftKey) {
@@ -111,7 +117,7 @@
 
 <svelte:window onkeydown={onKey} bind:innerWidth={width} />
 
-<div class="shell" style:grid-template-columns={columns}>
+<div class="shell" style:grid-template-columns={columns} inert={store.showFirstRun || store.confirmQuit}>
   {#if store.sidebarOpen}
     <Sidebar onPickFolder={pickFolder} inert={overlayCoversSidebar} />
   {/if}
@@ -181,8 +187,7 @@
 
 {#if store.showFirstRun}
   <FirstRun />
-{/if}
-{#if store.confirmQuit}
+{:else if store.confirmQuit}
   <ConfirmQuit />
 {/if}
 

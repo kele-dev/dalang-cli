@@ -660,6 +660,23 @@
       .catch((err) => note([errorText(err)], true));
   }
 
+  async function forgetCurrent() {
+    if (!store.current) return;
+    const sure = t(
+      "Forget this folder? Its local conversation history, picks and marks will be deleted. Your files on disk are not touched.",
+      "Lupakan folder ini? Riwayat percakapan lokal, pilihan dan tandanya akan dihapus. File di disk tidak disentuh.",
+    );
+    if (!window.confirm(sure)) return;
+    try {
+      await store.forgetProject(store.current);
+    } catch (e) {
+      store.error = errorText(e);
+      return;
+    }
+    await tick();
+    document.querySelector<HTMLElement>("[data-after-forget]")?.focus();
+  }
+
   function handleEscape() {
     if (searching) {
       searching = false;
@@ -686,6 +703,7 @@
   }
 
   function onGlobalKey(e: KeyboardEvent) {
+    if (store.showFirstRun || store.confirmQuit) return;
     if (fromTerminal(e)) return;
     if (e.key === "Escape") {
       if (e.target instanceof HTMLElement && e.target.closest('[role="dialog"]')) return;
@@ -734,9 +752,10 @@
     suggestIndex = 0;
   });
 
-  // Returning from the Terminal tab puts the caret back in the composer.
+  // Returning from the Terminal tab puts the caret back in the composer, unless a panel
+  // is opening and taking focus.
   $effect(() => {
-    if (store.centerTab === "chat") void tick().then(() => box?.focus());
+    if (store.centerTab === "chat" && !store.panelOpen) void tick().then(() => box?.focus());
   });
 </script>
 
@@ -751,7 +770,7 @@
         "Tiap folder bisa memakai Tim yang berbeda, dan Tim terakhir untuk folder itu diingat. Mandor tidak menulis apa pun ke repo.",
       )}
     </p>
-    <button class="primary" onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
+    <button class="primary" data-after-forget onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
   </div>
 {:else}
   <div class="conv">
@@ -790,7 +809,7 @@
       <button class="small mode" title={t("Write mode (Shift+Tab)", "Mode tulis (Shift+Tab)")} onclick={cycleMode}>
         {writeModeLabel(writeMode)}
       </button>
-      <button class="small" title={t("Remove this folder from the list", "Lupakan folder ini dari daftar")} onclick={() => store.current && store.forgetProject(store.current)}>{t("Forget folder", "Lupakan folder")}</button>
+      <button class="small" title={t("Forget this folder and delete its local history", "Lupakan folder ini dan hapus riwayat lokalnya")} onclick={forgetCurrent}>{t("Forget folder", "Lupakan folder")}</button>
     </div>
 
     {#if store.centerTab === "terminal" && store.team && store.current}
