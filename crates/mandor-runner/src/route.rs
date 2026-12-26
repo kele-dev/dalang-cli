@@ -228,6 +228,7 @@ impl Runner {
             prompt_version: PROMPT_VERSION.into(),
             budget_usd: None,
             context: vec![],
+            role: None,
         };
         let data_dir = self.data_dir.clone().unwrap_or_default();
         adapter.build(&probe, "", &BuildCtx::new(host, &data_dir))?;
@@ -315,6 +316,7 @@ mod tests {
             route: None,
             budget_usd: None,
             context: vec![],
+            role: None,
         }
     }
 

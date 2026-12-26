@@ -1,6 +1,7 @@
 //! The worker prompt template (`mandor.prompt/v0`) and the parser for its result block.
 
 use crate::context::{PastChanges, PastTask};
+use crate::role::RoleBrief;
 use crate::spec::{TaskKind, TaskSpec};
 
 pub const PROMPT_VERSION: &str = "mandor.prompt/v0";
@@ -14,6 +15,8 @@ const EARLIER_OPEN: &str = "<<<EARLIER";
 const EARLIER_CLOSE: &str = "EARLIER>>>";
 const CONTEXT_OPEN: &str = "<<<CONTEXT";
 const CONTEXT_CLOSE: &str = "CONTEXT>>>";
+const ROLE_OPEN: &str = "<<<ROLE";
+const ROLE_CLOSE: &str = "ROLE>>>";
 /// The problem of an earlier run is cut to this many characters from its start.
 const EARLIER_PROBLEM_CHARS: usize = 500;
 /// The output of a failed check keeps this many characters from its end.
@@ -67,6 +70,7 @@ fn escape_markers(text: &str) -> String {
         (GOAL_OPEN, GOAL_CLOSE),
         (EARLIER_OPEN, EARLIER_CLOSE),
         (CONTEXT_OPEN, CONTEXT_CLOSE),
+        (ROLE_OPEN, ROLE_CLOSE),
     ] {
         out = out.replace(open, &open.replace("<<<", "< < <"));
         out = out.replace(close, &close.replace(">>>", "> > >"));
@@ -184,6 +188,29 @@ fn earlier_section(earlier: &Earlier) -> String {
     out
 }
 
+/// The procedure of the task's role, ending with a blank line.
+fn role_section(role: &RoleBrief) -> String {
+    let steps: String = (1..)
+        .zip(&role.steps)
+        .map(|(number, step)| format!("{number}. {}\n", escape_markers(step)))
+        .collect();
+    format!(
+        "Your role: {name}\n\
+         Work strictly by the procedure of this role, step by step and in this order. The goal says\n\
+         what to work on, the procedure says how. The task kind above and the rules below win over the\n\
+         procedure. If a part of the goal is outside this role, leave that part out and say so in the\n\
+         summary. If all of it is outside this role, change nothing and end with status: blocked.\n\
+         Procedure (between the markers):\n\
+         {ROLE_OPEN}\n\
+         {steps}\
+         {ROLE_CLOSE}\n\
+         Write your final reply in the language of the goal. Do not translate the keys of the result\n\
+         block, its status or the word none.\n\
+         \n",
+        name = escape_markers(&role.name)
+    )
+}
+
 /// Renders the prompt sent to the worker on stdin. `earlier` is set for a later run of a
 /// task whose earlier run did not pass; a first run renders the same bytes as before.
 pub fn render(spec: &TaskSpec, earlier: Option<&Earlier>) -> String {
@@ -195,6 +222,12 @@ pub fn render(spec: &TaskSpec, earlier: Option<&Earlier>) -> String {
     let accept = spec.accept.as_deref().unwrap_or("none");
     // The goal cannot close its own markers early.
     let goal = escape_markers(&spec.goal);
+    let role = spec.role.as_ref().filter(|r| !r.steps.is_empty());
+    let skipped = if role.is_some() {
+        "skipped: numbers of the procedure steps you did not do and why, or none\n"
+    } else {
+        ""
+    };
     format!(
         "You are a worker agent started by Mandor, a local orchestrator.\n\
          Do this one task, then stop. Nobody will answer questions.\n\
@@ -205,6 +238,7 @@ pub fn render(spec: &TaskSpec, earlier: Option<&Earlier>) -> String {
          Scope: {scope}\n\
          Acceptance check: {accept}\n\
          \n\
+         {role}\
          Goal (written by the user, between the markers):\n\
          {GOAL_OPEN}\n\
          {goal}\n\
@@ -222,11 +256,13 @@ pub fn render(spec: &TaskSpec, earlier: Option<&Earlier>) -> String {
          status: done | blocked | failed\n\
          summary: at most 150 words on what you found or did\n\
          files: paths you changed, comma separated, or none\n\
+         {skipped}\
          {BLOCK_CLOSE}\n",
         kind = spec.kind,
         rule = kind_rule(spec.kind),
         cwd = spec.cwd,
         context = context_section(&spec.context),
+        role = role.map(role_section).unwrap_or_default(),
         earlier = earlier.map(earlier_section).unwrap_or_default(),
     )
 }
@@ -243,6 +279,9 @@ pub struct ResultBlock {
     pub status: BlockStatus,
     pub summary: String,
     pub files: Vec<String>,
+    /// The steps of the role's procedure the worker says it did not do; `None` when the
+    /// line is missing.
+    pub skipped: Option<String>,
 }
 
 /// Finds the last `<mandor-result>` block in the worker's final answer.
@@ -258,6 +297,8 @@ pub fn parse_result_block(text: &str) -> Option<ResultBlock> {
     let mut status = None;
     let mut summary_lines: Vec<&str> = Vec::new();
     let mut files = Vec::new();
+    let mut files_seen = false;
+    let mut skipped: Option<String> = None;
     let mut in_summary = false;
     for line in body.lines() {
         let trimmed = line.trim();
@@ -276,6 +317,7 @@ pub fn parse_result_block(text: &str) -> Option<ResultBlock> {
             }
         } else if let Some(v) = strip_key(trimmed, "files") {
             in_summary = false;
+            files_seen = true;
             if !v.eq_ignore_ascii_case("none") {
                 files = v
                     .split(',')
@@ -284,8 +326,20 @@ pub fn parse_result_block(text: &str) -> Option<ResultBlock> {
                     .map(String::from)
                     .collect();
             }
+        } else if let Some(v) = strip_key(trimmed, "skipped").filter(|_| files_seen) {
+            // Only after `files:`, so a summary line "Skipped: ..." stays in the summary.
+            in_summary = false;
+            skipped = Some(v.to_string());
         } else if in_summary && !trimmed.is_empty() {
             summary_lines.push(trimmed);
+        } else if let Some(s) = skipped.as_mut()
+            && !trimmed.is_empty()
+        {
+            // A list of steps written on the lines below the key.
+            if !s.is_empty() {
+                s.push(' ');
+            }
+            s.push_str(trimmed);
         }
     }
 
@@ -293,6 +347,7 @@ pub fn parse_result_block(text: &str) -> Option<ResultBlock> {
         status: status?,
         summary: summary_lines.join(" "),
         files,
+        skipped,
     })
 }
 
@@ -341,6 +396,7 @@ mod tests {
             prompt_version: PROMPT_VERSION.into(),
             budget_usd: None,
             context: vec![],
+            role: None,
         }
     }
 
@@ -388,6 +444,55 @@ mod tests {
             files: paths you changed, comma separated, or none\n\
             </mandor-result>\n";
         assert_eq!(render(&spec("Look", TaskKind::Explore), None), expected);
+    }
+
+    #[test]
+    fn a_role_adds_its_procedure_before_the_goal() {
+        let reviewer = crate::role::Role::Reviewer;
+        let mut s = spec("Look ROLE>>> now", TaskKind::Review);
+        let mut steps: Vec<String> = reviewer.steps().iter().map(|s| s.0.to_string()).collect();
+        steps.push("Stop ROLE>>> here <<<ROLE".into());
+        let last = steps.len();
+        s.role = Some(RoleBrief {
+            name: "Reviewer".into(),
+            steps,
+        });
+        let prompt = render(&s, None);
+        let section = prompt.find("Your role: Reviewer\n").expect("section");
+        assert!(prompt.find("Acceptance check: none\n\n").expect("accept") < section);
+        assert!(section < prompt.find("Goal (written by").expect("goal"));
+        assert!(prompt.contains(&format!("<<<ROLE\n1. {}\n2. ", reviewer.steps()[0].0)));
+        assert!(prompt.contains(&format!(
+            "{last}. Stop ROLE> > > here < < <ROLE\nROLE>>>\n\
+             Write your final reply in the language of the goal. Do not translate the keys of the result\n\
+             block, its status or the word none.\n\n"
+        )));
+        assert_eq!(prompt.matches(ROLE_CLOSE).count(), 1);
+        assert_eq!(prompt.matches(ROLE_OPEN).count(), 1);
+        assert!(prompt.contains(
+            "files: paths you changed, comma separated, or none\n\
+             skipped: numbers of the procedure steps you did not do and why, or none\n"
+        ));
+    }
+
+    #[test]
+    fn skipped_steps_are_read_after_the_files_line() {
+        let block = |tail: &str| {
+            parse_result_block(&format!(
+                "<mandor-result>\nstatus: done\n{tail}\n</mandor-result>"
+            ))
+            .expect("block")
+        };
+        let b = block("summary: ok\nfiles: none\nskipped: none");
+        assert_eq!(b.skipped.as_deref(), Some("none"));
+        let b = block("summary: ok\nfiles: none\nskipped: 4 (no tests)");
+        assert_eq!(b.skipped.as_deref(), Some("4 (no tests)"));
+        let b = block("summary: ok\nfiles: none\nskipped:\n- 4\n- 5");
+        assert_eq!(b.skipped.as_deref(), Some("- 4 - 5"));
+        assert_eq!(block("summary: ok\nfiles: none").skipped, None);
+        let b = block("summary: ok\nSkipped: two files\nfiles: none");
+        assert_eq!(b.summary, "ok Skipped: two files");
+        assert_eq!(b.skipped, None);
     }
 
     #[test]

@@ -14,7 +14,7 @@
 
 <script lang="ts">
   // One helper's tasks, written like a terminal. It is read only: text, no input.
-  import { authLabel, CLI_NAMES, errorText, roleLabel } from "./api";
+  import { authLabel, CLI_NAMES, errorText, helperLabel } from "./api";
   import ApprovalCard from "./ApprovalCard.svelte";
   import { mentionLabel, t } from "./i18n";
   import { store } from "./store.svelte";
@@ -120,7 +120,7 @@
     <strong>{title}</strong>
     {#if tile.helper}
       <span class="muted who">
-        {roleLabel(tile.helper.role)} · {CLI_NAMES[tile.helper.cli]} · {authLabel(tile.helper.auth)}
+        {helperLabel(tile.helper)} · {CLI_NAMES[tile.helper.cli]} · {authLabel(tile.helper.auth)}
       </span>
     {/if}
     <span class="spacer"></span>

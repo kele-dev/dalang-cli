@@ -5,7 +5,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use mandor_core::{AgentEvent, AuthMode, CliId, TaskKind, WriteOutcome};
+use mandor_core::{AgentEvent, AuthMode, CliId, RoleBrief, TaskKind, WriteOutcome};
 use mandor_runner::{Finished, Runner, Task, TaskRequest};
 use serde::Serialize;
 use tokio::sync::watch;
@@ -24,6 +24,10 @@ pub struct TeamAgent {
     pub id: String,
     #[serde(skip)]
     pub team_id: String,
+    /// The English name of the helper's role, and its procedure.
+    pub role: String,
+    #[serde(skip)]
+    pub brief: RoleBrief,
     pub kind: TaskKind,
     pub cli: CliId,
     pub model: Option<String>,

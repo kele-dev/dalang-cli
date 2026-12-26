@@ -376,6 +376,7 @@ mod tests {
             route: None,
             budget_usd: None,
             context: vec![],
+            role: None,
         }
     }
 

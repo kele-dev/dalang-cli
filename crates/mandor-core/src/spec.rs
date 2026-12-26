@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::PastTask;
 use crate::error::{ErrorKind, MandorError};
+use crate::role::RoleBrief;
 use crate::write::ApplyMode;
 
 pub const SPEC_SCHEMA: &str = "mandor.spec/v0";
@@ -193,6 +194,9 @@ pub struct TaskSpec {
     /// first prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context: Vec<PastTask>,
+    /// The role of the helper the task was sent to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoleBrief>,
 }
 
 impl TaskSpec {
@@ -258,6 +262,7 @@ pub fn test_spec(cli: CliId, kind: TaskKind) -> TaskSpec {
         prompt_version: crate::prompt::PROMPT_VERSION.into(),
         budget_usd: None,
         context: vec![],
+        role: None,
     }
 }
 
@@ -331,6 +336,7 @@ mod tests {
             prompt_version: "mandor.prompt/v0".into(),
             budget_usd: None,
             context: vec![],
+            role: None,
         }
     }
 

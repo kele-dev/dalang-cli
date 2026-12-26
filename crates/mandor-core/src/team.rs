@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::policy::{self, DenyReason, PolicyCtx};
+pub use crate::role::Role;
+use crate::role::{CustomRole, RoleBrief, confines};
 use crate::spec::{AuthMode, CliId, TaskKind, validate_model};
 use crate::tr;
 
@@ -19,76 +21,6 @@ pub const TEAM_SCHEMA: &str = "mandor.team/v0";
 
 /// A Tim has at most this many helper agents (agen 2, 3 and 4).
 pub const MAX_HELPERS: usize = 3;
-
-/// What a helper agent does. A role decides the task kind and whether it may write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    /// Peneliti: research and explore, read only.
-    Researcher,
-    /// Reviewer: review, read only.
-    Reviewer,
-    /// Penguji: runs tests in its own worktree; its changes are never applied by
-    /// themselves (v0.3).
-    Tester,
-    /// Penulis kode: edits code in a worktree with a path scope (v0.3).
-    Coder,
-}
-
-impl Role {
-    pub const ALL: [Role; 4] = [Role::Researcher, Role::Reviewer, Role::Tester, Role::Coder];
-
-    /// The name shown in the window.
-    pub fn label(self) -> &'static str {
-        match self {
-            Role::Researcher => tr("Researcher", "Peneliti"),
-            Role::Reviewer => "Reviewer",
-            Role::Tester => tr("Tester", "Penguji"),
-            Role::Coder => tr("Coder", "Penulis kode"),
-        }
-    }
-
-    /// The stored name of the agent. [`mention_label`] gives the one shown after `@`.
-    pub fn mention(self) -> &'static str {
-        match self {
-            Role::Researcher => "peneliti",
-            Role::Reviewer => "reviewer",
-            Role::Tester => "penguji",
-            Role::Coder => "penulis",
-        }
-    }
-
-    pub fn task_kind(self) -> TaskKind {
-        match self {
-            Role::Researcher => TaskKind::Research,
-            Role::Reviewer => TaskKind::Review,
-            Role::Tester => TaskKind::Test,
-            Role::Coder => TaskKind::Edit,
-        }
-    }
-
-    /// True for roles that change files; they come with "Tulis aman" in v0.3.
-    pub fn writes(self) -> bool {
-        !self.task_kind().is_read_only()
-    }
-
-    /// The version in which the role can be used.
-    pub fn since(self) -> &'static str {
-        if self.writes() { "v0.3" } else { "v0.2" }
-    }
-
-    /// Whether this build can run the role. Every role can since v0.3.
-    pub fn available(self) -> bool {
-        true
-    }
-
-    /// Whether a helper on `cli` can take this role. Roles that write need a CLI that
-    /// Mandor can confine to a worktree: Claude Code (`acceptEdits`) or Codex
-    /// (`workspace-write` sandbox).
-    pub fn runs_on(self, cli: CliId) -> bool {
-        !self.writes() || matches!(cli, CliId::Claude | CliId::Codex)
-    }
-}
 
 /// One agent: which CLI, how it logs in, and which model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +36,64 @@ pub struct AgentSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Helper {
     pub role: Role,
+    /// Set when `role` is [`Role::Custom`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomRole>,
     #[serde(flatten)]
     pub agent: AgentSpec,
+}
+
+impl Helper {
+    /// The written role, when this helper has one.
+    fn own_role(&self) -> Option<&CustomRole> {
+        self.custom.as_ref().filter(|_| self.role == Role::Custom)
+    }
+
+    /// The name of the role shown in the window.
+    pub fn label(&self) -> String {
+        match self.own_role().map(|c| c.name.trim()) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => self.role.label().to_string(),
+        }
+    }
+
+    /// The stored name of the agent, before [`helper_mentions`] numbers it.
+    pub fn mention(&self) -> String {
+        match self.own_role().map(CustomRole::mention) {
+            Some(mention) if !mention.is_empty() => mention,
+            _ => self.role.mention().to_string(),
+        }
+    }
+
+    pub fn task_kind(&self) -> TaskKind {
+        match self.own_role() {
+            Some(c) if c.writes => TaskKind::Edit,
+            _ => self.role.task_kind(),
+        }
+    }
+
+    pub fn writes(&self) -> bool {
+        !self.task_kind().is_read_only()
+    }
+
+    /// See [`Role::runs_on`].
+    pub fn runs_on(&self, cli: CliId) -> bool {
+        !self.writes() || confines(cli)
+    }
+
+    /// What the worker is told about the role: the English name and steps, or the user's.
+    pub fn brief(&self) -> RoleBrief {
+        match self.own_role() {
+            Some(c) => RoleBrief {
+                name: c.name.trim().to_string(),
+                steps: c.steps(),
+            },
+            None => RoleBrief {
+                name: self.role.english_name().to_string(),
+                steps: self.role.steps().iter().map(|s| s.0.to_string()).collect(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,7 +307,7 @@ fn check_helper(
             tr!(
                 "The {} role works from {} (safe writes)",
                 "Peran {} bisa dipakai mulai {} (Tulis aman)",
-                helper.role.label(),
+                helper.label(),
                 helper.role.since()
             ),
             tr(
@@ -327,13 +315,13 @@ fn check_helper(
                 "Pilih Peneliti atau Reviewer untuk sekarang",
             ),
         ));
-    } else if !helper.role.runs_on(agent.cli) {
+    } else if !helper.runs_on(agent.cli) {
         issues.push(TeamIssue::error(
             slot,
             tr!(
                 "{1} cannot run the {0} role yet",
                 "Peran {0} belum bisa dijalankan {1}",
-                helper.role.label(),
+                helper.label(),
                 agent.cli.display_name()
             ),
             tr(
@@ -341,6 +329,24 @@ fn check_helper(
                 "Pilih Claude Code atau Codex untuk peran yang mengubah file",
             ),
         ));
+    }
+    if helper.role == Role::Custom {
+        let problem = match &helper.custom {
+            Some(custom) => custom.problem(),
+            None => Some((
+                tr!(
+                    "The custom role has no name or procedure",
+                    "Peran kustom belum punya nama dan prosedur"
+                ),
+                tr!(
+                    "Write them, or choose another role",
+                    "Isi keduanya, atau pilih peran lain"
+                ),
+            )),
+        };
+        if let Some((message, suggestion)) = problem {
+            issues.push(TeamIssue::error(slot, message, suggestion));
+        }
     }
     check_model(slot, agent, issues);
 
@@ -501,6 +507,7 @@ fn agent(cli: CliId, auth: AuthMode) -> AgentSpec {
 fn helper(role: Role, cli: CliId, auth: AuthMode) -> Helper {
     Helper {
         role,
+        custom: None,
         agent: agent(cli, auth),
     }
 }
@@ -607,6 +614,72 @@ pub fn templates() -> Vec<Template> {
                 ],
             ),
         },
+        Template {
+            id: "feature",
+            name: tr(
+                "New feature: planner + coder + reviewer",
+                "Fitur baru: perencana + penulis kode + reviewer",
+            ),
+            description: tr(
+                "Claude Code (API key) plans, Codex (API key) writes the code, Claude Code reviews it",
+                "Claude Code (API key) merencanakan, Codex (API key) menulis kodenya, Claude Code mereview",
+            ),
+            team: team(
+                tr(
+                    "Planner + coder + reviewer",
+                    "Perencana + penulis + reviewer",
+                ),
+                agent(Claude, Subscription),
+                vec![
+                    helper(Role::Planner, Claude, ApiKey),
+                    helper(Role::Coder, Codex, ApiKey),
+                    helper(Role::Reviewer, Claude, ApiKey),
+                ],
+            ),
+        },
+        Template {
+            id: "bugfix",
+            name: tr(
+                "Bug fix: debugger + tester + reviewer",
+                "Perbaikan bug: debugger + penguji + reviewer",
+            ),
+            description: tr(
+                "Codex (API key) finds and fixes the cause, Claude Code (API key) tests and reviews",
+                "Codex (API key) mencari dan memperbaiki penyebabnya, Claude Code (API key) menguji dan mereview",
+            ),
+            team: team(
+                tr(
+                    "Debugger + tester + reviewer",
+                    "Debugger + penguji + reviewer",
+                ),
+                agent(Claude, Subscription),
+                vec![
+                    helper(Role::Debugger, Codex, ApiKey),
+                    helper(Role::Tester, Claude, ApiKey),
+                    helper(Role::Reviewer, Claude, ApiKey),
+                ],
+            ),
+        },
+        Template {
+            id: "release",
+            name: tr(
+                "Before a release: security auditor + tester + reviewer",
+                "Sebelum rilis: auditor keamanan + penguji + reviewer",
+            ),
+            description: tr(
+                "Codex (API key) audits security and reviews, Claude Code (API key) runs the tests",
+                "Codex (API key) mengaudit keamanan dan mereview, Claude Code (API key) menjalankan tes",
+            ),
+            team: team(
+                tr("Release check", "Cek rilis"),
+                agent(Claude, Subscription),
+                vec![
+                    helper(Role::Security, Codex, ApiKey),
+                    helper(Role::Tester, Claude, ApiKey),
+                    helper(Role::Reviewer, Codex, ApiKey),
+                ],
+            ),
+        },
     ]
 }
 
@@ -618,27 +691,29 @@ pub enum Target {
 }
 
 /// The `@` names of a Tim's helpers: the role (`reviewer`), with a number when two
-/// helpers share a role (`reviewer`, `reviewer2`).
+/// helpers share a name (`reviewer`, `reviewer2`).
 pub fn helper_mentions(team: &Team) -> Vec<String> {
-    let mut out = Vec::with_capacity(team.helpers.len());
-    for (i, h) in team.helpers.iter().enumerate() {
-        let before = team.helpers[..i]
-            .iter()
-            .filter(|o| o.role == h.role)
-            .count();
-        if before == 0 {
-            out.push(h.role.mention().to_string());
-        } else {
-            out.push(format!("{}{}", h.role.mention(), before + 1));
-        }
-    }
-    out
+    let names: Vec<String> = team.helpers.iter().map(Helper::mention).collect();
+    names
+        .iter()
+        .enumerate()
+        .map(
+            |(i, name)| match names[..i].iter().filter(|o| *o == name).count() {
+                0 => name.clone(),
+                before => format!("{name}{}", before + 1),
+            },
+        )
+        .collect()
 }
 
 /// Stored agent names and their English forms. The stored ones are the Indonesian names,
 /// so that old tasks, picks and Tim files keep working.
-const AGENT_NAMES: [(&str, &str); 5] = [
+pub(crate) const AGENT_NAMES: [(&str, &str); 9] = [
+    ("perencana", "planner"),
     ("peneliti", "researcher"),
+    ("desainer", "designer"),
+    ("debugger", "debugger"),
+    ("auditor", "auditor"),
     ("reviewer", "reviewer"),
     ("penguji", "tester"),
     ("penulis", "coder"),
@@ -973,6 +1048,88 @@ mod tests {
         ] {
             assert_eq!(mention_label(stored), shown);
         }
+    }
+
+    fn custom_helper(name: &str, writes: bool, cli: CliId) -> Helper {
+        let mut h = helper(Role::Custom, cli, AuthMode::ApiKey);
+        h.custom = Some(CustomRole {
+            name: name.into(),
+            writes,
+            procedure: "1. Read\n2. Check".into(),
+        });
+        if matches!(cli, CliId::Opencode | CliId::Omp) {
+            h.agent.model = Some("openai/gpt".into());
+        }
+        if cli == CliId::Agy {
+            h.agent.auth = AuthMode::Subscription;
+        }
+        h
+    }
+
+    #[test]
+    fn equal_custom_names_are_numbered_and_planner_has_two_names() {
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::Subscription),
+            vec![
+                custom_helper("Rilis", false, CliId::Codex),
+                custom_helper("rilis", false, CliId::Claude),
+                helper(Role::Planner, CliId::Claude, AuthMode::ApiKey),
+            ],
+        );
+        assert_eq!(helper_mentions(&t), ["rilis", "rilis2", "perencana"]);
+        assert_eq!(resolve_mention(&t, "@rilis"), Some(Target::Helper(0)));
+        assert_eq!(resolve_mention(&t, "@Rilis2"), Some(Target::Helper(1)));
+        assert_eq!(resolve_mention(&t, "@planner"), Some(Target::Helper(2)));
+        assert_eq!(resolve_mention(&t, "@perencana"), Some(Target::Helper(2)));
+    }
+
+    #[test]
+    fn old_team_json_loads_and_a_custom_role_round_trips() {
+        let old = r#"{"role":"reviewer","cli":"codex","auth":"api_key"}"#;
+        let h: Helper = serde_json::from_str(old).expect("parse");
+        assert_eq!(h.custom, None);
+        assert!(!serde_json::to_string(&h).expect("json").contains("custom"));
+
+        let t = team(
+            "x",
+            agent(CliId::Claude, AuthMode::ApiKey),
+            vec![custom_helper("Release manager", true, CliId::Codex)],
+        );
+        let json = serde_json::to_string(&t).expect("json");
+        let back: Team = serde_json::from_str(&json).expect("parse");
+        assert_eq!(back, t);
+        let brief = back.helpers[0].brief();
+        assert_eq!(brief.name, "Release manager");
+        assert_eq!(brief.steps, ["Read", "Check"]);
+        assert_eq!(back.helpers[0].task_kind(), TaskKind::Edit);
+    }
+
+    #[test]
+    fn a_custom_role_that_writes_needs_claude_or_codex() {
+        for cli in [CliId::Agy, CliId::Opencode, CliId::Omp] {
+            let of = |writes| {
+                team(
+                    "x",
+                    agent(CliId::Claude, AuthMode::ApiKey),
+                    vec![custom_helper("Rilis", writes, cli)],
+                )
+            };
+            assert!(errors(&of(false)).is_empty(), "{cli}");
+            let errs = errors(&of(true));
+            assert_eq!(errs.len(), 1, "{cli}: {errs:?}");
+            assert!(errs[0].1.contains("Rilis"), "{errs:?}");
+        }
+    }
+
+    #[test]
+    fn a_custom_role_without_its_texts_is_an_error() {
+        let h = helper(Role::Custom, CliId::Codex, AuthMode::ApiKey);
+        assert_eq!(h.label(), "Custom");
+        assert_eq!(h.mention(), "custom");
+        assert!(!h.writes());
+        let t = team("x", agent(CliId::Claude, AuthMode::ApiKey), vec![h]);
+        assert_eq!(errors(&t)[0].0, Slot::Helper(0));
     }
 
     #[test]

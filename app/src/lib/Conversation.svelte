@@ -10,8 +10,8 @@
     authLabel,
     CLI_NAMES,
     errorText,
-    roleLabel,
-    roleWrites,
+    helperLabel,
+    helperWrites,
     taskAgentLabel,
     WRITE_MODES,
     writeModeLabel,
@@ -80,7 +80,7 @@
     text.trim().startsWith("/") ? receiverName : badWord !== null ? null : (parsed.agent ?? receiverName),
   );
   const targetHelper = $derived(store.team?.helpers[mentions.indexOf(target ?? "")]);
-  const targetWrites = $derived(!!targetHelper && roleWrites(targetHelper.role));
+  const targetWrites = $derived(!!targetHelper && helperWrites(targetHelper));
   // Earlier tasks that go along; the line under the box counts at most 5.
   const context = $derived(contextRefs(store.entries, mark));
 
@@ -217,7 +217,7 @@
     if (!team) return "";
     const i = mentions.indexOf(mention);
     const h = team.helpers[i];
-    return h ? `${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}` : "";
+    return h ? `${helperLabel(h)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}` : "";
   }
 
   function note(lines: string[], error = false) {
@@ -353,7 +353,7 @@
         note([
           `${t("Main", "Utama")}: ${CLI_NAMES[team.main.cli]} · ${authLabel(team.main.auth)}`,
           ...team.helpers.map(
-            (h, i) => `@${mentionLabel(mentions[i] ?? "")}: ${roleLabel(h.role)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
+            (h, i) => `@${mentionLabel(mentions[i] ?? "")}: ${helperLabel(h)} · ${CLI_NAMES[h.cli]} · ${authLabel(h.auth)}`,
           ),
           t(
             "Change the mode on the Team page; Mandor checks the ToS every time a team is saved",

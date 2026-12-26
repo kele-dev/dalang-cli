@@ -264,3 +264,22 @@ test("steps older than the newest 300 lose output and changed lines", () => {
   steps = appendStep([], result(true, "2", "baru"));
   assert.equal(steps[0].output.text, "baru");
 });
+
+test("a task from MCP by CLI and kind: debugger, security auditor and both kinds of custom role", () => {
+  const custom = (writes, cli) => ({ ...helper("custom", cli), custom: { name: "Rilis", writes, procedure: "Cek" } });
+  // The reviewer is first, so a task reaches a later helper only when its role fits.
+  const team = [helper("reviewer", "codex"), helper("debugger", "codex"), custom(false, "codex")];
+  const [edit, explore, research, review] = ["edit", "explore", "research", "review"].map((k) => mcp("codex", k));
+  const tiles = tilesOf(team, ["reviewer", "debugger", "rilis"], [edit, explore, research, review]);
+  assert.deepStrictEqual(tiles[0].tasks, [review]);
+  assert.deepStrictEqual(tiles[1].tasks, [edit]);
+  assert.deepStrictEqual(tiles[2].tasks, [explore, research]);
+
+  const others = [helper("coder", "claude"), helper("security", "claude"), custom(true, "codex")];
+  const audit = mcp("claude", "review");
+  const write = mcp("codex", "edit");
+  const more = tilesOf([...others, helper("planner", "codex")], ["penulis", "auditor", "rilis", "perencana"], [audit, write, mcp("codex", "explore")]);
+  assert.deepStrictEqual(more[1].tasks, [audit]);
+  assert.deepStrictEqual(more[2].tasks, [write]);
+  assert.equal(more[3].tasks.length, 1);
+});

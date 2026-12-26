@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { authLabel, CLI_NAMES, roleLabel, type CliId, type Team } from "./api";
+  import { authLabel, CLI_NAMES, helperLabel, type CliId, type Team } from "./api";
   import { t } from "./i18n";
   import { agentState, canUseLogin } from "./ready";
   import { store } from "./store.svelte";
@@ -15,7 +15,7 @@
     [team.main, ...team.helpers].map((agent, i) => ({
       agent,
       helper: i - 1,
-      role: i === 0 ? t("Main agent", "Agen utama") : roleLabel(team.helpers[i - 1]!.role),
+      role: i === 0 ? t("Main agent", "Agen utama") : helperLabel(team.helpers[i - 1]!),
       state: agentState(agent, store.detection, i === 0),
     })),
   );

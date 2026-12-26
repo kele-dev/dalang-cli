@@ -89,6 +89,7 @@ pub(crate) async fn cmd_run(
         route,
         budget_usd: args.budget,
         context: vec![],
+        role: None,
     });
 
     let cancel = async {

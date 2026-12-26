@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, agentLabel, errorText, folderName, roleLabel, type Team } from "./api";
+  import { api, agentLabel, errorText, folderName, helperLabel, type Team } from "./api";
   import { counted, mentionLabel, t } from "./i18n";
   import { store } from "./store.svelte";
   import TeamEditor from "./TeamEditor.svelte";
@@ -110,7 +110,7 @@
         </div>
         <div class="muted">{t("Main", "Utama")}: {agentLabel(team.main)}</div>
         {#each team.helpers as h, i (i)}
-          <div><code>@{mentionLabel(store.mentionsOf(team.id)[i] ?? "")}</code> {roleLabel(h.role)}: {agentLabel(h)}</div>
+          <div><code>@{mentionLabel(store.mentionsOf(team.id)[i] ?? "")}</code> {helperLabel(h)}: {agentLabel(h)}</div>
         {/each}
         {#if usedBy(team.id).length}
           <div class="muted small">{t("Used in", "Dipakai di")}: {usedBy(team.id).map((p) => folderName(p.path)).join(", ")}</div>

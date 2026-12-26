@@ -19,6 +19,7 @@ import {
   type TeamsView,
   type WriteMode,
   type WriteOutcome,
+  type Role,
 } from "./api";
 import { lang, mentionLabel, t } from "./i18n";
 import { applyLang } from "./i18n.svelte";
@@ -120,7 +121,7 @@ class AppStore {
   info: AppInfo | null = $state(null);
   error: string | null = $state(null);
   view: View = $state("conversation");
-  teams: TeamsView = $state({ teams: [], templates: [], mentions: [] });
+  teams: TeamsView = $state({ teams: [], templates: [], mentions: [], roles: [] });
   projects: Project[] = $state([]);
   current: string | null = $state(null);
   counts: Counts = $state({ running: 0, queued: 0, paused: false });
@@ -172,6 +173,11 @@ class AppStore {
   get team(): Team | null {
     const id = this.project?.team_id;
     return id ? (this.teams.teams.find((t) => t.id === id) ?? null) : null;
+  }
+
+  /** The steps of a built-in role in the chosen language; none for a custom one. */
+  stepsOf(role: Role): string[] {
+    return this.teams.roles.find((r) => r.id === role)?.steps ?? [];
   }
 
   mentionsOf(teamId: string): string[] {

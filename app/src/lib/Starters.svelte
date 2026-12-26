@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { roleWrites, type Role, type Team } from "./api";
+  import { helperWrites, type Helper, type Role, type Team } from "./api";
   import AgentRows from "./AgentRows.svelte";
   import { lang, mentionLabel, t } from "./i18n";
   import { agentState } from "./ready";
@@ -41,11 +41,21 @@
         return t("write a short README section about running this project", "tulis bagian README singkat tentang cara menjalankan proyek ini");
       case "tester":
         return t("run the tests and explain what fails", "jalankan tesnya dan jelaskan yang gagal");
+      case "planner":
+        return t("plan the next improvement for this project", "rencanakan perbaikan berikutnya untuk proyek ini");
+      case "designer":
+        return t("check the main screen for accessibility problems and fix them", "periksa layar utama dari masalah aksesibilitas dan perbaiki");
+      case "debugger":
+        return t("find out why the tests fail and fix the cause", "cari tahu kenapa tesnya gagal dan perbaiki penyebabnya");
+      case "security":
+        return t("check this project for leaked keys and unsafe input", "periksa proyek ini dari key yang bocor dan input yang tidak aman");
+      case "custom":
+        return t("do your procedure for this folder", "jalankan prosedurmu untuk folder ini");
     }
   }
 
-  function note(role: Role): string {
-    if (!roleWrites(role)) return t("reads only", "hanya membaca");
+  function note(helper: Helper): string {
+    if (!helperWrites(helper)) return t("reads only", "hanya membaca");
     return store.project?.write_mode === "read_only"
       ? t("write mode is read only", "mode tulis: baca saja")
       : t("writes files (git repository only), can be undone", "menulis file (hanya di repo git), bisa di-undo");
@@ -61,7 +71,7 @@
       <button onclick={() => onPick(`@${name} ${example(h.role)}`)}>
         <code>@{name}</code>
         <span class="text">{example(h.role)}</span>
-        <span class="muted note">{note(h.role)}</span>
+        <span class="muted note">{note(h)}</span>
       </button>
     {/each}
   </div>

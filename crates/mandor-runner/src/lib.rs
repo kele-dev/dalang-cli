@@ -41,8 +41,8 @@ use mandor_core::prompt::{self, PROMPT_VERSION};
 use mandor_core::result::RESULT_SCHEMA;
 use mandor_core::{
     ApplyMode, ApprovalAnswer, AuthMode, CliId, ContextRef, Decoded, ErrorInfo, ErrorKind,
-    ExitInfo, MandorError, PastTask, Route, RunStatus, SPEC_SCHEMA, StopReason, SummarySource,
-    TaskKind, TaskSpec, Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
+    ExitInfo, MandorError, PastTask, RoleBrief, Route, RunStatus, SPEC_SCHEMA, StopReason,
+    SummarySource, TaskKind, TaskSpec, Timeouts, Usage, WorkerResult, WriteOutcome, Ymd, classify,
 };
 use mandor_proc::{Limits, ProcSpec, Stop};
 use mandor_store::{NewTask, Origin, Store, TaskRow, TaskState, TokenTotals};
@@ -90,6 +90,8 @@ pub struct TaskRequest {
     pub budget_usd: Option<f64>,
     /// Earlier tasks of the conversation, oldest first; the newest 10 count.
     pub context: Vec<ContextRef>,
+    /// The role of the helper the task is for; the worker follows its procedure.
+    pub role: Option<RoleBrief>,
 }
 
 /// What the user sends to a running task.
@@ -309,6 +311,7 @@ impl Runner {
             prompt_version: PROMPT_VERSION.into(),
             budget_usd: req.budget_usd,
             context: vec![],
+            role: req.role,
         };
         let mut context = req.context;
         context.drain(..context.len().saturating_sub(MAX_CONTEXT_REFS));
@@ -1143,6 +1146,26 @@ struct RunOutput {
     warnings: Vec<String>,
 }
 
+/// The longest list of skipped steps that a warning repeats, in characters.
+const SKIPPED_CHARS: usize = 300;
+
+/// The warning about the procedure of a role: the worker skipped steps, or did not say.
+fn skipped_warning(role: &str, skipped: Option<&str>) -> Option<String> {
+    let Some(text) = skipped else {
+        return Some(format!(
+            "the answer does not say whether every step of the role {role} was done"
+        ));
+    };
+    let text = text.trim();
+    if text.is_empty() || text.trim_end_matches('.').eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let text: String = text.chars().take(SKIPPED_CHARS).collect();
+    Some(format!(
+        "steps of the role {role} that were skipped: {text}"
+    ))
+}
+
 fn build_result(
     task: &Task,
     outcome: Result<RunOutput, MandorError>,
@@ -1206,6 +1229,12 @@ fn build_result(
             r.usage_by_model = out.decoded.usage_by_model;
             r.exit = Some(out.exit);
             r.warnings = out.warnings;
+            if let Some(role) = &spec.role
+                && r.error.is_none()
+            {
+                r.warnings
+                    .extend(skipped_warning(&role.name, c.skipped.as_deref()));
+            }
         }
     }
     r
@@ -1357,6 +1386,7 @@ mod tests {
             route: None,
             budget_usd: None,
             context: vec![],
+            role: None,
         }
     }
 
