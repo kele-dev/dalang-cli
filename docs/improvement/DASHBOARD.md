@@ -1,16 +1,15 @@
 # Improvement Dashboard
 
-Date: 2026-12-26 (cycle 006)
+Date: 2026-12-26 (cycle 007)
 
 Tick `[x]` to pre-select an item for the next cycle's phase 3. Ticks are suggestions; the skill still asks you.
 Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to confirm before it marks anything `rejected`.
 
 - [ ] IC-074 P1 DX/CI-CD/dependencies: Shell installer writes unescaped install dir into the shell profile
-- [ ] IC-048 P1 DX/CI-CD/dependencies: Declared Node engine floor is never enforced or tested
-- [ ] IC-049 P1 DX/CI-CD/dependencies: App crate Rust 1.92 MSRV is never gated
 - [ ] IC-063 P1 DX/CI-CD/dependencies: Windows installer overwrites mandor.exe in place
 - [ ] IC-069 P1 DX/CI-CD/dependencies: Release tag filters differ between dist and app workflows
 - [ ] IC-075 P1 DX/CI-CD/dependencies: MANDOR_VERSION is interpolated into the GitHub API URL without validation
+- [ ] IC-078 P1 DX/CI-CD/dependencies: Supported Node 24 range is never tested
 - [ ] IC-050 P1 UX & accessibility: Forget folder immediately deletes local history without confirmation
 - [ ] IC-016 P1 UX & accessibility: Reduced motion honored in only one component
 - [ ] IC-017 P1 UX & accessibility: Terminal tab running indicator is color-only
@@ -29,6 +28,8 @@ Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to con
 - [ ] IC-072 P1 DX/CI-CD/dependencies: Tag-push releases are not gated by CI tests or audits
 - [ ] IC-073 P1 DX/CI-CD/dependencies: Signing key is inherited by cargo and npm build children during signed build
 - [ ] IC-076 P1 DX/CI-CD/dependencies: Release PR builds have no concurrency and pile up five-target matrices
+- [ ] IC-079 P1 DX/CI-CD/dependencies: README build-from-source commands omit --locked
+- [ ] IC-080 P1 DX/CI-CD/dependencies: POSIX installer requires curl even in offline fixture mode
 - [ ] IC-056 P1 DX/CI-CD/dependencies: Installer scripts are never exercised in CI
 - [ ] IC-065 P1 DX/CI-CD/dependencies: Rust crate license notices are not generated or shipped
 - [ ] IC-019 P1 Code quality & tests: Usage bucketing logic in usage.ts is untested
@@ -43,7 +44,6 @@ Mark `- [-]` to suggest rejecting an item permanently; the skill asks you to con
 - [ ] IC-077 P1 DX/CI-CD/dependencies: Literal tilde in MANDOR_INSTALL_DIR creates a tilde directory
 - [ ] IC-024 P2 Performance: Run artifacts are unbounded and runs/ is never pruned
 - [ ] IC-025 P2 UI: Usage chart collapses at narrow width
-- [ ] IC-043 P2 DX/CI-CD/dependencies: CI installs unpinned cargo-audit on every run
 - [ ] IC-044 P2 Stability: Worktrees orphaned by a crash are never pruned
 
 ## Format

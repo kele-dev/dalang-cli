@@ -1,7 +1,7 @@
 # Improvement Backlog
 
 Project: Mandor Dev
-Last updated: 2026-12-26 (cycle 006)
+Last updated: 2026-12-26 (cycle 007)
 
 Scoring and priority bands: see the improvement-cycle skill `references/scoring.md` (Score = Impact x Confidence / Effort).
 
@@ -20,10 +20,7 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-040 | P1 | 6.0 | UX & accessibility | Diff panel toggles convey selection only by CSS class | app/src/lib/DiffPanel.svelte:80-84 no aria-pressed; Usage.svelte:172 precedent; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
 | IC-041 | P1 | 6.0 | UX & accessibility | Sidebar navigation does not mark the current page | app/src/lib/Sidebar.svelte:150-153 no aria-current; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
 | IC-042 | P1 | 6.0 | Stability | Orphan sweep marks rows failed but never stops orphaned worker trees | crates/mandor-store/src/lib.rs:555-598; runner/lib.rs:246-253,860; store/lib.rs:823-845; hotspot x1.5; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
-| IC-043 | P2 | 2.0 | DX/CI-CD/dependencies | CI installs unpinned cargo-audit on every run | .github/workflows/ci.yml:63-64; std: none: judgement; goal: G1 baseline CI | S | proposed | 002 |
 | IC-044 | P2 | 2.0 | Stability | Worktrees orphaned by a crash are never pruned | crates/mandor-runner/src/lib.rs:241,246; worktree.rs:305-310,803-814; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
-| IC-048 | P1 | 9.0 | DX/CI-CD/dependencies | Declared Node engine floor is never enforced or tested | app/package.json:6-8 engines ^22.12.0 or >=24.0.0; ci.yml:87 and app-release.yml:41 use node-version 22; no app/.npmrc engine-strict; std: practice; goal: G1 baseline CI | S | proposed | 003 |
-| IC-049 | P1 | 9.0 | DX/CI-CD/dependencies | App crate Rust 1.92 MSRV is never gated | app/src-tauri/Cargo.toml:7 rust-version 1.92; ci.yml:66-74 MSRV job pins 1.89 and excludes mandor-dev; app job uses stable; std: practice; goal: G1 baseline CI | S | proposed | 003 |
 | IC-050 | P1 | 8.0 | UX & accessibility | Forget folder immediately deletes local history without confirmation | app/src/lib/Conversation.svelte:793 calls store.forgetProject; store.svelte.ts:397-410 removes history, picks and marks; std: practice: Nielsen heuristic 5; goal: none | S | proposed | 003 |
 | IC-051 | P1 | 6.0 | UX & accessibility | Closing a docked right panel loses keyboard focus | app/src/App.svelte:31-41 focus effect only reacts to overlay changes; RightPanel.svelte:68 close removes focused element; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
 | IC-052 | P1 | 6.0 | UX & accessibility | Modal focus trap can be escaped via the backdrop | app/src/lib/ui/modal.ts:34 keydown listener only on dialog node; backdrop click blurs to body; background shell not inert; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
@@ -38,8 +35,6 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-064 | P1 | 6.0 | DX/CI-CD/dependencies | Release pipeline installs cargo-dist and rustup via unverified curl pipe | .github/workflows/release.yml:67,127,135 curl pipe sh without checksum; release.yml is dist-generated; std: CWE-494; goal: baseline safety | M | proposed | 004 |
 | IC-065 | P1 | 4.5 | DX/CI-CD/dependencies | Rust crate license notices are not generated or shipped | app/scripts/notices.mjs:1-4 covers npm only; Cargo.lock crates statically linked into binaries; README.md:895-898; std: practice; goal: G2 v0.5.0 | M | proposed | 004 |
 | IC-066 | P1 | 4.0 | DX/CI-CD/dependencies | Dependency audits never run between pushes | .github/workflows/ci.yml:3-7 triggers only push/pr/dispatch; std: practice; goal: none | S | proposed | 004 |
-| IC-067 | P0 | 15.0 | DX/CI-CD/dependencies | Tag refs are interpolated into release shell commands | .github/workflows/release.yml:54,80,149,202,254,286 github.ref_name and plan outputs inside run scripts; git tag names allow shell metacharacters; std: CWE-78; goal: baseline safety | S | done | 005 |
-| IC-068 | P1 | 12.0 | DX/CI-CD/dependencies | Installers still install unverified when the release has no checksum asset | install/install.sh:174-176 and install.ps1:120-122 warn and continue; README.md:54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 005 |
 | IC-069 | P1 | 9.0 | DX/CI-CD/dependencies | Release tag filters differ between dist and app workflows | .github/workflows/release.yml:44-46 accepts any version tag; app-release.yml:19-22 only v-prefixed; non-v tags publish without app installer or latest.json; std: practice; goal: G2 v0.5.0 | S | proposed | 005 |
 | IC-070 | P1 | 6.0 | DX/CI-CD/dependencies | Dist host job still grants write permission to all its steps | .github/workflows/release.yml:220-221 job-level contents write; plan/build/announce keep job-level GH_TOKEN at 57,113,179,298; std: CWE-250; goal: baseline safety | M | proposed | 005 |
 | IC-071 | P1 | 6.0 | DX/CI-CD/dependencies | Dead announce job carries GH_TOKEN and only checks out | .github/workflows/release.yml:288-302 announce job has env GH_TOKEN and only actions/checkout, no announce step; std: practice; goal: G2 v0.5.0 | S | proposed | 005 |
@@ -49,6 +44,9 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-075 | P1 | 9.0 | DX/CI-CD/dependencies | MANDOR_VERSION is interpolated into the GitHub API URL without validation | install/install.sh:143 and install.ps1:92 accept ../?/#/ in version; path normalization can hit another api.github.com endpoint with token attached; std: CWE-20; goal: baseline safety | S | proposed | 006 |
 | IC-076 | P1 | 6.0 | DX/CI-CD/dependencies | Release PR builds have no concurrency and pile up five-target matrices | .github/workflows/release.yml:41-45 on pull_request with no concurrency; dist-workspace.toml pr-run-mode upload; std: practice; goal: G1 baseline CI | S | proposed | 006 |
 | IC-077 | P1 | 4.0 | DX/CI-CD/dependencies | Literal tilde in MANDOR_INSTALL_DIR creates a tilde directory | install/install.sh:184 dir not tilde-expanded; quoted ~/bin becomes ./~/bin; std: practice; goal: G2 v0.5.0 | S | proposed | 006 |
+| IC-078 | P1 | 9.0 | DX/CI-CD/dependencies | Supported Node 24 range is never tested | app/package.json:7 engines ^22.12.0 or >=24.0.0; ci.yml:106,130 pin only 22.12.0; app-release.yml:51 and conformance.yml:40 use node-version 22; std: practice; goal: G1 baseline CI | S | proposed | 007 |
+| IC-079 | P1 | 6.0 | DX/CI-CD/dependencies | README build-from-source commands omit --locked | README.md:117 cargo install --path crates/mandor-cli; README.md:864 npm run tauri build -- --bundles nsis; CI and release pass --locked; std: practice; goal: G2 v0.5.0 | S | proposed | 007 |
+| IC-080 | P1 | 6.0 | DX/CI-CD/dependencies | POSIX installer requires curl even in offline fixture mode | install/install.sh:113 need curl; fixture branch :66-69 uses cp only when MANDOR_INSTALL_FROM is set; std: practice; goal: G2 v0.5.0 | S | proposed | 007 |
 
 ## Archive
 
@@ -85,12 +83,17 @@ When the main table has more than 40 rows, move rows with status `done`, `stale`
 | IC-037 | P1 | 9.0 | UX & accessibility | Deleting a team has no confirmation and silently unassigns folders | Teams.svelte:29-38,90; app/src-tauri/src/config.rs:199-205 clears team_id; std: practice: Nielsen heuristic 5; goal: G2 v0.5.0 | S | done | 002 |
 | IC-038 | P1 | 6.0 | DX/CI-CD/dependencies | Conformance workflow installs unpinned latest CLIs with API keys | .github/workflows/conformance.yml:52,55,66-67; std: none: judgement; goal: G2 v0.5.0 | S | done | 002 |
 | IC-039 | P1 | 6.0 | DX/CI-CD/dependencies | CI never verifies THIRD_PARTY_NOTICES.txt matches the lockfile | app/scripts/notices.mjs; .github/workflows/ci.yml:76-117 no notices step; README.md:895-899; std: none: judgement; goal: G2 v0.5.0 | S | done | 002 |
+| IC-043 | P2 | 2.0 | DX/CI-CD/dependencies | CI installs unpinned cargo-audit on every run | .github/workflows/ci.yml:63-64; std: none: judgement; goal: G1 baseline CI | S | done | 002 |
 | IC-045 | P1 | 12.0 | DX/CI-CD/dependencies | Release signing key and password exposed to every app-release job step | .github/workflows/app-release.yml:32-36 sets TAURI_SIGNING_PRIVATE_KEY and _PASSWORD at job env, inherited by npm ci and build scripts; std: CWE-200; goal: baseline safety | S | done | 003 |
 | IC-046 | P1 | 12.0 | DX/CI-CD/dependencies | App release grants contents write and persisted checkout credentials to build steps | .github/workflows/app-release.yml:24-25,34,38 workflow contents write, GH_TOKEN job env, checkout without persist-credentials:false; std: CWE-250; goal: baseline safety | S | done | 003 |
 | IC-047 | P1 | 9.0 | DX/CI-CD/dependencies | Tag and app version mismatch only detected after the full NSIS build | .github/workflows/app-release.yml:62,73-79 checks tag match after build; std: practice; goal: G2 v0.5.0 | S | done | 003 |
+| IC-048 | P1 | 9.0 | DX/CI-CD/dependencies | Declared Node engine floor is never enforced or tested | app/package.json:6-8 engines ^22.12.0 or >=24.0.0; ci.yml:87 and app-release.yml:41 use node-version 22; no app/.npmrc engine-strict; std: practice; goal: G1 baseline CI | S | done | 003 |
+| IC-049 | P1 | 9.0 | DX/CI-CD/dependencies | App crate Rust 1.92 MSRV is never gated | app/src-tauri/Cargo.toml:7 rust-version 1.92; ci.yml:66-74 MSRV job pins 1.89 and excludes mandor-dev; app job uses stable; std: practice; goal: G1 baseline CI | S | done | 003 |
 | IC-060 | P1 | 12.0 | DX/CI-CD/dependencies | Write-scoped GH_TOKEN is exposed to every step of the dist host job | .github/workflows/release.yml:219-229 host job sets contents write and job-level GH_TOKEN inherited by download/upload-artifact/checkout steps; std: CWE-250; goal: baseline safety | S | done | 004 |
 | IC-061 | P1 | 12.0 | DX/CI-CD/dependencies | CI and conformance checkouts persist GITHUB_TOKEN during build scripts | .github/workflows/ci.yml:26,43,60,71,84 and conformance.yml:33 checkout without persist-credentials:false; std: CWE-522; goal: baseline safety | S | done | 004 |
 | IC-062 | P1 | 12.0 | DX/CI-CD/dependencies | Installers continue unverified when checksum fetch or hash tool fails | install/install.sh:161-175 and install.ps1:110-121 warn and continue; README.md:53-54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 004 |
+| IC-067 | P0 | 15.0 | DX/CI-CD/dependencies | Tag refs are interpolated into release shell commands | .github/workflows/release.yml:54,80,149,202,254,286 github.ref_name and plan outputs inside run scripts; git tag names allow shell metacharacters; std: CWE-78; goal: baseline safety | S | done | 005 |
+| IC-068 | P1 | 12.0 | DX/CI-CD/dependencies | Installers still install unverified when the release has no checksum asset | install/install.sh:174-176 and install.ps1:120-122 warn and continue; README.md:54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 005 |
 
 ## Status legend
 
