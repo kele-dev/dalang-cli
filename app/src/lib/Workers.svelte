@@ -37,7 +37,7 @@
     </p>
     <button onclick={load} disabled={loading}>{loading ? t("Checking…", "Memeriksa…") : t("Check again", "Periksa lagi")}</button>
   </div>
-  {#if error}<p class="bad">{error}</p>{/if}
+  {#if error}<p class="bad" role="alert">{error}</p>{/if}
   {#if detection}
     <WorkerTable report={detection.report} {detection} />
   {/if}

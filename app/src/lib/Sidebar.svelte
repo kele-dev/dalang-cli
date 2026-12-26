@@ -9,7 +9,7 @@
   import Badge from "./ui/Badge.svelte";
   import Icon, { type IconName } from "./ui/Icon.svelte";
 
-  let { onPickFolder }: { onPickFolder: () => void } = $props();
+  let { onPickFolder, inert = false }: { onPickFolder: () => void; inert?: boolean } = $props();
 
   /** Finished tasks shown per folder before the "Done" fold. */
   const DONE_VISIBLE = 3;
@@ -89,7 +89,7 @@
   </button>
 {/snippet}
 
-<aside class="sidebar">
+<aside class="sidebar" {inert}>
   <div class="top">
     <div class="brand">
       <img src="/logo.svg" alt="" width="20" height="20" />
@@ -101,14 +101,14 @@
 
   <label class="search">
     <Icon name="search" size={14} />
-    <input type="search" placeholder={t("Search tasks", "Cari tugas")} bind:value={query} />
+    <input type="search" aria-label={t("Search tasks", "Cari tugas")} placeholder={t("Search tasks", "Cari tugas")} bind:value={query} />
   </label>
 
   <div class="list">
     {#each groups as { p, rows, isOpen } (p.path)}
       <div class="project">
         <div class={["phead", { on: store.current === p.path && store.view === "conversation" }]}>
-          <button class="fold" title={isOpen ? t("Fold", "Lipat") : t("Unfold", "Buka")} onclick={() => toggleFold(p.path)}>
+          <button class="fold" aria-expanded={isOpen} title={isOpen ? t("Fold", "Lipat") : t("Unfold", "Buka")} onclick={() => toggleFold(p.path)}>
             <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={14} />
           </button>
           <button class="pname" title={p.path} onclick={() => store.selectProject(p.path)}>
@@ -125,7 +125,7 @@
             {@render taskRow(r, p.path)}
           {/each}
           {#if rows.done.length > DONE_VISIBLE && !query.trim()}
-            <button class="more" onclick={() => (openDone[p.path] = !openDone[p.path])}>
+            <button class="more" aria-expanded={!!openDone[p.path]} onclick={() => (openDone[p.path] = !openDone[p.path])}>
               <Icon name={openDone[p.path] ? "chevronDown" : "chevronRight"} size={12} />
               {openDone[p.path]
                 ? t("Show fewer", "Ringkas")

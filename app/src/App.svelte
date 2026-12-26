@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { errorText, folderName } from "./lib/api";
   import { t } from "./lib/i18n";
@@ -22,6 +22,28 @@
   const MIN_CENTER = 480;
 
   let width = $state(1120);
+  let panelEl: HTMLDivElement | null = $state(null);
+  let panelBtn: HTMLButtonElement | null = $state(null);
+  let wasPanelOpen = false;
+
+  // Move focus into the panel on an explicit open and back to its toggle on close. The
+  // active tab is the target, not the resize grip; view changes do not steal focus.
+  $effect(() => {
+    const open = store.panelOpen;
+    if (open === wasPanelOpen) return;
+    const opened = open;
+    wasPanelOpen = open;
+    if (opened) {
+      void tick().then(() => {
+        const target =
+          panelEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+          panelEl?.querySelector<HTMLElement>('button:not(.grip), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+        target?.focus();
+      });
+    } else if (panelBtn?.isConnected) {
+      panelBtn.focus();
+    }
+  });
 
   onMount(() => {
     void store.init();
@@ -47,6 +69,8 @@
   const showPanel = $derived(inConversation && store.panelOpen && !!store.current);
   const sidebarW = $derived(store.sidebarOpen ? 260 : 0);
   const overlay = $derived(showPanel && width - sidebarW - store.panelWidth < MIN_CENTER);
+  const overlayW = $derived(Math.min(store.panelWidth, width - 24));
+  const overlayCoversSidebar = $derived(overlay && overlayW > width - sidebarW);
   const columns = $derived(
     [store.sidebarOpen ? "var(--sidebar-w)" : "", "minmax(0, 1fr)", showPanel && !overlay ? `${store.panelWidth}px` : ""]
       .filter(Boolean)
@@ -61,6 +85,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (store.showFirstRun || store.confirmQuit) return;
     if (!e.ctrlKey || e.altKey) return;
     // Ctrl+` switches between the conversation and the terminal, also from inside it.
     if (e.code === "Backquote" && !e.shiftKey) {
@@ -92,12 +117,12 @@
 
 <svelte:window onkeydown={onKey} bind:innerWidth={width} />
 
-<div class="shell" style:grid-template-columns={columns}>
+<div class="shell" style:grid-template-columns={columns} inert={store.showFirstRun || store.confirmQuit}>
   {#if store.sidebarOpen}
-    <Sidebar onPickFolder={pickFolder} />
+    <Sidebar onPickFolder={pickFolder} inert={overlayCoversSidebar} />
   {/if}
 
-  <main>
+  <main inert={overlay}>
     <header>
       {#if !store.sidebarOpen}
         <button class="icon-btn" title={t("Open the sidebar (Ctrl+B)", "Buka sidebar (Ctrl+B)")} onclick={() => store.toggleSidebar()}>
@@ -116,6 +141,7 @@
       </h1>
       {#if inConversation && store.current}
         <button
+          bind:this={panelBtn}
           class={["icon-btn", { on: store.panelOpen }]}
           title={store.panelOpen
             ? t("Close the panel (Ctrl+J)", "Tutup panel (Ctrl+J)")
@@ -129,13 +155,13 @@
     <section class="content">
       <UpdateBanner />
       {#if store.error}
-        <div class="banner bad">
+        <div class="banner bad" role="alert">
           <span>{store.error}</span>
           <button class="small" onclick={() => (store.error = null)}>{t("Close", "Tutup")}</button>
         </div>
       {/if}
       {#each store.info?.warnings ?? [] as w (w)}
-        <div class="banner warn">{w}</div>
+        <div class="banner warn" role="status">{w}</div>
       {/each}
       {#if store.view === "conversation"}
         <Conversation onPickFolder={pickFolder} />
@@ -153,7 +179,7 @@
   </main>
 
   {#if showPanel}
-    <div class={["right", { overlay }]} style:width={overlay ? `${Math.min(store.panelWidth, width - 24)}px` : undefined}>
+    <div bind:this={panelEl} class={["right", { overlay }]} style:width={overlay ? `${overlayW}px` : undefined}>
       <RightPanel />
     </div>
   {/if}
@@ -161,8 +187,7 @@
 
 {#if store.showFirstRun}
   <FirstRun />
-{/if}
-{#if store.confirmQuit}
+{:else if store.confirmQuit}
   <ConfirmQuit />
 {/if}
 

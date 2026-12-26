@@ -60,8 +60,8 @@
       <span class="muted small hint">{t("The task waits for your answer; its total time limit still counts.", "Tugas menunggu jawabanmu; batas waktu total tugas tetap berlaku.")}</span>
     {/if}
   </div>
-  {#if error}<div class="bad line">{error}</div>{/if}
-  {#if gone}<div class="bad line">{t("This task no longer runs in this window.", "Tugas ini sudah tidak berjalan di jendela ini.")}</div>{/if}
+  {#if error}<div class="bad line" role="alert">{error}</div>{/if}
+  {#if gone}<div class="bad line" role="status">{t("This task no longer runs in this window.", "Tugas ini sudah tidak berjalan di jendela ini.")}</div>{/if}
 </div>
 
 <style>

@@ -51,7 +51,8 @@ settings stay. **Settings > Update** checks on demand. Update notices start with
 ### The `mandor` command
 
 One line, no Rust or build tools needed. The installer picks the build for your system,
-checks its SHA-256, puts `mandor` on your `PATH` and needs no admin rights.
+checks its SHA-256 (and refuses a release without a checksum file), puts `mandor` on your
+`PATH` and needs no admin rights.
 
 ```sh
 # macOS, Linux
@@ -775,6 +776,8 @@ provider's public terms, not legal advice.
   `GITHUB_ACTIONS` is set.
 - Workers start from an empty environment. `CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN` and other CLIs' keys are never passed on.
+- A Claude Code worker reads only your own Claude Code settings, not the project's
+  `.claude/settings.json`, which could send the key to another server.
 - There is no flag or config to loosen any of this.
 
 ## Codex through `codex app-server` (opt-in)
@@ -847,8 +850,10 @@ the Windows `.cmd` argument rules (CVE-2024-24576).
 None of the crates is published to crates.io (the name `mandor` there belongs to another
 project); Mandor ships as release binaries.
 
-The command needs Rust 1.89 or newer (rusqlite 0.44); the desktop app needs Rust 1.92
-(Tauri 2.13) and Node.js 22.
+The command needs Rust 1.89 or newer (rusqlite 0.44); the desktop app needs Rust 1.94
+(tauri-plugin-dialog 2.9) and Node.js 22.12 or 24 or newer (Node 23 is not supported; Vite 8 and
+rolldown need 22.12, and the window tests import TypeScript with
+`--experimental-strip-types`).
 
 ### Building the desktop app
 
@@ -868,10 +873,11 @@ On Linux the app also needs the WebKitGTK packages that Tauri lists
 cargo test --workspace --exclude mandor-dev
 ```
 
-CI runs format, clippy and tests on Windows, macOS and Linux, plus an MSRV check. A
-separate Windows job checks the window code, runs clippy on the app and builds the NSIS
-setup program, which it keeps as the `mandor-dev-windows-installer` workflow artifact for
-14 days. Tests use
+CI runs format, clippy and tests on Windows, macOS and Linux, plus a Rust 1.89 MSRV check
+for the CLI crates. The Windows app job pins Node 22.12.0 (the floor in
+`app/package.json`) and a separate Windows job checks the app crate on Rust 1.94. The app
+job also runs clippy on the app and builds the NSIS setup program, which it keeps as the
+`mandor-dev-windows-installer` workflow artifact for 14 days. Tests use
 fake worker binaries, so they need no API key. The MCP tests drive the server through an
 in-memory transport: Claude Code and Codex ask each other for a review against the fakes. Decoder fixtures in
 `fixtures/` are mostly synthetic (built from the official docs); see `fixtures/README.md`.
@@ -892,7 +898,7 @@ at your option.
 The desktop window ships third-party npm packages under their own licenses (MIT, Apache-2.0,
 ISC, BSD-3-Clause); their texts are in
 [app/public/THIRD_PARTY_NOTICES.txt](app/public/THIRD_PARTY_NOTICES.txt), which `npm run
-notices` in `app/` writes. The layout of the window takes ideas from T3 Code
+notices` in `app/` writes; CI runs `npm run notices:check` to catch drift. The layout of the window takes ideas from T3 Code
 (github.com/pingdotgg/t3code, MIT); no code, name or artwork of it is used.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for

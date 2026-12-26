@@ -67,7 +67,7 @@
       )}
     </div>
   {/if}
-  {#if error}<div class="bad">{error}</div>{/if}
+  {#if error}<div class="bad" role="alert">{error}</div>{/if}
 </div>
 
 <style>

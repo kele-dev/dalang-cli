@@ -25,7 +25,7 @@
     <option value="id">Bahasa Indonesia</option>
   </select>
 </label>
-{#if error}<p class="bad">{error}</p>{/if}
+{#if error}<p class="bad" role="alert">{error}</p>{/if}
 
 <style>
   .language { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 20px; }

@@ -133,12 +133,17 @@
       <button class="small danger" title={active.view.info?.goal} onclick={() => cancel(active.id)}>{t("Cancel", "Batalkan")}</button>
     {/if}
   </header>
-  {#if error}<div class="bad failed">{error}</div>{/if}
+  {#if error}<div class="bad failed" role="alert">{error}</div>{/if}
 
   <div class="body">
+    <!-- A scrollable log is focusable so keyboard users can read back; the check does not know it. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div
       class="log mono"
       bind:this={log}
+      tabindex="0"
+      role="region"
+      aria-label={t("Worker output", "Keluaran pekerja")}
       onscroll={onScroll}
       onwheel={(e) => {
         // Before the scroll event: a new line must not pull the view back down.
@@ -172,7 +177,7 @@
   </div>
 
   {#if approvals.length}
-    <div class="approvals">
+    <div class="approvals" aria-live="polite">
       {#each approvals as a (`${a.taskId}:${a.request.approval_id}`)}
         <ApprovalCard taskId={a.taskId} request={a.request} compact />
       {/each}
@@ -201,6 +206,7 @@
   .failed { padding: 2px 10px; font-size: var(--text-xs); }
   .body { position: relative; flex: 1 1 0; min-height: 0; }
   .log { height: 100%; overflow: auto; padding: 4px 10px; font-size: 12px; line-height: 1.5; }
+  .log:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .line { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.5em; }
   .goal { color: var(--accent); }
   .reasoning, .output, .note { color: var(--muted); }

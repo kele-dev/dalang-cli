@@ -629,32 +629,6 @@
       cycleMode();
       return;
     }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (searching) {
-        searching = false;
-        return;
-      }
-      // An open list is closed first and Esc does nothing else.
-      if (listOpen) {
-        dismissed = listKey;
-        return;
-      }
-      if (store.showUndo) {
-        store.showUndo = false;
-        return;
-      }
-      const now = Date.now();
-      if (now - lastEsc < 600) {
-        lastEsc = 0;
-        store.showUndo = true;
-        return;
-      }
-      lastEsc = now;
-      const newest = [...live].reverse().find((t) => t.phase === "running") ?? live[live.length - 1];
-      if (newest) void store.cancel(newest.task_id);
-      return;
-    }
     if (e.ctrlKey && e.key.toLowerCase() === "r") {
       e.preventDefault();
       searching = !searching;
@@ -686,8 +660,57 @@
       .catch((err) => note([errorText(err)], true));
   }
 
+  async function forgetCurrent() {
+    if (!store.current) return;
+    const sure = t(
+      "Forget this folder? Its local conversation history, picks and marks will be deleted. Your files on disk are not touched.",
+      "Lupakan folder ini? Riwayat percakapan lokal, pilihan dan tandanya akan dihapus. File di disk tidak disentuh.",
+    );
+    if (!window.confirm(sure)) return;
+    try {
+      await store.forgetProject(store.current);
+    } catch (e) {
+      store.error = errorText(e);
+      return;
+    }
+    await tick();
+    document.querySelector<HTMLElement>("[data-after-forget]")?.focus();
+  }
+
+  function handleEscape() {
+    if (searching) {
+      searching = false;
+      return;
+    }
+    // An open list is closed first and Esc does nothing else.
+    if (listOpen) {
+      dismissed = listKey;
+      return;
+    }
+    if (store.showUndo) {
+      store.showUndo = false;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastEsc < 600) {
+      lastEsc = 0;
+      store.showUndo = true;
+      return;
+    }
+    lastEsc = now;
+    const newest = [...live].reverse().find((t) => t.phase === "running") ?? live[live.length - 1];
+    if (newest) void store.cancel(newest.task_id);
+  }
+
   function onGlobalKey(e: KeyboardEvent) {
+    if (store.showFirstRun || store.confirmQuit) return;
     if (fromTerminal(e)) return;
+    if (e.key === "Escape") {
+      if (e.target instanceof HTMLElement && e.target.closest('[role="dialog"]')) return;
+      e.preventDefault();
+      handleEscape();
+      return;
+    }
     if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "o") {
       e.preventDefault();
       expandAll = !expandAll;
@@ -728,6 +751,12 @@
     void text;
     suggestIndex = 0;
   });
+
+  // Returning from the Terminal tab puts the caret back in the composer. The panel state is
+  // not read here: closing the panel must leave focus on its toggle.
+  $effect(() => {
+    if (store.centerTab === "chat") void tick().then(() => box?.focus());
+  });
 </script>
 
 <svelte:window onkeydown={onGlobalKey} />
@@ -741,7 +770,7 @@
         "Tiap folder bisa memakai Tim yang berbeda, dan Tim terakhir untuk folder itu diingat. Mandor tidak menulis apa pun ke repo.",
       )}
     </p>
-    <button class="primary" onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
+    <button class="primary" data-after-forget onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
   </div>
 {:else}
   <div class="conv">
@@ -780,7 +809,7 @@
       <button class="small mode" title={t("Write mode (Shift+Tab)", "Mode tulis (Shift+Tab)")} onclick={cycleMode}>
         {writeModeLabel(writeMode)}
       </button>
-      <button class="small" title={t("Remove this folder from the list", "Lupakan folder ini dari daftar")} onclick={() => store.current && store.forgetProject(store.current)}>{t("Forget folder", "Lupakan folder")}</button>
+      <button class="small" title={t("Forget this folder and delete its local history", "Lupakan folder ini dan hapus riwayat lokalnya")} onclick={forgetCurrent}>{t("Forget folder", "Lupakan folder")}</button>
     </div>
 
     {#if store.centerTab === "terminal" && store.team && store.current}
@@ -810,7 +839,7 @@
         <TaskBlock {entry} {expandAll} />
       {/each}
       {#each notes as n (n.id)}
-        <div class={["note", { bad: n.error }]}>
+        <div class={["note", { bad: n.error }]} role={n.error ? "alert" : "status"}>
           {#each n.lines as l, i (i)}<div>{l}</div>{/each}
         </div>
       {/each}
@@ -822,10 +851,16 @@
     <div class="inputwrap">
       <div class="column composer">
       {#if listOpen}
-        <div class="suggest">
+        <div class="suggest" role="listbox" id="suggest-list">
           {#if searching}<div class="muted small">{t("Search history (Esc closes)", "Cari riwayat (Esc menutup)")}</div>{/if}
           {#each suggestions as s, i (i + s.label)}
-            <button class={["sug", { on: i === suggestIndex }]} onmousedown={(e) => { e.preventDefault(); accept(i); }}>
+            <button
+              id={`suggest-${i}`}
+              role="option"
+              aria-selected={i === suggestIndex}
+              class={["sug", { on: i === suggestIndex }]}
+              onmousedown={(e) => { e.preventDefault(); accept(i); }}
+            >
               <span class="mono">{s.label}</span>
               {#if s.help}<span class="muted">{s.help}</span>{/if}
             </button>
@@ -836,6 +871,12 @@
         <span class="prompt">›</span>
         <textarea
           bind:this={box}
+          aria-label={t("Message", "Pesan")}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={listOpen}
+          aria-controls="suggest-list"
+          aria-activedescendant={listOpen ? `suggest-${suggestIndex}` : undefined}
           bind:value={() => text, (v) => setDraft(v)}
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
           placeholder={store.team

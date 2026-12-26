@@ -62,17 +62,33 @@ impl Env {
 
     /// Installs the fake CLI as `name`, printing `fixture` and exiting with `exit_code`.
     fn install(&self, name: &str, fixture_file: Option<&str>, exit_code: i32, hang: bool) {
+        self.install_with(name, fixture_file, exit_code, hang, serde_json::json!({}));
+    }
+
+    fn install_with(
+        &self,
+        name: &str,
+        fixture_file: Option<&str>,
+        exit_code: i32,
+        hang: bool,
+        extra: Value,
+    ) {
         let src = PathBuf::from(env!("CARGO_BIN_EXE_fakecli"));
         let dst = self
             .bin
             .path()
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         std::fs::copy(&src, &dst).expect("copy fakecli");
-        let config = serde_json::json!({
+        let mut config = serde_json::json!({
             "fixture": fixture_file.map(|f| fixture(f).to_string_lossy().into_owned()),
             "exit_code": exit_code,
             "hang": hang,
         });
+        if let (Some(dst), Some(extra)) = (config.as_object_mut(), extra.as_object()) {
+            for (k, v) in extra {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
         std::fs::write(
             self.bin.path().join(format!("{name}.fake.json")),
             config.to_string(),
@@ -204,6 +220,7 @@ fn claude_read_only_task_succeeds_with_api_key_only() {
     let a = args(&rec);
     assert_eq!(&a[..2], ["--bare", "-p"]);
     assert!(a.windows(2).any(|w| w == ["--permission-mode", "dontAsk"]));
+    assert!(a.windows(2).any(|w| w == ["--setting-sources", "user"]));
     assert!(
         a.iter().all(|x| !x.contains("Jelaskan")),
         "prompt leaked into args: {a:?}"
@@ -371,6 +388,47 @@ fn codex_app_server_logs_in_over_stdin_and_runs_one_turn() {
     }
 }
 
+fn all_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                all_files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_echoed_by_the_worker_is_redacted_from_the_run_folder_and_state_db() {
+    let key = "sk-ant-very-secret-1234567890";
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", key);
+    env.install_with(
+        "claude",
+        Some("claude/read_only_ok.jsonl"),
+        0,
+        false,
+        serde_json::json!({ "echo_env": ["ANTHROPIC_API_KEY"] }),
+    );
+    let r = env.run(&["--cli", "claude", "--json", "x"], "");
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(!r.stdout.contains(key), "stdout holds the key");
+    let mut files = Vec::new();
+    all_files(env.data.path(), &mut files);
+    assert!(!files.is_empty());
+    for path in files {
+        let bytes = std::fs::read(&path).expect("read file");
+        assert!(
+            !bytes.windows(key.len()).any(|w| w == key.as_bytes()),
+            "key leaked into {}",
+            path.display()
+        );
+    }
+}
+
 #[test]
 fn codex_subscription_mode_passes_no_key() {
     let mut env = Env::new();
@@ -487,6 +545,34 @@ fn hanging_worker_hits_the_idle_limit() {
     assert_eq!(r.code, 124, "{r:?}");
     assert_eq!(r.json()["error"]["kind"], "timeout_idle");
     assert_eq!(r.json()["status"], "timeout");
+}
+
+#[test]
+fn hanging_worker_hits_the_total_limit_and_says_so() {
+    let mut env = Env::new();
+    env.set("ANTHROPIC_API_KEY", "k");
+    env.install("claude", None, 0, true);
+    let r = env.run(
+        &[
+            "--cli",
+            "claude",
+            "--json",
+            "--timeout",
+            "1",
+            "--grace",
+            "0.5",
+            "x",
+        ],
+        "",
+    );
+    assert_eq!(r.code, 124, "{r:?}");
+    assert_eq!(r.json()["error"]["kind"], "timeout_total");
+    assert!(
+        r.json()["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("time limit of 1 s")),
+        "{r:?}"
+    );
 }
 
 #[test]

@@ -1,6 +1,7 @@
 // Writes public/THIRD_PARTY_NOTICES.txt: the license of every npm package that the window
 // ships (the "dependencies" of package.json and theirs). Run `npm run notices` after
-// changing dependencies. The file is served inside the app at /THIRD_PARTY_NOTICES.txt.
+// changing dependencies; `npm run notices:check` verifies the committed file in CI.
+// The file is served inside the app at /THIRD_PARTY_NOTICES.txt.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,7 +42,8 @@ while (queue.length) {
 
 const LICENSE_FILE = /^(licen[sc]e|copying|notice)(\.(md|txt|markdown))?$/i;
 const blocks = [];
-for (const [key, entry] of [...seen].sort(([a], [b]) => a.localeCompare(b))) {
+// Codepoint order, not localeCompare: the CI check must agree on every runner.
+for (const [key, entry] of [...seen].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
   const dir = join(root, key);
   const name = key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
   const texts = existsSync(dir)
@@ -67,6 +69,16 @@ const out = [
   "reproduced here. Mandor itself is MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE).",
   "",
   ...blocks.map((b) => `${"=".repeat(78)}\n${b}\n`),
-].join("\n");
-writeFileSync(join(root, "public", "THIRD_PARTY_NOTICES.txt"), out);
-console.log(`Wrote public/THIRD_PARTY_NOTICES.txt (${seen.size} packages)`);
+].join("\n").replace(/\r\n/g, "\n");
+const target = join(root, "public", "THIRD_PARTY_NOTICES.txt");
+if (process.argv.includes("--check")) {
+  const current = existsSync(target) ? readFileSync(target, "utf8").replace(/\r\n/g, "\n") : "";
+  if (current !== out) {
+    console.error("public/THIRD_PARTY_NOTICES.txt is out of date; run `npm run notices` in app/.");
+    process.exit(1);
+  }
+  console.log(`public/THIRD_PARTY_NOTICES.txt is up to date (${seen.size} packages)`);
+} else {
+  writeFileSync(target, out);
+  console.log(`Wrote public/THIRD_PARTY_NOTICES.txt (${seen.size} packages)`);
+}

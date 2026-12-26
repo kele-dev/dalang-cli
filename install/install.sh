@@ -98,6 +98,8 @@ sha256_of() {
         sha256sum "$1" | awk '{print $1}'
     elif command -v shasum >/dev/null 2>&1; then
         shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print $NF}'
     else
         echo ""
     fi
@@ -159,18 +161,18 @@ step "downloading $archive"
 fetch "$url" "$tmp/$archive" application/octet-stream || fail "download failed"
 
 sum_url=$(asset_url "$tmp/release.json" "$archive.sha256")
-if [ -n "$sum_url" ] && fetch "$sum_url" "$tmp/$archive.sha256" application/octet-stream 2>/dev/null; then
+if [ -n "$sum_url" ]; then
+    fetch "$sum_url" "$tmp/$archive.sha256" application/octet-stream 2>/dev/null ||
+        fail "could not download the checksum for $archive. Nothing was installed"
     want=$(awk '{print $1; exit}' "$tmp/$archive.sha256")
     got=$(sha256_of "$tmp/$archive")
-    if [ -z "$got" ]; then
-        warn "no sha256 tool found, checksum not verified"
-    elif [ "$want" != "$got" ]; then
+    [ -n "$got" ] ||
+        fail "no sha256 tool found (need sha256sum, shasum or openssl); checksum could not be verified. Nothing was installed"
+    [ "$want" = "$got" ] ||
         fail "checksum does not match, the download may be damaged. Nothing was installed"
-    else
-        step "checksum verified"
-    fi
+    step "checksum verified"
 else
-    warn "no checksum file in the release, not verified"
+    fail "no checksum file for $archive in release $tag; not installing unverified"
 fi
 
 mkdir -p "$tmp/x"

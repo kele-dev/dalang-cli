@@ -11,12 +11,21 @@
   let { entry, expandAll }: { entry: Entry; expandAll: boolean } = $props();
 
   let open = $state(false);
+  let closed = $state(false);
   const view = $derived(store.tasks[entry.task_id]);
   const info = $derived(view?.info ?? null);
   const result = $derived(info?.result ?? null);
   const phase = $derived(info?.phase ?? (view?.state === "queued" || view?.state === "running" ? view.state : "done"));
   const status = $derived(result?.status ?? view?.state ?? "?");
-  const showSteps = $derived(open || expandAll);
+  const showSteps = $derived(expandAll ? !closed : open);
+  $effect(() => {
+    void expandAll;
+    closed = false;
+  });
+  function toggleSteps() {
+    if (expandAll) closed = !closed;
+    else open = !open;
+  }
   const write = $derived(store.writeOf(entry.task_id));
   /** A task a main CLI started through MCP names its CLI, not a mention. */
   const who = $derived(taskAgentLabel(entry));
@@ -150,7 +159,7 @@
   </div>
 
   {#if lines.length}
-    <button class="fold" onclick={() => (open = !open)}>
+    <button class="fold" aria-expanded={showSteps} onclick={toggleSteps}>
       {showSteps ? "▾" : "▸"} {phase === "running" ? t("Working", "Bekerja") : t("Worked", "Dikerjakan")}{worked ? ` ${worked}` : ""} · {t(counted(toolCount, "step", "steps"), `${toolCount} langkah`)}{phase === "running" ? "…" : ""}
       {#if !showSteps && lines.length}
         <span class="muted last">{lines[lines.length - 1]?.text}</span>
@@ -184,13 +193,17 @@
     </div>
   {/each}
 
-  {#each approvals as request (request.approval_id)}
-    <ApprovalCard taskId={entry.task_id} {request} />
-  {/each}
+  {#if approvals.length}
+    <div aria-live="polite">
+      {#each approvals as request (request.approval_id)}
+        <ApprovalCard taskId={entry.task_id} {request} />
+      {/each}
+    </div>
+  {/if}
 
   {#if result}
     {#if result.error}
-      <div class={result.status === "cancelled" ? "warn" : "bad"}>{errorLine(result.error)}</div>
+      <div class={result.status === "cancelled" ? "warn" : "bad"} role={result.status === "cancelled" ? "status" : "alert"}>{errorLine(result.error)}</div>
     {/if}
     {#if answer()}
       <div class="final"><Markdown text={answer()} /></div>

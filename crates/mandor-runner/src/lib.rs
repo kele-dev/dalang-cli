@@ -6,6 +6,7 @@ mod files;
 mod gate;
 mod git;
 mod ladder;
+mod redact;
 mod route;
 mod safe;
 mod usage;
@@ -119,6 +120,8 @@ pub struct Task {
     route: Option<Route>,
     /// See [`TaskRequest::context`]; emptied once the results are read.
     context: Vec<ContextRef>,
+    /// Problems that must reach the result as warnings (for example state.db writes).
+    warnings: Vec<String>,
     /// Input from the user while the task runs, when someone is there to give it.
     live_input: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<LiveInput>>>,
 }
@@ -322,6 +325,7 @@ impl Runner {
                 .filter(|s| !s.is_empty()),
             route: req.route,
             context,
+            warnings: Vec::new(),
             live_input: Mutex::new(None),
         };
         let checked = self
@@ -373,8 +377,8 @@ impl Runner {
             let created = unix(started);
             let spec = task.spec.clone();
             let run_dir_s = run_dir.to_string_lossy().into_owned();
-            store.call_sync(|s| {
-                s.insert_task(&NewTask {
+            let inserted = store.call_sync(|s| {
+                Some(s.insert_task(&NewTask {
                     task_id: &spec.task_id,
                     origin,
                     created_at: &rfc3339_utc(created),
@@ -388,9 +392,12 @@ impl Runner {
                     run_dir: &run_dir_s,
                     owner_pid: std::process::id(),
                     timeout_ms: spec.timeouts.total_ms,
-                })
-                .ok()
+                }))
             });
+            if let Some(Err(e)) = inserted {
+                task.warnings
+                    .push(format!("state.db could not record the task: {e}"));
+            }
         }
 
         match resolved {
@@ -434,10 +441,14 @@ impl Runner {
         E: FnMut(&mandor_core::AgentEvent) + Send,
     {
         let task_id = task.spec.task_id.clone();
+        let mut store_warnings = std::mem::take(&mut task.warnings);
         if let Some(store) = &self.store {
             let id = task_id.clone();
             let now = rfc3339_utc(now_unix());
-            store.call(move |s| s.set_running(&id, &now).ok()).await;
+            let running = store.call(move |s| Some(s.set_running(&id, &now))).await;
+            if let Some(Err(e)) = running {
+                store_warnings.push(format!("state.db could not mark the task running: {e}"));
+            }
         }
 
         let watch = self.cancel_watch(task_id);
@@ -535,14 +546,26 @@ impl Runner {
         if let Some(warning) = write.left_out.take() {
             run.result.warnings.insert(0, warning);
         }
-        let ladder::Run { result, record, .. } = run;
-        if let Some(dir) = &task.run_dir {
-            // Best effort: the result is still returned if the file cannot be written.
-            let _ = write_json(&dir.join("result.json"), &result);
+        let ladder::Run {
+            mut result, record, ..
+        } = run;
+        result.warnings.extend(store_warnings);
+        if let Some(dir) = &task.run_dir
+            && let Err(e) = write_json(&dir.join("result.json"), &result)
+        {
+            result
+                .warnings
+                .push(format!("Mandor could not save result.json: {e}"));
         }
         if let Some(store) = &self.store {
             let r = result.clone();
-            store.call(move |s| s.finish(&r, &record).ok()).await;
+            let finished = store.call(move |s| Some(s.finish(&r, &record))).await;
+            if let Some(Err(e)) = finished {
+                eprintln!(
+                    "mandor: state.db could not record the end of {}: {e}",
+                    task.spec.task_id
+                );
+            }
         }
         // Only now: a task that waits for the gate may be told about this one, so its
         // result and its ended state have to be there first.
@@ -610,6 +633,13 @@ impl Runner {
             let passed = outcome.passed;
             let detail = setup_failure(&outcome);
             write.setup = Some(outcome);
+            if cancel.fired() {
+                write.worktree = Some(wt);
+                return Err(MandorError::new(
+                    ErrorKind::Cancelled,
+                    "cancelled while the setup command ran",
+                ));
+            }
             // Whatever setup made, even when it failed, is not the worker's work.
             let marked = worktree::mark_setup(&mut wt).await;
             write.worktree = Some(wt);
@@ -687,6 +717,12 @@ impl Runner {
                 worker_spec.cwd = wt.worker_cwd().to_string_lossy().into_owned();
             }
         }
+        if cancel.fired() {
+            return Err(MandorError::new(
+                ErrorKind::Cancelled,
+                "cancelled before the worker started",
+            ));
+        }
         // Read now and not when the task was sent: it may have waited behind the very
         // tasks it is about, and the copy made above has to agree with what is said.
         // Emptied by the first run that gets here, so later runs keep the same context.
@@ -709,6 +745,7 @@ impl Runner {
         let live_input = task.live_input.lock().ok().and_then(|mut slot| slot.take());
         let ctx = BuildCtx::new(host, &data_dir).interactive(live_input.is_some());
         let spawn = adapter.build(spec, &prompt, &ctx)?;
+        let secrets = redact::secrets(host, &spawn.env, adapter.api_key_vars());
         let decoder = Arc::new(Mutex::new(adapter.session_decoder(spec, &prompt, &ctx)?));
         for dir in &spawn.create_dirs {
             fs::create_dir_all(dir).map_err(|e| io_err("create", dir, &e))?;
@@ -752,8 +789,7 @@ impl Runner {
             fs::File::create(&events_path).map_err(|e| io_err("create", &events_path, &e))?,
         );
         let stderr_path = run_dir.join("stderr.log");
-        let stderr_log = tokio::fs::File::create(&stderr_path)
-            .await
+        let stderr_log = redact::RedactingFile::create(&stderr_path, secrets.clone())
             .map_err(|e| io_err("create", &stderr_path, &e))?;
 
         // Read-only tasks: note the working tree before and after (detection only).
@@ -795,8 +831,9 @@ impl Runner {
         let budget_stop = Arc::new(Notify::new());
         let fire_budget = budget_stop.clone();
         let on_line = |line: &[u8], _cut: bool| {
+            let line = redact::redact(line, &secrets);
             if events
-                .write_all(line)
+                .write_all(&line)
                 .and_then(|()| events.write_all(b"\n"))
                 .is_err()
             {
@@ -805,7 +842,7 @@ impl Runner {
             let Ok(mut d) = decoder.lock() else {
                 return true;
             };
-            for event in d.feed(line) {
+            for event in d.feed(&line) {
                 decoded.apply(&event);
                 on_event(&event);
             }
@@ -1147,6 +1184,16 @@ fn build_result(
             let c = classify(&out.decoded, out.exit, out.stop);
             r.status = c.error.as_ref().map_or(RunStatus::Ok, |e| e.kind.status());
             r.error = c.error.as_ref().map(ErrorInfo::from);
+            if let Some(e) = r
+                .error
+                .as_mut()
+                .filter(|e| e.kind == ErrorKind::TimeoutTotal)
+            {
+                e.message = format!(
+                    "the task reached its time limit of {} s and was stopped",
+                    spec.timeouts.total_ms / 1000
+                );
+            }
             r.summary = c.summary;
             r.summary_source = c.summary_source;
             r.files_changed = c.files;

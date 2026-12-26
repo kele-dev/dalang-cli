@@ -119,7 +119,7 @@
           {/if}
         {/each}
         {#if tree.length > TREE_ROWS}
-          <button class="small ghost more" onclick={() => (showAll = !showAll)}>
+          <button class="small ghost more" aria-expanded={showAll} onclick={() => (showAll = !showAll)}>
             {showAll
               ? t("Show fewer", "Ringkas")
               : t(`${counted(tree.length - TREE_ROWS, "more line", "more lines")}`, `${tree.length - TREE_ROWS} baris lainnya`)}
