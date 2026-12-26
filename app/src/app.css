@@ -56,6 +56,7 @@ input, select, textarea {
   padding: 4px 8px;
 }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 code, .mono { font-family: var(--mono); font-size: 13px; }
 h1, h2, h3 { margin: 0 0 8px; font-weight: 600; }
