@@ -57,17 +57,25 @@
     }
   }
 
-  async function update(patch: Partial<Settings>) {
+  /** Saves a setting. When that fails, the checkbox shows the stored value again. */
+  async function update(patch: Partial<Settings>, box: HTMLInputElement, stored: (s: Settings) => boolean) {
+    error = null;
     try {
       await store.saveSettings(patch);
     } catch (e) {
       error = errorText(e);
+      if (store.info) box.checked = stored(store.info.settings);
     }
   }
 
-  function toggleExperimental(cli: CliId, on: boolean) {
+  function toggleExperimental(cli: CliId, box: HTMLInputElement) {
     const list = store.info?.settings.experimental ?? [];
-    void update({ experimental: on ? [...list.filter((c) => c !== cli), cli] : list.filter((c) => c !== cli) });
+    const on = box.checked;
+    void update(
+      { experimental: on ? [...list.filter((c) => c !== cli), cli] : list.filter((c) => c !== cli) },
+      box,
+      (s) => s.experimental.includes(cli),
+    );
   }
 </script>
 
@@ -131,7 +139,7 @@
     <input
       type="checkbox"
       checked={store.info?.settings.keep_in_tray ?? false}
-      onchange={(e) => update({ keep_in_tray: e.currentTarget.checked })}
+      onchange={(e) => update({ keep_in_tray: e.currentTarget.checked }, e.currentTarget, (s) => s.keep_in_tray)}
     />
     {t("Stay in the tray when the window closes, even with no running task", "Tetap di tray saat jendela ditutup, juga kalau tidak ada tugas berjalan")}
   </label>
@@ -141,7 +149,7 @@
     <input
       type="checkbox"
       checked={!(store.info?.settings.mute_notifications ?? false)}
-      onchange={(e) => update({ mute_notifications: !e.currentTarget.checked })}
+      onchange={(e) => update({ mute_notifications: !e.currentTarget.checked }, e.currentTarget, (s) => !s.mute_notifications)}
     />
     {t("Show Windows notifications when the window is not in front", "Tampilkan notifikasi Windows saat jendela tidak di depan")}
   </label>
@@ -152,7 +160,7 @@
     <input
       type="checkbox"
       checked={store.info?.settings.codex_app_server ?? false}
-      onchange={(e) => update({ codex_app_server: e.currentTarget.checked })}
+      onchange={(e) => update({ codex_app_server: e.currentTarget.checked }, e.currentTarget, (s) => s.codex_app_server)}
     />
     <span>{t("Run Codex through", "Jalankan Codex lewat")} <code>codex app-server</code> ({t("experimental", "percobaan")})</span>
   </label>
@@ -176,7 +184,7 @@
       <input
         type="checkbox"
         checked={store.info?.settings.experimental.includes(cli) ?? false}
-        onchange={(e) => toggleExperimental(cli, e.currentTarget.checked)}
+        onchange={(e) => toggleExperimental(cli, e.currentTarget)}
       />
       {name}
     </label>
