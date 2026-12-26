@@ -8,6 +8,7 @@
   import { store } from "./store.svelte";
   import { diffStat, fileTree } from "./tasks";
   import Badge from "./ui/Badge.svelte";
+  import { scrollable } from "./ui/scrollable";
   import Icon from "./ui/Icon.svelte";
 
   let { taskId, write }: { taskId: string; write: WriteOutcome } = $props();
@@ -140,7 +141,7 @@
                 : t(`failed (code ${c.o.exit_code ?? "?"})`, `gagal (kode ${c.o.exit_code ?? "?"})`)}
             · {number(c.o.duration_ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} {t("s", "dtk")}
           </summary>
-          {#if c.o.output_tail}<pre class="tail">{c.o.output_tail}</pre>{/if}
+          {#if c.o.output_tail}<pre class="tail" {@attach scrollable(t(`Output of ${c.o.command}`, `Output ${c.o.command}`))}>{c.o.output_tail}</pre>{/if}
         </details>
       {/if}
     {/each}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n";
   import { parse, type Inline } from "./markdown";
+  import { scrollable } from "./ui/scrollable";
 
   let { text }: { text: string } = $props();
   const blocks = $derived(parse(text));
@@ -47,7 +48,7 @@
           <span>{b.lang}</span>
           <button type="button" class="small" onclick={() => copy(`code-${i}`, b.text)}>{buttonLabel(`code-${i}`)}</button>
         </div>
-        <pre><code>{b.text}</code></pre>
+        <pre {@attach scrollable(t("Code", "Kode"))}><code>{b.text}</code></pre>
       </div>
     {:else if b.type === "list"}
       <svelte:element this={b.ordered ? "ol" : "ul"} start={b.ordered ? b.start : undefined}>
@@ -69,7 +70,7 @@
         {#each b.lines as line, n (n)}<p>{@render spans(line)}</p>{/each}
       </blockquote>
     {:else if b.type === "table"}
-      <div class="table">
+      <div class="table" {@attach scrollable(t("Table", "Tabel"))}>
         <table>
           <thead>
             <tr>{#each b.header as cell, n (n)}<th scope="col">{@render spans(cell)}</th>{/each}</tr>
