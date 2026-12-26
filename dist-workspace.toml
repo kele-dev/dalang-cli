@@ -7,6 +7,10 @@ members = ["cargo:."]
 cargo-dist-version = "0.34.0"
 # CI backends to support
 ci = "github"
+# release.yml is edited by hand after 'dist' wrote it (pinned Actions, fewer permissions,
+# tag values through env). Without this, every 'dist' command in CI stops on the difference.
+# 'dist' also no longer updates the file: after a new dist version, merge its changes by hand.
+allow-dirty = ["ci"]
 # The installers to generate for each app
 installers = ["msi"]
 # Target platforms to build apps for (Rust target-triple syntax)
