@@ -677,6 +677,13 @@
     document.querySelector<HTMLElement>("[data-after-forget]")?.focus();
   }
 
+  /** Closes the undo list. Focus that was in it goes to the composer; focus elsewhere stays. */
+  async function closeUndo() {
+    store.showUndo = false;
+    await tick();
+    if (document.activeElement === document.body) box?.focus();
+  }
+
   function handleEscape() {
     if (searching) {
       searching = false;
@@ -688,7 +695,7 @@
       return;
     }
     if (store.showUndo) {
-      store.showUndo = false;
+      void closeUndo();
       return;
     }
     const now = Date.now();
@@ -846,7 +853,7 @@
       </div>
     </div>
 
-    {#if store.showUndo}<UndoList />{/if}
+    {#if store.showUndo}<UndoList onClose={closeUndo} />{/if}
 
     <div class="inputwrap">
       <div class="column composer">
