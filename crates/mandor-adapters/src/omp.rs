@@ -9,8 +9,9 @@
 //! omp always runs with an API key (ToS table). Its saved logins live in agent.db in its
 //! agent folder, so `PI_CODING_AGENT_DIR` and the XDG folders point to empty Mandor-owned
 //! folders, and `ANTHROPIC_OAUTH_TOKEN` and the auth-broker variables are never passed.
-//! Read-only tasks get only the `read`, `grep` and `find` tools (`--no-tools` also keeps
-//! out MCP servers, extensions and hooks).
+//! Read-only tasks get only the `read`, `grep` and `glob` tools (`--no-tools` also keeps
+//! out MCP servers, extensions and hooks). omp 19 uses the name `find` for another tool,
+//! and refuses to start when it is asked for and not available.
 
 use mandor_core::event::CostSource;
 use mandor_core::{AgentEvent, AuthMode, CliId, ErrorKind, MandorError, TaskSpec, Usage};
@@ -99,7 +100,7 @@ impl Adapter for OmpAdapter {
             "--no-ui",
             "--no-tools",
             "--tools",
-            "read,grep,find",
+            "read,grep,glob",
             "--approval-mode",
             "always-ask",
             "--model",
@@ -298,7 +299,7 @@ mod tests {
         assert!(
             sp.args
                 .windows(2)
-                .any(|w| w == ["--tools", "read,grep,find"])
+                .any(|w| w == ["--tools", "read,grep,glob"])
         );
         assert!(sp.args.contains(&"--no-tools".to_string()));
         let get = |k: &str| sp.env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());

@@ -839,7 +839,7 @@ read from docs and source code and have not run for real yet. Turn them on with
 | --- | --- | --- |
 | Antigravity | `agy --input-format stream-json --output-format stream-json --sandbox`, prompt as one stdin event | Runs only with `--auth subscription` (its own login, never read by Mandor), 1 at a time, off in CI. No `--dangerously-skip-permissions`; headless mode refuses actions your settings do not allow |
 | OpenCode | `opencode run --format json --agent plan --model provider/model`, prompt on stdin | API key of the model's provider only (`anthropic`, `openai`, `google`, `openrouter`). `OPENCODE_DB=:memory:` and empty Mandor-owned config and XDG folders, so no saved login or login plugin is found. Never `--auto` |
-| omp | `omp --mode rpc --no-session --no-ui --no-tools --tools read,grep,find --approval-mode always-ask --model provider/model` | API key of the model's provider only. `PI_CODING_AGENT_DIR` and XDG folders point to empty Mandor-owned folders (omp keeps logins in agent.db there). Stdin stays open until omp's `prompt_result` |
+| omp | `omp --mode rpc --no-session --no-ui --no-tools --tools read,grep,glob --approval-mode always-ask --model provider/model` | API key of the model's provider only. `PI_CODING_AGENT_DIR` and XDG folders point to empty Mandor-owned folders (omp keeps logins in agent.db there). Stdin stays open until omp's `prompt_result` |
 
 ## Process supervision
 
