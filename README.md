@@ -872,10 +872,11 @@ On Linux the app also needs the WebKitGTK packages that Tauri lists
 cargo test --workspace --exclude mandor-dev
 ```
 
-CI runs format, clippy and tests on Windows, macOS and Linux, plus an MSRV check. A
-separate Windows job checks the window code, runs clippy on the app and builds the NSIS
-setup program, which it keeps as the `mandor-dev-windows-installer` workflow artifact for
-14 days. Tests use
+CI runs format, clippy and tests on Windows, macOS and Linux, plus a Rust 1.89 MSRV check
+for the CLI crates. The Windows app job pins Node 22.12.0 (the floor in
+`app/package.json`) and a separate Windows job checks the app crate on Rust 1.92. The app
+job also runs clippy on the app and builds the NSIS setup program, which it keeps as the
+`mandor-dev-windows-installer` workflow artifact for 14 days. Tests use
 fake worker binaries, so they need no API key. The MCP tests drive the server through an
 in-memory transport: Claude Code and Codex ask each other for a review against the fakes. Decoder fixtures in
 `fixtures/` are mostly synthetic (built from the official docs); see `fixtures/README.md`.

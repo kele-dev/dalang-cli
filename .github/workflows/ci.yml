@@ -90,6 +90,30 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: cargo check --workspace --exclude mandor-dev --all-targets --locked
 
+  msrv-app:
+    name: App MSRV (Rust 1.92)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@8cab4547655b62d0ed0d7dbbfdf65b310593c75c
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: app-msrv
+      - run: npm ci
+      - run: npm run build
+      - run: cargo check -p mandor-dev --all-targets --locked
+
   app:
     name: Desktop app (Windows)
     runs-on: windows-latest
