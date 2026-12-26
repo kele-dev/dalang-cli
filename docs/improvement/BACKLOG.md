@@ -1,7 +1,7 @@
 # Improvement Backlog
 
 Project: Mandor Dev
-Last updated: 2026-12-26 (cycle 007)
+Last updated: 2026-12-26 (cycle 008, in progress)
 
 Scoring and priority bands: see the improvement-cycle skill `references/scoring.md` (Score = Impact x Confidence / Effort).
 
@@ -21,9 +21,9 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-041 | P1 | 6.0 | UX & accessibility | Sidebar navigation does not mark the current page | app/src/lib/Sidebar.svelte:150-153 no aria-current; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
 | IC-042 | P1 | 6.0 | Stability | Orphan sweep marks rows failed but never stops orphaned worker trees | crates/mandor-store/src/lib.rs:555-598; runner/lib.rs:246-253,860; store/lib.rs:823-845; hotspot x1.5; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
 | IC-044 | P2 | 2.0 | Stability | Worktrees orphaned by a crash are never pruned | crates/mandor-runner/src/lib.rs:241,246; worktree.rs:305-310,803-814; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
-| IC-050 | P1 | 8.0 | UX & accessibility | Forget folder immediately deletes local history without confirmation | app/src/lib/Conversation.svelte:793 calls store.forgetProject; store.svelte.ts:397-410 removes history, picks and marks; std: practice: Nielsen heuristic 5; goal: none | S | proposed | 003 |
-| IC-051 | P1 | 6.0 | UX & accessibility | Closing a docked right panel loses keyboard focus | app/src/App.svelte:31-41 focus effect only reacts to overlay changes; RightPanel.svelte:68 close removes focused element; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
-| IC-052 | P1 | 6.0 | UX & accessibility | Modal focus trap can be escaped via the backdrop | app/src/lib/ui/modal.ts:34 keydown listener only on dialog node; backdrop click blurs to body; background shell not inert; std: WCAG 2.2 SC 2.4.3; goal: none | S | proposed | 003 |
+| IC-050 | P1 | 8.0 | UX & accessibility | Forget folder immediately deletes local history without confirmation | app/src/lib/Conversation.svelte:793 calls store.forgetProject; store.svelte.ts:397-410 removes history, picks and marks; std: practice: Nielsen heuristic 5; goal: none | S | in-progress | 003 |
+| IC-051 | P1 | 6.0 | UX & accessibility | Closing a docked right panel loses keyboard focus | app/src/App.svelte:31-41 focus effect only reacts to overlay changes; RightPanel.svelte:68 close removes focused element; std: WCAG 2.2 SC 2.4.3; goal: none | S | in-progress | 003 |
+| IC-052 | P1 | 6.0 | UX & accessibility | Modal focus trap can be escaped via the backdrop | app/src/lib/ui/modal.ts:34 keydown listener only on dialog node; backdrop click blurs to body; background shell not inert; std: WCAG 2.2 SC 2.4.3; goal: none | S | in-progress | 003 |
 | IC-053 | P1 | 6.0 | UX & accessibility | Tablists lack tabpanel wiring and arrow-key navigation | app/src/lib/Conversation.svelte:777-787 and RightPanel.svelte:52-60 role=tab/tablist without tabpanel, aria-controls or arrow keys; std: WCAG 2.2 SC 1.3.1; goal: none | S | proposed | 003 |
 | IC-054 | P1 | 6.0 | DX/CI-CD/dependencies | README says unsigned release warns, but the workflow fails | README.md:750-751 says warning; app-release.yml:128-136 exits 1; std: practice; goal: G2 v0.5.0 | S | proposed | 003 |
 | IC-055 | P1 | 6.0 | DX/CI-CD/dependencies | Release-only updater manifest script has no tests | .github/scripts/updater-manifest.mjs:33-86 only called by app-release.yml:96; no test in app/tests or CI; std: practice; goal: G2 v0.5.0 | M | proposed | 003 |
@@ -47,6 +47,12 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-078 | P1 | 9.0 | DX/CI-CD/dependencies | Supported Node 24 range is never tested | app/package.json:7 engines ^22.12.0 or >=24.0.0; ci.yml:106,130 pin only 22.12.0; app-release.yml:51 and conformance.yml:40 use node-version 22; std: practice; goal: G1 baseline CI | S | proposed | 007 |
 | IC-079 | P1 | 6.0 | DX/CI-CD/dependencies | README build-from-source commands omit --locked | README.md:117 cargo install --path crates/mandor-cli; README.md:864 npm run tauri build -- --bundles nsis; CI and release pass --locked; std: practice; goal: G2 v0.5.0 | S | proposed | 007 |
 | IC-080 | P1 | 6.0 | DX/CI-CD/dependencies | POSIX installer requires curl even in offline fixture mode | install/install.sh:113 need curl; fixture branch :66-69 uses cp only when MANDOR_INSTALL_FROM is set; std: practice; goal: G2 v0.5.0 | S | proposed | 007 |
+| IC-081 | P1 | 9.0 | UX & accessibility | Checkboxes have no visible keyboard focus indicator | app/src/app.css:58 input:focus/select:focus/textarea:focus outline:none border-color accent; native checkbox ignores border-color; std: WCAG 2.2 SC 2.4.7; goal: G2 v0.5.0 | S | proposed | 008 |
+| IC-082 | P1 | 9.0 | UX & accessibility | Scrollable diff, output and code regions are not keyboard-focusable | Changes.svelte:143 pre.tail; DiffPanel.svelte:88 body; Markdown.svelte:127 code pre and :131 table; DiffViewer.svelte:166 plain; std: WCAG 2.2 SC 2.1.1; goal: G2 v0.5.0 | S | proposed | 008 |
+| IC-083 | P1 | 9.0 | UX & accessibility | Undo panel opens without focus movement or announcement | Conversation.svelte:683-690 and :393 set showUndo; UndoList.svelte:42 has no role, label or live region; std: WCAG 2.2 SC 4.1.3; goal: G2 v0.5.0 | S | proposed | 008 |
+| IC-084 | P1 | 9.0 | UX & accessibility | Settings checkbox visual state does not revert when saving fails | Settings.svelte:60-67 update catches error; checked bound to store.info at :133,143,154,178; std: practice: Nielsen heuristic 1; goal: G2 v0.5.0 | S | proposed | 008 |
+| IC-085 | P1 | 6.0 | UX & accessibility | Icon-only buttons rely only on title | Sidebar.svelte:98-99; App.svelte:128,144-153; RightPanel.svelte:68; Icon.svelte:39 hides icons; std: none: judgement; goal: G2 v0.5.0 | S | proposed | 008 |
+| IC-086 | P1 | 4.5 | UX & accessibility | Team editor validation issues are not linked to fields or announced | TeamEditor.svelte:71-79 issueList plain divs; inputs lack aria-invalid/aria-describedby; async check after 150 ms; std: WCAG 2.2 SC 3.3.1; goal: G2 v0.5.0 | M | proposed | 008 |
 
 ## Archive
 
