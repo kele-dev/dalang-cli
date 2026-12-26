@@ -1,7 +1,7 @@
 # Improvement Backlog
 
 Project: Mandor Dev
-Last updated: 2026-12-26 (cycle 008, in progress)
+Last updated: 2026-12-26 (cycle 008)
 
 Scoring and priority bands: see the improvement-cycle skill `references/scoring.md` (Score = Impact x Confidence / Effort).
 
@@ -21,9 +21,6 @@ Scoring and priority bands: see the improvement-cycle skill `references/scoring.
 | IC-041 | P1 | 6.0 | UX & accessibility | Sidebar navigation does not mark the current page | app/src/lib/Sidebar.svelte:150-153 no aria-current; std: WCAG 2.2 SC 1.3.1; goal: G2 v0.5.0 | S | proposed | 002 |
 | IC-042 | P1 | 6.0 | Stability | Orphan sweep marks rows failed but never stops orphaned worker trees | crates/mandor-store/src/lib.rs:555-598; runner/lib.rs:246-253,860; store/lib.rs:823-845; hotspot x1.5; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
 | IC-044 | P2 | 2.0 | Stability | Worktrees orphaned by a crash are never pruned | crates/mandor-runner/src/lib.rs:241,246; worktree.rs:305-310,803-814; std: none: judgement; goal: G2 v0.5.0 | M | proposed | 002 |
-| IC-050 | P1 | 8.0 | UX & accessibility | Forget folder immediately deletes local history without confirmation | app/src/lib/Conversation.svelte:793 calls store.forgetProject; store.svelte.ts:397-410 removes history, picks and marks; std: practice: Nielsen heuristic 5; goal: none | S | in-progress | 003 |
-| IC-051 | P1 | 6.0 | UX & accessibility | Closing a docked right panel loses keyboard focus | app/src/App.svelte:31-41 focus effect only reacts to overlay changes; RightPanel.svelte:68 close removes focused element; std: WCAG 2.2 SC 2.4.3; goal: none | S | in-progress | 003 |
-| IC-052 | P1 | 6.0 | UX & accessibility | Modal focus trap can be escaped via the backdrop | app/src/lib/ui/modal.ts:34 keydown listener only on dialog node; backdrop click blurs to body; background shell not inert; std: WCAG 2.2 SC 2.4.3; goal: none | S | in-progress | 003 |
 | IC-053 | P1 | 6.0 | UX & accessibility | Tablists lack tabpanel wiring and arrow-key navigation | app/src/lib/Conversation.svelte:777-787 and RightPanel.svelte:52-60 role=tab/tablist without tabpanel, aria-controls or arrow keys; std: WCAG 2.2 SC 1.3.1; goal: none | S | proposed | 003 |
 | IC-054 | P1 | 6.0 | DX/CI-CD/dependencies | README says unsigned release warns, but the workflow fails | README.md:750-751 says warning; app-release.yml:128-136 exits 1; std: practice; goal: G2 v0.5.0 | S | proposed | 003 |
 | IC-055 | P1 | 6.0 | DX/CI-CD/dependencies | Release-only updater manifest script has no tests | .github/scripts/updater-manifest.mjs:33-86 only called by app-release.yml:96; no test in app/tests or CI; std: practice; goal: G2 v0.5.0 | M | proposed | 003 |
@@ -95,6 +92,9 @@ When the main table has more than 40 rows, move rows with status `done`, `stale`
 | IC-047 | P1 | 9.0 | DX/CI-CD/dependencies | Tag and app version mismatch only detected after the full NSIS build | .github/workflows/app-release.yml:62,73-79 checks tag match after build; std: practice; goal: G2 v0.5.0 | S | done | 003 |
 | IC-048 | P1 | 9.0 | DX/CI-CD/dependencies | Declared Node engine floor is never enforced or tested | app/package.json:6-8 engines ^22.12.0 or >=24.0.0; ci.yml:87 and app-release.yml:41 use node-version 22; no app/.npmrc engine-strict; std: practice; goal: G1 baseline CI | S | done | 003 |
 | IC-049 | P1 | 9.0 | DX/CI-CD/dependencies | App crate Rust 1.92 MSRV is never gated | app/src-tauri/Cargo.toml:7 rust-version 1.92; ci.yml:66-74 MSRV job pins 1.89 and excludes mandor-dev; app job uses stable; std: practice; goal: G1 baseline CI | S | done | 003 |
+| IC-050 | P1 | 8.0 | UX & accessibility | Forget folder immediately deletes local history without confirmation | app/src/lib/Conversation.svelte:793 calls store.forgetProject; store.svelte.ts:397-410 removes history, picks and marks; std: practice: Nielsen heuristic 5; goal: none | S | done | 003 |
+| IC-051 | P1 | 6.0 | UX & accessibility | Closing a docked right panel loses keyboard focus | app/src/App.svelte:31-41 focus effect only reacts to overlay changes; RightPanel.svelte:68 close removes focused element; std: WCAG 2.2 SC 2.4.3; goal: none | S | done | 003 |
+| IC-052 | P1 | 6.0 | UX & accessibility | Modal focus trap can be escaped via the backdrop | app/src/lib/ui/modal.ts:34 keydown listener only on dialog node; backdrop click blurs to body; background shell not inert; std: WCAG 2.2 SC 2.4.3; goal: none | S | done | 003 |
 | IC-060 | P1 | 12.0 | DX/CI-CD/dependencies | Write-scoped GH_TOKEN is exposed to every step of the dist host job | .github/workflows/release.yml:219-229 host job sets contents write and job-level GH_TOKEN inherited by download/upload-artifact/checkout steps; std: CWE-250; goal: baseline safety | S | done | 004 |
 | IC-061 | P1 | 12.0 | DX/CI-CD/dependencies | CI and conformance checkouts persist GITHUB_TOKEN during build scripts | .github/workflows/ci.yml:26,43,60,71,84 and conformance.yml:33 checkout without persist-credentials:false; std: CWE-522; goal: baseline safety | S | done | 004 |
 | IC-062 | P1 | 12.0 | DX/CI-CD/dependencies | Installers continue unverified when checksum fetch or hash tool fails | install/install.sh:161-175 and install.ps1:110-121 warn and continue; README.md:53-54 promises SHA-256 check; std: CWE-345; goal: baseline safety | S | done | 004 |
