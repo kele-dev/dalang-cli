@@ -629,14 +629,17 @@ The other commands have one name. `remove` and `hapus` both clear a setting.
 
 ### What the app does in v0.2
 
-- **First run.** Mandor lists the five worker CLIs it finds on PATH with their versions, and
-  marks every CLI and login mode as allowed or refused by the ToS table. For API key mode it
-  only checks that a key is set; for Codex and Claude Code it only checks that the CLI's own
-  login file exists. It never opens a credential.
+- **First run.** The window says what Mandor does and which CLIs it finds on PATH, with their
+  versions and whether Codex and Claude Code are signed in, then opens the folder picker. Every
+  CLI and login mode, allowed or refused by the ToS table, is under *Login modes and rules*.
+  For API key mode Mandor only checks that a key is set; for Codex and Claude Code it only
+  checks that the CLI's own login file exists. It never opens a credential.
 - **Team.** One main agent (Claude Code or Codex) and up to three helper agents, each with a
   CLI, login mode, model and role: Researcher (research) and Reviewer (review) read; Tester
   (test) and Coder (edit) write, on Claude Code or Codex only, through
-  [safe writes](#safe-writes). Ready-made templates help. The ToS table is checked while you
+  [safe writes](#safe-writes). Ready-made templates help: a folder without a team suggests the
+  one that needs the least setup on this computer and says what is missing, and a folder opened
+  with the picker gets your team by itself when there is only one. The ToS table is checked while you
   put the Team together, and a Team that breaks a rule cannot be saved:
   - a Claude subscription only as the main agent, which you use yourself in the real Claude
     Code (v0.4); never as a helper Mandor starts (use an API key, or Claude Code's own

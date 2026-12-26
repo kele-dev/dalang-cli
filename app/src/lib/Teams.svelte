@@ -4,6 +4,8 @@
   import { store } from "./store.svelte";
   import TeamEditor from "./TeamEditor.svelte";
 
+  let { onPickFolder }: { onPickFolder: () => void } = $props();
+
   let error: string | null = $state(null);
 
   const editing: Team | null = $derived.by(() => {
@@ -50,6 +52,7 @@
     // A team made while a folder without a team is open goes to that folder.
     if (saved && store.project && !store.project.team_id) {
       await store.setTeam(saved.id);
+      store.view = "conversation";
     }
   }
 </script>
@@ -68,6 +71,13 @@
       )}
     </p>
     {#if error}<p class="bad" role="alert">{error}</p>{/if}
+
+    {#if store.teams.teams.length && !store.projects.length}
+      <div class="next">
+        <span>{t("Next: choose the folder your team works in", "Berikutnya: pilih folder tempat Tim-mu bekerja")}</span>
+        <button class="small primary" onclick={onPickFolder}>{t("Choose a folder", "Pilih folder")}</button>
+      </div>
+    {/if}
 
     <h2>{t("Start from a template", "Mulai dari template")}</h2>
     <div class="cards">
@@ -114,6 +124,7 @@
 
 <style>
   h2 { margin-top: 20px; }
+  .next { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
   .card { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 10px 12px; }
   .team { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }

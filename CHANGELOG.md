@@ -70,6 +70,10 @@
 
 ### Changed
 
+- First use goes folder, team, task: the first-run window shows what is ready and opens the
+  folder picker, a folder without a team suggests one and says which CLI, login or API key is
+  missing, an empty conversation offers example tasks, and a folder opened with the picker gets
+  the team when there is only one.
 - `--cli` is no longer required: `auto` is the default. `worker` is optional in MCP
   (`mandor_delegate`, `mandor_fanout`), with `auto` as the default.
 - A task that writes is refused when its git repository keeps its files in another folder

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, errorText, type CliId, type KeyStatus, type Settings } from "./api";
+  import { api, errorText, folderName, type CliId, type KeyStatus, type Settings } from "./api";
   import { lang, t } from "./i18n";
   import LanguageChoice from "./LanguageChoice.svelte";
   import { store } from "./store.svelte";
@@ -89,6 +89,9 @@
         ? t(`${done.v} removed from Credential Manager`, `${done.v} dihapus dari Credential Manager`)
         : t(`${done.v} saved in Credential Manager`, `${done.v} tersimpan di Credential Manager`)}
     </p>
+    {#if !done.deleted && store.current}
+      <button class="small" onclick={() => (store.view = "conversation")}>{t("Back to", "Kembali ke")} {folderName(store.current)}</button>
+    {/if}
   {/if}
 
   <h2>API key</h2>
